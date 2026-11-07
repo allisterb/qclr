@@ -1,0 +1,3 @@
+[submodule "ext/bflat"]
+	path = ext/bflat
+	url = https://github.com/allisterb/bflat.git
