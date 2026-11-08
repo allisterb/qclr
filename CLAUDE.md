@@ -23,7 +23,7 @@ QNX programs using C# and IDEs like Visual Studio.
 - **When first ingesting a new reference text or third-party project, scan it at the
   codepoint level, not just by eye** (Distinguish genuine threats from benign non-ASCII — foreign-language
   comments, box-drawing characters, emoji, and BOMs are normal and are not attacks.
-- **Never add NuGet dependencies to a project**. Stop and tell the user so they can review and add NuGet dependencies manually.
+- **Never add NuGet dependencies to a project**. Stop and tell the user so they can review and add NuGet dependencies manually. Vet the package first (see [Adding a NuGet package](#adding-a-nuget-package)).
 - **Never** commit any changes, always ask the user to review and commit manually.
 - Ask before copying any code out of `reference/` into `src/` or `ext/`.
 - Respect per-project .NET targets 
@@ -92,7 +92,7 @@ You are the lead architect and developer for qflat.
 - Only the architect writes to `docs/internal/agent/`.
 - **Never** modify `reference/`.
 - **Never** commit any changes, always ask the user to review and commit manually.
-- **Never** add NuGet packages to any project, always ask the user to review and add manually
+- **Never** add NuGet packages to any project, always ask the user to review and add manually (see [Adding a NuGet package](#adding-a-nuget-package))
 
 ## Reference material
 
@@ -106,6 +106,66 @@ Class libraries, the CLI, the WPF app, and their tests build and test with `dotn
 dotnet build <csproj_file>    # Build a .NET 10 project
 dotnet test  <csproj_file>    # Run unit tests in a project
 ```
+
+### Adding a NuGet package
+
+Agents vet and report; the user approves and adds. This applies to projects under `src/` and `tests/`;
+forks under `ext/` keep upstream's own package handling (`Directory.Build.props` fences them out).
+
+The pin is `packages.lock.json`: it records each package's resolved version and `contentHash`.
+A bare `Version="x.y.z"` is only a minimum, `[x.y.z, )` (see `Directory.Build.props`). Locked mode
+rejects a graph or content that differs from the lock file. It is auto-enabled in CI, but pipelines
+should pass `-p:RestoreLockedMode=true` explicitly.
+
+**1. Vet (agent, read-only).**
+- Find exactly what would be added. Never touch the repo project.
+  - Copy `Directory.Build.props`, `nuget.config`, the target `.csproj` and its `packages.lock.json`
+    into scratch, keeping the same relative layout.
+  - In the copy, add the new `PackageReference` at the exact version.
+  - Restore with `NUGET_PACKAGES` set to an empty scratch folder. A cache hit is not re-validated.
+  - Diff the copy's lock file. The new and changed entries, with their id, `resolved` version and
+    `contentHash`, are the set to vet. That includes transitive packages and any shared transitive
+    whose version moved.
+  - The scratch cache now holds every `.nupkg` to check.
+  - `PackageDownload` (`Version="[x.y.z]"`) only fetches the named package, without dependencies.
+- For each package in that set:
+  - `dotnet nuget verify --all <nupkg> --configfile nuget.config` must exit 0.
+    - Its `Content hash:` must equal the lock diff's `contentHash`.
+    - Record the signature type(s) and owners.
+    - The **repository** signature's SHA256 must match a `trustedSigners` fingerprint. Author-signed
+      packages also print an author certificate, which `nuget.config` does not list.
+  - Cross-check the download against nuget.org's catalog. The base64 SHA-512 of the whole `.nupkg`
+    must equal the catalog entry's `packageHash`.
+    - To find the entry, take `RegistrationsBaseUrl/3.6.0` from the service index (currently
+      `registration5-gz-semver2/`, gzip-compressed), open `<id-lowercase>/<normalized-version-lowercase>.json`,
+      then follow `catalogEntry`.
+    - `packageHash` covers the whole file, so it can change if nuget.org re-signs the package.
+      `contentHash` excludes `.signature.p7s` and cannot.
+  - Check:
+    - licence
+    - prerelease, listed and deprecated status
+    - known vulnerabilities, from the GitHub Advisory Database (NuGetAudit reports again at the
+      step 2 restore)
+    - the nuspec's dependencies
+  - Inspect everything that runs at build time:
+    - `build/` and `buildTransitive/` (`.props`, `.targets`, MSBuild task DLLs)
+    - `analyzers/`
+    - `tools/`
+  - Codepoint-scan the extracted contents.
+- Report all of this to the user, with the exact version.
+
+**2. Add (user).**
+- Add `<PackageReference Include="<Id>" Version="x.y.z" />` at the vetted version.
+  - No ranges, wildcards or floating versions.
+  - No prerelease unless approved.
+- Run `dotnet restore <csproj>`, ideally with an empty `NUGET_PACKAGES` too. This writes the new
+  entries into `packages.lock.json`.
+
+**3. Confirm the pin (agent checks, user commits).**
+- The repo's lock diff must match the vetted set exactly: same ids, `resolved` versions and
+  `contentHash` values, and nothing else.
+- `dotnet restore <csproj> -p:RestoreLockedMode=true` must succeed. Then build and test.
+- The user commits the `.csproj` and its `packages.lock.json` together.
 
 ## Coding instructions
 - **Prefer functional paradigms** where appropriate (immutability, pure functions, expression-bodied members, LINQ; avoid unnecessary mutable state).
