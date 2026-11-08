@@ -8,3 +8,4 @@
 [submodule "ext/metadata-processor"]
 	path = ext/metadata-processor
 	url = https://github.com/allisterb/metadata-processor.git
+	branch = qflat
