@@ -1,0 +1,119 @@
+<Project>
+
+  <!-- Repository root, with a trailing separator ($(MSBuildThisFileDirectory) always carries one, so
+       write $(RepoRoot)artifacts, not $(RepoRoot)\artifacts). $(SolutionDir) is only set when MSBuild
+       is driven by the .sln, so targets that write to a central directory must use this instead to
+       survive a direct `dotnet build`/`dotnet test`.
+
+       This group is evaluated first and is deliberately unconditional, because the groups below are
+       conditioned on what it computes. MSBuild evaluates property groups top to bottom in a single
+       pass, so moving it down would silently empty those conditions. -->
+  <PropertyGroup Label="Layout">
+    <RepoRoot>$(MSBuildThisFileDirectory)</RepoRoot>
+
+    <!-- Fence around ext/. Everything below this group describes OUR code, and applying it to a fork
+         under ext/ would be wrong in three separate ways: lock files would be generated inside a
+         submodule (making it permanently dirty, and failing its restore once locked mode binds),
+         LangVersion/Nullable would be forced onto upstream code written against neither, and our
+         Version would restamp their assemblies.
+
+         MSBuild imports only the NEAREST Directory.Build.props walking up and does not chain to the
+         parent, so ext/bflat is already shadowed by its own ext/bflat/src/Directory.Build.props.
+         That protection is positional, though — it holds only while every bflat project happens to
+         sit under that directory, and disappears if upstream moves one or drops the file. This
+         condition states the boundary instead of inheriting it by luck.
+
+         The same nearest-only rule is a trap in the other direction: a tests/Directory.Build.props
+         added later for test-only settings would shadow THIS file and silently drop the lock, audit
+         and version policy from every test project. Such a file must chain explicitly, with
+         <Import Project="$([MSBuild]::GetPathOfFileAbove($(MSBuildThisFileName)$(MSBuildThisFileExtension), $(MSBuildThisFileDirectory)../))" />.
+
+         MakeRelative keeps the comparison relative to the repo, so it does not break if the checkout
+         moves. Three clauses are needed: the bare directory itself ("ext", which has no trailing
+         separator), and then each separator form, because MSBuild emits the host platform's own —
+         backslash on Windows, forward slash elsewhere — so one clause is always inert. Comparing
+         lower-cased covers a differently-cased path arriving from the IDE rather than the CLI.
+
+         This is a deny-list, so an unrecognized path shape (a junction into ext/, a UNC path, another
+         drive) resolves to "ours" and inherits the policy. That is the intended direction: an
+         allow-list of src/ and tests/ would fail the other way and silently drop policy from any new
+         first-party directory. CLAUDE.md names ext/ as the only external location. -->
+    <ProjectPathFromRoot>$([MSBuild]::MakeRelative('$(RepoRoot)', '$(MSBuildProjectDirectory)'))</ProjectPathFromRoot>
+    <ProjectPathFromRootLower>$(ProjectPathFromRoot.ToLowerInvariant())</ProjectPathFromRootLower>
+    <IsExternalProject Condition="'$(ProjectPathFromRootLower)' == 'ext' or $(ProjectPathFromRootLower.StartsWith('ext\')) or $(ProjectPathFromRootLower.StartsWith('ext/'))">true</IsExternalProject>
+  </PropertyGroup>
+
+  <PropertyGroup Label="Settings" Condition="'$(IsExternalProject)' != 'true'">
+    <LangVersion>preview</LangVersion>
+    <Nullable>enable</Nullable>
+
+    <!-- NETSDK1233 is the SDK's "targeting net10.0 or higher is not supported in this Visual Studio"
+         message — the same VS 2022 story as the pruning note below. Appending rather than assigning
+         keeps a -p:NoWarn= passed on the command line from being discarded. -->
+    <NoWarn>$(NoWarn);NETSDK1233</NoWarn>
+
+    <!-- Prune packages the framework already provides (System.Text.Json and the like) from restore.
+         The .NET 10 SDK does this by default for single-targeted net10.0 projects; Visual Studio
+         2022's NuGet (6.14) does not unless told, and then trusts a lock file written without them
+         and fails with NU1101. Stating it here makes the CLI and VS produce identical lock files.
+         Note it is unconditional, so it would also force pruning on a future project targeting below
+         net10.0, where the SDK itself would choose false. -->
+    <RestoreEnablePackagePruning>true</RestoreEnablePackagePruning>
+  </PropertyGroup>
+
+  <!-- Single source of version truth. The SDK infers AssemblyVersion from $(Version) and FileVersion
+       from AssemblyVersion in its GenerateAssemblyInfo targets, so setting this one property restamps
+       every project and no project needs to map anything: QFlat.Runtime declares no version property
+       and its generated AssemblyInfo already carries 0.1.0.0. A project that genuinely needs to
+       diverge sets AssemblyVersion or FileVersion explicitly, which the SDK then leaves alone. -->
+  <PropertyGroup Label="Versioning" Condition="'$(IsExternalProject)' != 'true'">
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+
+  <!-- Supply chain. A lock file records the exact resolved graph, transitive packages included, so a
+       restore either reproduces what was reviewed or fails. Without it a floating transitive
+       dependency can change underneath a build that looks unchanged.
+
+       Commit every packages.lock.json. Locally, adding or bumping a package updates the lock as
+       part of restore; review that diff like any other.
+
+       RestoreLockedMode makes the lock binding rather than advisory: restore reproduces the
+       recorded graph or fails, instead of re-resolving and rewriting the file. It is conditioned on
+       CI because unconditionally binding it turns every intentional package bump into a restore
+       failure.
+
+       What it catches is not a newly published patch arriving on its own. `Version="x.y.z"` is a
+       minimum bound, "[x.y.z, )", but NuGet resolves the *lowest* applicable version, so 7.0.0
+       stays 7.0.0 for as long as that version is on the feed. The resolved graph still moves when
+       the pinned version stops being available (hard-deleted, or dropped by a private feed), in
+       which case NuGet takes the nearest higher one; when any range in the graph floats, which
+       ignores listing status entirely; when the feed set or SDK changes what resolves — and, most
+       easily missed, when bumping one package raises a shared transitive floor. Serilog resolves to
+       4.2.0 here because that is the highest floor its six dependents declare, so bumping any one of
+       them can move it with no edit naming Serilog. The per-package contentHash covers the last
+       case, content that differs for a version already resolved.
+
+       The condition reads the env vars the hosted runners set; env vars surface as MSBuild
+       properties, so no wiring is needed. Treat it as a backstop, not the policy — Jenkins and
+       TeamCity set none of these three, and the failure is silent when detection misses, so a
+       pipeline should make the restore step explicit (`dotnet restore` with the locked-mode flag)
+       rather than trust it. A value passed on the command line is a global property and wins over
+       this assignment, so -p:RestoreLockedMode=true rehearses CI behaviour locally; to refresh a
+       lock deliberately, prefer `dotnet restore` with the force-evaluate flag, the supported route
+       for re-resolving while the lock file stays in place.
+
+       NuGetAudit checks the resolved graph against the vulnerability database at restore time.
+       Auditing 'all' covers transitive packages too, which is where this class of problem usually
+       arrives. It reports; it does not fail the build. All three audit lines restate the .NET 10 SDK
+       defaults rather than changing them, which is deliberate: the policy then survives both a
+       change of SDK default and a project targeting below net10.0, where the SDK falls back to
+       auditing direct dependencies only. -->
+  <PropertyGroup Label="Supply Chain" Condition="'$(IsExternalProject)' != 'true'">
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(CI)' == 'true' or '$(TF_BUILD)' == 'true' or '$(GITHUB_ACTIONS)' == 'true'">true</RestoreLockedMode>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+  </PropertyGroup>
+
+</Project>

@@ -4,7 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <RootNamespace>Polson</RootNamespace>
+    <RootNamespace>QFlat</RootNamespace>
   </PropertyGroup>
   
   <ItemGroup>

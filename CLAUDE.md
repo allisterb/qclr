@@ -54,9 +54,9 @@ QNX programs using C# and IDEs like Visual Studio.
 
 ## Repository layout
 - `src/`
-  - `src/qflat.Base` — base library: common functionality and abstractions such as logging.
+  - `src/qflat.Runtime` — base library: common functionality and abstractions such as logging.
 - `ext/` — external library code.
-    - `ext/blat` - our bflat form  
+    - `ext/bflat` - our bflat fork  
 - `tests/` — unit and integration test projects.
 - `docs/internal/agent/` — architecture decisions and task specs, owned by the architect.
   - `docs/internal/agent/tasks/` — task specs.

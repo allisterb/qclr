@@ -430,4 +430,5 @@ FodyWeavers.xsd
 
 **/*appsettings.json
 reference/*
-docs/internal/*
+docs/internal/
+.claude/agent-memory/

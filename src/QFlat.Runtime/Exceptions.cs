@@ -2,7 +2,7 @@
 using System.Collections.Generic;
 using System.Text;
 
-namespace Polson
+namespace QFlat
 {
     public class NotInitializedException : Exception
     {

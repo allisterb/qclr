@@ -1,4 +1,4 @@
-﻿namespace Polson.Tests;
+﻿namespace QFlat.Tests;
 
 using Microsoft.Extensions.Configuration;
 using System;
@@ -11,7 +11,7 @@ public class TestsRuntime : Runtime
 {
     static TestsRuntime()
     {
-        Runtime.WithFileAndConsoleLogging("Polson", "Tests", true);
+        Runtime.WithFileAndConsoleLogging("QFlat", "Tests", true);
         config = LoadConfigFile(Path.Combine(AssemblyLocation, "testappsettings.json"));
     }
 

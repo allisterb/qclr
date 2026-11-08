@@ -1,4 +1,4 @@
-namespace Polson;
+namespace QFlat;
 
 /// <summary>
 /// Something that can hand over its pixels as a self-contained <c>data:</c> URI.
@@ -7,8 +7,8 @@ namespace Polson;
 /// <para>
 /// Exists so <c>paper.image(...)</c> can take a bitmap, a canvas, a requisitioned material or a
 /// reference photograph directly, rather than making every caller remember to write
-/// <c>.toDataUri()</c>. It lives in <c>Polson.Runtime</c> because that is the only assembly
-/// <c>Polson.Drawing.Svg</c> can see — the vector layer must not depend on the raster layer or on
+/// <c>.toDataUri()</c>. It lives in <c>QFlat.Runtime</c> because that is the only assembly
+/// <c>QFlat.Drawing.Svg</c> can see — the vector layer must not depend on the raster layer or on
 /// the cloud surfaces, and this interface is the seam that keeps that true while still letting all
 /// three be passed to it.
 /// </para>

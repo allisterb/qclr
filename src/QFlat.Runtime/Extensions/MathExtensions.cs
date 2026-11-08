@@ -4,7 +4,7 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 
-namespace Polson
+namespace QFlat
 {
     [StructLayout(LayoutKind.Explicit)]
     internal struct DoubleUlong

@@ -1,4 +1,4 @@
-﻿namespace Polson;
+﻿namespace QFlat;
 
 using System;
 
