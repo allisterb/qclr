@@ -1,3 +1,7 @@
 [submodule "ext/bflat"]
 	path = ext/bflat
 	url = https://github.com/allisterb/bflat.git
+[submodule "ext/nf-interpreter"]
+	path = ext/nf-interpreter
+	url = https://github.com/allisterb/nf-interpreter.git
+	branch = qflat
