@@ -5,3 +5,6 @@
 	path = ext/nf-interpreter
 	url = https://github.com/allisterb/nf-interpreter.git
 	branch = qflat
+[submodule "ext/metadata-processor"]
+	path = ext/metadata-processor
+	url = https://github.com/allisterb/metadata-processor.git
