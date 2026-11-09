@@ -9,3 +9,7 @@
 	path = ext/metadata-processor
 	url = https://github.com/allisterb/metadata-processor.git
 	branch = qflat
+[submodule "ext/CoreLibrary"]
+	path = ext/CoreLibrary
+	url = https://github.com/nanoframework/CoreLibrary.git
+	branch = develop
