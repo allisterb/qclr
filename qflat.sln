@@ -20,16 +20,58 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Agent", "Agent", "{8CF9F239
 		.claude\agents\test-engineer.md = .claude\agents\test-engineer.md
 	EndProjectSection
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Libraries", "Libraries", "{202AB013-8180-4EA8-A8A3-B4305C80DBB7}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MetadataProcessor.Core.Net", "ext\metadata-processor\MetadataProcessor.Core.Net\MetadataProcessor.Core.Net.csproj", "{81212B6A-AB55-95B7-1A72-04356CD535A9}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Runtime.Native", "ext\nf-interpreter\src\nanoFramework.Runtime.Native\Runtime.Native.vcxproj", "{B829E436-91EA-46B3-949B-3273211C8F56}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
+		Debug|x64 = Debug|x64
+		Debug|x86 = Debug|x86
 		Release|Any CPU = Release|Any CPU
+		Release|x64 = Release|x64
+		Release|x86 = Release|x86
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
 		{9D08D0C4-B3CA-2E3D-6C1C-8131E9A8BA95}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{9D08D0C4-B3CA-2E3D-6C1C-8131E9A8BA95}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9D08D0C4-B3CA-2E3D-6C1C-8131E9A8BA95}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{9D08D0C4-B3CA-2E3D-6C1C-8131E9A8BA95}.Debug|x64.Build.0 = Debug|Any CPU
+		{9D08D0C4-B3CA-2E3D-6C1C-8131E9A8BA95}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{9D08D0C4-B3CA-2E3D-6C1C-8131E9A8BA95}.Debug|x86.Build.0 = Debug|Any CPU
 		{9D08D0C4-B3CA-2E3D-6C1C-8131E9A8BA95}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{9D08D0C4-B3CA-2E3D-6C1C-8131E9A8BA95}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9D08D0C4-B3CA-2E3D-6C1C-8131E9A8BA95}.Release|x64.ActiveCfg = Release|Any CPU
+		{9D08D0C4-B3CA-2E3D-6C1C-8131E9A8BA95}.Release|x64.Build.0 = Release|Any CPU
+		{9D08D0C4-B3CA-2E3D-6C1C-8131E9A8BA95}.Release|x86.ActiveCfg = Release|Any CPU
+		{9D08D0C4-B3CA-2E3D-6C1C-8131E9A8BA95}.Release|x86.Build.0 = Release|Any CPU
+		{81212B6A-AB55-95B7-1A72-04356CD535A9}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{81212B6A-AB55-95B7-1A72-04356CD535A9}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{81212B6A-AB55-95B7-1A72-04356CD535A9}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{81212B6A-AB55-95B7-1A72-04356CD535A9}.Debug|x64.Build.0 = Debug|Any CPU
+		{81212B6A-AB55-95B7-1A72-04356CD535A9}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{81212B6A-AB55-95B7-1A72-04356CD535A9}.Debug|x86.Build.0 = Debug|Any CPU
+		{81212B6A-AB55-95B7-1A72-04356CD535A9}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{81212B6A-AB55-95B7-1A72-04356CD535A9}.Release|Any CPU.Build.0 = Release|Any CPU
+		{81212B6A-AB55-95B7-1A72-04356CD535A9}.Release|x64.ActiveCfg = Release|Any CPU
+		{81212B6A-AB55-95B7-1A72-04356CD535A9}.Release|x64.Build.0 = Release|Any CPU
+		{81212B6A-AB55-95B7-1A72-04356CD535A9}.Release|x86.ActiveCfg = Release|Any CPU
+		{81212B6A-AB55-95B7-1A72-04356CD535A9}.Release|x86.Build.0 = Release|Any CPU
+		{B829E436-91EA-46B3-949B-3273211C8F56}.Debug|Any CPU.ActiveCfg = Debug|x64
+		{B829E436-91EA-46B3-949B-3273211C8F56}.Debug|Any CPU.Build.0 = Debug|x64
+		{B829E436-91EA-46B3-949B-3273211C8F56}.Debug|x64.ActiveCfg = Debug|x64
+		{B829E436-91EA-46B3-949B-3273211C8F56}.Debug|x64.Build.0 = Debug|x64
+		{B829E436-91EA-46B3-949B-3273211C8F56}.Debug|x86.ActiveCfg = Debug|Win32
+		{B829E436-91EA-46B3-949B-3273211C8F56}.Debug|x86.Build.0 = Debug|Win32
+		{B829E436-91EA-46B3-949B-3273211C8F56}.Release|Any CPU.ActiveCfg = Release|x64
+		{B829E436-91EA-46B3-949B-3273211C8F56}.Release|Any CPU.Build.0 = Release|x64
+		{B829E436-91EA-46B3-949B-3273211C8F56}.Release|x64.ActiveCfg = Release|x64
+		{B829E436-91EA-46B3-949B-3273211C8F56}.Release|x64.Build.0 = Release|x64
+		{B829E436-91EA-46B3-949B-3273211C8F56}.Release|x86.ActiveCfg = Release|Win32
+		{B829E436-91EA-46B3-949B-3273211C8F56}.Release|x86.Build.0 = Release|Win32
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -37,8 +79,13 @@ Global
 	GlobalSection(NestedProjects) = preSolution
 		{9D08D0C4-B3CA-2E3D-6C1C-8131E9A8BA95} = {02EA681E-C7D8-13C7-8484-4AC65E1B71E8}
 		{8CF9F239-27DE-4688-9A42-FEE31C65B443} = {92FC68E7-2084-4BA7-9D7B-58E56A716275}
+		{81212B6A-AB55-95B7-1A72-04356CD535A9} = {202AB013-8180-4EA8-A8A3-B4305C80DBB7}
+		{B829E436-91EA-46B3-949B-3273211C8F56} = {202AB013-8180-4EA8-A8A3-B4305C80DBB7}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {A34831E6-D84A-47BF-8AD0-FE36E47B0294}
+	EndGlobalSection
+	GlobalSection(SharedMSBuildProjectFiles) = preSolution
+		ext\metadata-processor\MetadataProcessor.Shared\MetadataProcessor.Shared.projitems*{81212b6a-ab55-95b7-1a72-04356cd535a9}*SharedItemsImports = 5
 	EndGlobalSection
 EndGlobal
