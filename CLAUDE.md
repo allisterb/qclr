@@ -58,6 +58,7 @@ QNX programs using C# and IDEs like Visual Studio.
 - `ext/` — external library code.
     - `ext/bflat` - our bflat fork  
 - `tests/` — unit and integration test projects.
+- `tools/` — standard-library Python helper scripts (codepoint scan, NuGet vetting, nanoCLR QNX build, MetadataProcessor parity); see `tools/README.md`.
 - `docs/internal/agent/` — architecture decisions and task specs, owned by the architect.
   - `docs/internal/agent/tasks/` — task specs.
   - `docs/internal/agent/decisions/` — architecture decision records (ADRs).
@@ -88,7 +89,7 @@ You are the lead architect and developer for qflat.
 
 ## Scope of changes
 
-- Source changes go in **`src/`**; tests go in **`tests/`**. Both are writable.
+- Source changes go in **`src/`**; tests go in **`tests/`**; helper scripts go in **`tools/`**. All three are writable.
 - Only the architect writes to `docs/internal/agent/`.
 - **Never** modify `reference/`.
 - **Never** commit any changes, always ask the user to review and commit manually.
@@ -148,10 +149,14 @@ should pass `-p:RestoreLockedMode=true` explicitly.
       step 2 restore)
     - the nuspec's dependencies
   - Inspect everything that runs at build time:
-    - `build/` and `buildTransitive/` (`.props`, `.targets`, MSBuild task DLLs)
+    - `build/`, `buildTransitive/` and `buildMultiTargeting/` (`.props`, `.targets`, MSBuild task DLLs)
     - `analyzers/`
     - `tools/`
-  - Codepoint-scan the extracted contents.
+  - Codepoint-scan the package contents.
+- `python -I tools/nuget_vet.py <scratch cache> --lock <copy's lock file>` runs the per-package checks
+  above that can be automated, and `python -I tools/scan_codepoints.py <scratch cache>` is a first-pass
+  codepoint scan (it reads `.nupkg` members in memory; a clean run is not proof, see its known gaps). The
+  licence, status, vulnerability and build-time reads stay manual.
 - Report all of this to the user, with the exact version.
 
 **2. Add (user).**
