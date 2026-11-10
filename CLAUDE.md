@@ -2,8 +2,12 @@
 
 ## About this project
 qflat is a C# compiler and runtime library for QNX that allows developers to use C# to write applications for the QNX realtime operating system. 
-It is a port of the [bflat](https://github.com/bflattened/bflat) compiler and runtime libraries, and uses .NET's Roslyn and NativeAOT compilers to allow developers to create native
+It is inspired by the [bflat](https://github.com/bflattened/bflat) compiler, and uses .NET's Roslyn and NativeAOT compilers and the nanoFramework interpreter to allow developers to create native
 QNX programs using C# and IDEs like Visual Studio.
+
+qflat is MIT-licensed. bflat's source (including zerolib) is AGPL-3.0 and is kept under `reference/` for study only: never copy its code into `src/`, `ext/` or `tools/`.
+
+qflat is an entry into the QNX Global Hackathon: https://qnx.devpost.com/.
 
 ## Project guardrails
 - **Use Python or PowerShell or Perl for scripting instead of Bash to avoid issues with escaping and quoting which can cause accidental deletions**
@@ -56,7 +60,8 @@ QNX programs using C# and IDEs like Visual Studio.
 - `src/`
   - `src/qflat.Runtime` — base library: common functionality and abstractions such as logging.
 - `ext/` — external library code.
-    - `ext/bflat` - our bflat fork  
+    - `ext/nf-interpreter`, `ext/metadata-processor` - our nanoFramework forks (branch `qflat`)
+    - `ext/CoreLibrary` - upstream nanoFramework class library and tests (pinned)
 - `tests/` — unit and integration test projects.
 - `tools/` — standard-library Python helper scripts (codepoint scan, NuGet vetting, nanoCLR QNX build, MetadataProcessor parity); see `tools/README.md`.
 - `docs/internal/agent/` — architecture decisions and task specs, owned by the architect.

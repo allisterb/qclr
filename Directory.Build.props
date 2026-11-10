@@ -18,9 +18,9 @@
          Version would restamp their assemblies.
 
          MSBuild imports only the NEAREST Directory.Build.props walking up and does not chain to the
-         parent, so ext/bflat is already shadowed by its own ext/bflat/src/Directory.Build.props.
-         That protection is positional, though — it holds only while every bflat project happens to
-         sit under that directory, and disappears if upstream moves one or drops the file. This
+         parent, so a fork that ships its own Directory.Build.props is already shadowed by it.
+         That protection is positional, though — it holds only while every fork project happens to
+         sit under such a file, and disappears if upstream moves one or drops the file. This
          condition states the boundary instead of inheriting it by luck.
 
          The same nearest-only rule is a trap in the other direction: a tests/Directory.Build.props
