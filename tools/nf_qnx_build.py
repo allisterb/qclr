@@ -1,15 +1,17 @@
 """Configure and build nanoCLR (ext/nf-interpreter, targets/posix) for QNX with the SDP toolchain.
 
 Usage: python -I tools/nf_qnx_build.py [x86_64|aarch64] [configure|build|all] [--sdp DIR] [--cmake EXE]
-                                       [--ninja EXE] [--config Debug|Release|...] [-- <extra cmake -D args>]
+                                       [--ninja EXE] [--config Debug|Release|...] [--variant NAME]
+                                       [-- <extra cmake -D args>]
 
 Derives QNX_HOST/QNX_TARGET from --sdp, the SDP install root (e.g. D:\\qnx800), else takes them from the
 environment (as set by qnxsdp-env). cmake (3.20+) and ninja default to the ones on PATH; Visual Studio's copies
-live under Common7/IDE/CommonExtensions/Microsoft/CMake. Builds into ext/nf-interpreter/build/posix-qnx-<arch>,
-which is gitignored and short enough for CMAKE_OBJECT_PATH_MAX. Output: <build>/nanoFramework.nanoCLR and
+live under Common7/IDE/CommonExtensions/Microsoft/CMake. Builds into ext/nf-interpreter/build/posix-qnx-<arch>
+(or posix-qnx-<arch>-<NAME> with --variant, so differently configured builds can coexist), which is gitignored
+and short enough for CMAKE_OBJECT_PATH_MAX; keep NAME short. Output: <build>/nanoFramework.nanoCLR and
 libnanoFramework.nanoCLR.so; QNX 8.0 does not expand $ORIGIN, so run it with LD_LIBRARY_PATH set.
 """
-import argparse, os, platform, shutil, subprocess, sys
+import argparse, os, platform, re, shutil, subprocess, sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -53,11 +55,14 @@ def main():
     ap.add_argument("--cmake")
     ap.add_argument("--ninja")
     ap.add_argument("--config", default="Debug", help="CMAKE_BUILD_TYPE (default Debug)")
+    ap.add_argument("--variant", help="build into posix-qnx-<arch>-<VARIANT> instead, e.g. to keep an OFF baseline")
     a = ap.parse_args(argv)
+    if a.variant and not re.fullmatch(r"[A-Za-z0-9-]+", a.variant):
+        sys.exit("--variant: letters, digits and '-' only")
     if extra and a.step == "build":
         sys.exit("extra cmake arguments apply at configure; use step 'configure' or 'all'")
     env, cmake = qnx_env(a.sdp), tool(a.cmake, "cmake")
-    build = SRC.parent.parent / "build" / f"posix-qnx-{a.arch}"
+    build = SRC.parent.parent / "build" / (f"posix-qnx-{a.arch}" + (f"-{a.variant}" if a.variant else ""))
 
     def run(args):
         print("+", " ".join(map(str, args)), flush=True)

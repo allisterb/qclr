@@ -3,7 +3,8 @@
 Usage:
   python -I tools/nf_tests.py build --corelib DIR [--work DIR] [--mdp DLL] [--suite NAME ...]
   python -I tools/nf_tests.py run --host IP --known-hosts FILE [--identity KEY] [--work DIR] [--nanoclr DIR]
-                                  [--timeout S] [--heap BYTES] [--baseline JSON] [--suite NAME ...]
+                                  [--timeout S] [--heap BYTES] [--env NANOCLR_NAME=VALUE ...] [--baseline JSON]
+                                  [--suite NAME ...]
 
 build: reads each .nfproj under ext/CoreLibrary/Tests (pinned submodule) and compiles the same sources with the
   .NET SDK's Roslyn against the shipped mscorlib.dll (--corelib: a nanoFramework.CoreLibrary package's
@@ -17,8 +18,9 @@ build: reads each .nfproj under ext/CoreLibrary/Tests (pinned submodule) and com
 run: copies the runner (--nanoclr: a posix nanoCLR build dir with bin/ and lib/) and the .pe files to
   /tmp/qflat-nftests on the target (SSH key --identity, default ~/.ssh/qflat_qnx_vm; host keys pinned by
   --known-hosts), runs each suite as mscorlib + TestFramework + suite + launcher, killed after --timeout
-  seconds, and parses the launcher's "Test passed|failed|skipped,<name>,<detail>" lines. Per-suite logs and
-  results.json go to <work>/results; with --suite, results are merged into an existing results.json.
+  seconds (--heap and --env set NANOCLR_* environment variables for the runner), and parses the launcher's "Test passed|failed|skipped,<name>,<detail>" lines. Per-suite logs and
+  results.json go to <work>/results, with the run's runner, --heap and --env in run.json beside it; with
+  --suite, results are merged into an existing results.json.
   Suite status: ran (exit 0 and an "Exiting." line), no-results (ran, but printed no test lines; upstream's
   NFUnitTestRecords has none), incomplete (non-zero exit or no exit marker), timeout, or ssh-error (ssh
   exit 255 with no exit marker). --baseline must be a saved copy, not the results.json being written.
@@ -296,6 +298,15 @@ def run(a):
         baseline = load_json(a.baseline)
     results = load_json(results_file) if a.suite and results_file.exists() else {}
     env = f"NANOCLR_HEAP_SIZE={int(a.heap)} " if a.heap else ""
+    for item in a.env or ():
+        name, sep, value = item.partition("=")
+        if not sep or not re.fullmatch(r"NANOCLR_[A-Z0-9_]+", name):
+            fail(f"--env {item!r}: expected NANOCLR_<NAME>=VALUE")
+        env += f"{name}={shlex.quote(value)} "
+    # Recorded beside results.json so a stress or experimental run is never mistaken for a plain one.
+    (results_dir / "run.json").write_text(json.dumps(
+        {"nanoclr": str(a.nanoclr.resolve()), "heap": a.heap, "env": a.env or [], "suites": a.suite or "all"},
+        indent=1), encoding="utf-8")
     for suite in suites:
         pes = " ".join(shlex.quote(n) for n in ("mscorlib.pe", "nanoFramework.TestFramework.pe", suite.name,
                                                "UnitTestLauncher.pe"))
@@ -379,6 +390,8 @@ def main():
     r.add_argument("--nanoclr", type=Path, default=DEFAULT_NANOCLR)
     r.add_argument("--timeout", type=int, default=600, help="seconds per suite (NFUnitTestThread needs ~4 min)")
     r.add_argument("--heap", type=int, help="NANOCLR_HEAP_SIZE in bytes")
+    r.add_argument("--env", action="append", metavar="NANOCLR_NAME=VALUE",
+                   help="extra environment variable for the runner (repeatable), e.g. NANOCLR_GC_BARRIER_STRESS=1")
     r.add_argument("--baseline", type=Path)
     for p in (b, r):
         p.add_argument("--work", type=Path, default=DEFAULT_WORK)
