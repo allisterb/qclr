@@ -22,12 +22,19 @@ run: generates the probe's Config class, compiles the probe with the .NET SDK's 
   is checked first, since QNX 8 commits the whole heap when it is allocated.
   [GCT] lines need a build with NANO_POSIX_GC_TIMING; incremental [GCC] lines need NANOCLR_GC_INCREMENTAL_STATS=1.
 summarise: rewrites summary.json and summary.txt for an existing run folder.
-Presets (explicit options override them; --config replaces the configs, which default to stw and incremental below
-  with or without a preset):
+Presets (explicit options override them; --config replaces the configs, which default to the three below with or
+  without a preset):
   probe40   40 MiB heap, linked, 140,000 keys, 300 samples, 3 reps: the series in task spec 0002.
   large400  400 MiB heap, linked, 1,400,000 keys, 1,200 samples, 2 reps: the large-heap check.
-  Both compare stw (posix-qnx-x86_64-inc-timing with incremental off) with incremental (the same build with the
-  spec's step-5 settings and stats on).
+  Configs, all on posix-qnx-x86_64-inc-timing:
+  stw                incremental off.
+  incremental        the spec's step-5 GC-stress settings (a slice every 32 allocations, so cycles run back to
+                     back), stats on.
+  incremental-paced  production-like: a 5% trigger and 128K-slot slices at quantum boundaries only, stats on. At
+                     probe40 it finished 300 of 301 cycles; with 10% and 64K slices allocation overtook half of
+                     them, and with 16K or less all of them.
+  A run's line shows finished and aborted cycles, and each finished cycle's longest slice (median and max over the
+  run; aborted cycles report no slice times).
 Exit codes: 0 when every run exited 0 with a [STRESS] summary and printed no problem line (a bitmap-sweep fallback,
   self-check failure or disagreement, free-count mismatch, verify miss, ERROR, or uncaught exception); 1
   otherwise; 2 for setup errors.
@@ -53,8 +60,12 @@ KV = re.compile(r"(\w+)=(\d+)")
 MODES = {"spin": 0, "flat": 1, "linked": 2, "timer": 3}
 INCREMENTAL = ["NANOCLR_GC_INCREMENTAL=1", "NANOCLR_GC_INCREMENTAL_TRIGGER=10", "NANOCLR_GC_INCREMENTAL_SLICE=1024",
                "NANOCLR_GC_INCREMENTAL_STRESS=32", "NANOCLR_GC_INCREMENTAL_STATS=1"]
+# Production-like: cycles started by the trigger and marked only at quantum boundaries, no GC-stress mode.
+INCREMENTAL_PACED = ["NANOCLR_GC_INCREMENTAL=1", "NANOCLR_GC_INCREMENTAL_TRIGGER=5",
+                     "NANOCLR_GC_INCREMENTAL_SLICE=131072", "NANOCLR_GC_INCREMENTAL_STATS=1"]
 TIMING_BUILD = "posix-qnx-x86_64-inc-timing"
-PRESET_CONFIGS = [["stw", TIMING_BUILD], ["incremental", TIMING_BUILD, *INCREMENTAL]]
+PRESET_CONFIGS = [["stw", TIMING_BUILD], ["incremental", TIMING_BUILD, *INCREMENTAL],
+                  ["incremental-paced", TIMING_BUILD, *INCREMENTAL_PACED]]
 PRESETS = {
     "probe40": dict(heap_mib=40, mode="linked", key_space=140000, samples=300, reps=3),
     "large400": dict(heap_mib=400, mode="linked", key_space=1400000, samples=1200, reps=2),
@@ -344,8 +355,9 @@ def parse(text):
         "used_bytes_median": medians(gct, ("used_bytes",)).get("used_bytes"),
         "compactions": {"n": len(compact), "max_ms": max((c["total_ns"] for c in compact), default=0) / 1e6},
         "cycles": {"n": len(gcc), "aborted": aborts, "bitmap_sweeps": sum(c.get("bitmap_sweep", 0) for c in gcc),
-                   **medians(gcc, ("slices", "final_mark_us", "sweep_us", "heap_us", "mask_us", "apply_us",
-                                   "free_runs", "dead_objects", "total_ms"))},
+                   "slice_max_us_max": max((c["slice_max_us"] for c in gcc if "slice_max_us" in c), default=None),
+                   **medians(gcc, ("slices", "slice_max_us", "final_mark_us", "sweep_us", "heap_us",
+                                   "mask_us", "apply_us", "free_runs", "dead_objects", "total_ms"))},
         "problems": len(problems),
         "first_problems": problems[:5],
     }
@@ -357,8 +369,10 @@ def line_summary(s):
     pause = (f"gc={p['n']} pause_us med={p['median']:.0f}" + (f" p99={p['p99']:.0f}" if p["n"] >= 100 else "")
              + f" max={p['max']:.0f}") if p else "no [GCT] lines"
     cyc = s["cycles"]
-    cycles = (f" | cycles={cyc['n']} aborted={cyc['aborted']} bitmap={cyc['bitmap_sweeps']}"
-              + "".join(f" {k}={cyc[k]:.0f}" for k in ("mask_us", "apply_us") if k in cyc)) if cyc["n"] else ""
+    timings = "".join(f" {k}={cyc[k]:.0f}" for k in ("mask_us", "apply_us") if k in cyc)
+    slices = f" slice_us med={cyc['slice_max_us']:.0f} max={cyc['slice_max_us_max']}" if "slice_max_us" in cyc else ""
+    cycles = (f" | finished={cyc['n']} aborted={cyc['aborted']} bitmap={cyc['bitmap_sweeps']}{slices}{timings}"
+              if cyc["n"] or cyc["aborted"] else "")
     late = (f" | ops={probe.get('ops')} late_us med={probe.get('median_us')} p99={probe.get('p99_us')} "
             f"max={probe.get('max_us')}") if probe else " | no [STRESS] summary"
     used = f" used_mb={s['used_bytes_median'] / 2**20:.0f}" if s["used_bytes_median"] else ""
