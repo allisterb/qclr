@@ -367,6 +367,9 @@ def parse(text):
                    "step_max_us_max": max((c["step_max_us"] for c in gcc if "step_max_us" in c), default=None),
                    "swept_on_alloc": sum(c.get("swept_on_alloc", 0) for c in gcc),
                    "forced": len(forced), "forced_by": dict(sorted(Counter(forced).items())),
+                   # Cycles whose successor's trigger fired mid-sweep: time from that trigger to the sweep's end.
+                   "waited": dist([c for c in gcc if c.get("catchup_steps")], "trigger_wait_us", 1000),
+                   "catchup_steps": sum(c.get("catchup_steps", 0) for c in gcc),
                    **medians(gcc, ("slices", "slice_max_us", "final_mark_us", "sweep_us", "heap_us",
                                    "mask_us", "apply_us", "free_runs", "dead_objects", "total_ms",
                                    "sweep_steps", "step_max_us", "sweep_span_ms"))},
@@ -388,6 +391,8 @@ def line_summary(s):
     sweep = (f" sweep steps={cyc['sweep_steps']:.0f} step_us med={cyc['step_max_us']:.0f} "
              f"max={cyc['step_max_us_max']} span_ms={cyc['sweep_span_ms']:.0f} on_alloc={cyc['swept_on_alloc']} "
              f"forced={cyc['forced']}" + "".join(f" {k}={v}" for k, v in cyc["forced_by"].items())
+             + (f" waited={w['n']} wait_ms med={w['median']:.1f} max={w['max']:.1f} catchup={cyc['catchup_steps']}"
+                if (w := cyc.get("waited")) else "")
              ) if "sweep_steps" in cyc else ""
     cycles = (f" | finished={cyc['n']} aborted={cyc['aborted']} bitmap={cyc['bitmap_sweeps']}{slices}{timings}{sweep}"
               if cyc["n"] or cyc["aborted"] else "")
