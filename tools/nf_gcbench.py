@@ -36,11 +36,12 @@ Presets (explicit options override them; --config replaces the configs, which de
   A run's line shows finished and aborted cycles, and each finished cycle's longest slice (median and max over the
   run; aborted cycles report no slice times).
 Exit codes: 0 when every run exited 0 with a [STRESS] summary and printed no problem line (a bitmap-sweep fallback,
-  self-check failure or disagreement, free-count mismatch, verify miss, ERROR, or uncaught exception); 1
+  self-check failure, sweep check or disagreement, free-count mismatch, verify miss, ERROR, or uncaught exception); 1
   otherwise; 2 for setup errors.
 """
 import argparse, datetime, hashlib, json, os, re, shlex, shutil, statistics, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
+from collections import Counter
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -70,7 +71,8 @@ PRESETS = {
     "probe40": dict(heap_mib=40, mode="linked", key_space=140000, samples=300, reps=3),
     "large400": dict(heap_mib=400, mode="linked", key_space=1400000, samples=1200, reps=2),
 }
-PROBLEM = re.compile(r"header sweep instead|self-check:|free count mismatch|\[GCS\] (split|kept-dead|freed-live):|"
+PROBLEM = re.compile(r"header sweep instead|self-check:|sweep check:|free count mismatch|"
+                     r"\[GCS\] (split|kept-dead|freed-live):|"
                      r"\[GCV\] .*misses=[1-9]|ERROR|Uncaught exception|\+\+\+\+ Exception")
 CHILD_ENV = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="1",
                  DOTNET_NOLOGO="1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1")
@@ -334,6 +336,9 @@ def parse(text):
     compact = [kv(l) for l in lines if l.startswith("[GCT] compact ")]
     gcc = [kv(l) for l in lines if l.startswith("[GCC] cycle=") and "aborted" not in l]
     aborts = sum(1 for l in lines if l.startswith("[GCC] cycle=") and "aborted" in l)
+    forced = [m[1] for l in lines if l.startswith("[GCC] cycle=") and (m := re.search(r" forced=(\w+)", l))
+              and m[1] != "none"]
+    swept_used = {c["run"]: c["used_bytes"] for c in gcc if c.get("used_bytes")}
     problems = [l for l in lines if PROBLEM.search(l)]
     elapsed = re.findall(r"^\[nf_gcbench\] elapsed_s=(\d+)$", "\n".join(lines), re.M)
 
@@ -352,12 +357,19 @@ def parse(text):
         "probe": stress,
         "pause_us": dist(gct, "total_ns", 1000),
         "phases_us": medians(gct, ("mark_ns", "sweep_ns", "ratio_ns"), 1000),
-        "used_bytes_median": medians(gct, ("used_bytes",)).get("used_bytes"),
+        # A final pause whose sweep ran on after it prints the previous collection's used bytes; its [GCC] line has the
+        # value at the end of the sweep.
+        "used_bytes_median": statistics.median(used) if (used := [
+            swept_used.get(g.get("run"), g["used_bytes"]) for g in gct if "used_bytes" in g]) else None,
         "compactions": {"n": len(compact), "max_ms": max((c["total_ns"] for c in compact), default=0) / 1e6},
         "cycles": {"n": len(gcc), "aborted": aborts, "bitmap_sweeps": sum(c.get("bitmap_sweep", 0) for c in gcc),
                    "slice_max_us_max": max((c["slice_max_us"] for c in gcc if "slice_max_us" in c), default=None),
+                   "step_max_us_max": max((c["step_max_us"] for c in gcc if "step_max_us" in c), default=None),
+                   "swept_on_alloc": sum(c.get("swept_on_alloc", 0) for c in gcc),
+                   "forced": len(forced), "forced_by": dict(sorted(Counter(forced).items())),
                    **medians(gcc, ("slices", "slice_max_us", "final_mark_us", "sweep_us", "heap_us",
-                                   "mask_us", "apply_us", "free_runs", "dead_objects", "total_ms"))},
+                                   "mask_us", "apply_us", "free_runs", "dead_objects", "total_ms",
+                                   "sweep_steps", "step_max_us", "sweep_span_ms"))},
         "problems": len(problems),
         "first_problems": problems[:5],
     }
@@ -371,7 +383,13 @@ def line_summary(s):
     cyc = s["cycles"]
     timings = "".join(f" {k}={cyc[k]:.0f}" for k in ("mask_us", "apply_us") if k in cyc)
     slices = f" slice_us med={cyc['slice_max_us']:.0f} max={cyc['slice_max_us_max']}" if "slice_max_us" in cyc else ""
-    cycles = (f" | finished={cyc['n']} aborted={cyc['aborted']} bitmap={cyc['bitmap_sweeps']}{slices}{timings}"
+    # Medians over finished cycles; a sweep step's longest is also given over the run. forced counts cycles whose sweep
+    # had to finish at once, by reason.
+    sweep = (f" sweep steps={cyc['sweep_steps']:.0f} step_us med={cyc['step_max_us']:.0f} "
+             f"max={cyc['step_max_us_max']} span_ms={cyc['sweep_span_ms']:.0f} on_alloc={cyc['swept_on_alloc']} "
+             f"forced={cyc['forced']}" + "".join(f" {k}={v}" for k, v in cyc["forced_by"].items())
+             ) if "sweep_steps" in cyc else ""
+    cycles = (f" | finished={cyc['n']} aborted={cyc['aborted']} bitmap={cyc['bitmap_sweeps']}{slices}{timings}{sweep}"
               if cyc["n"] or cyc["aborted"] else "")
     late = (f" | ops={probe.get('ops')} late_us med={probe.get('median_us')} p99={probe.get('p99_us')} "
             f"max={probe.get('max_us')}") if probe else " | no [STRESS] summary"
