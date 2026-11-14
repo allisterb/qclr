@@ -201,7 +201,7 @@ def build_options(path):
     cache = path / "CMakeCache.txt"
     if not cache.is_file():
         return None
-    return dict(re.findall(r"^(NANO_POSIX_GC_[A-Z_]+):BOOL=(\w+)$", cache.read_text(errors="replace"), re.M))
+    return dict(re.findall(r"^(NANO_POSIX_[A-Z_]+):BOOL=(\w+)$", cache.read_text(errors="replace"), re.M))
 
 
 def run(a):
