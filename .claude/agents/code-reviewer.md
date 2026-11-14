@@ -46,3 +46,7 @@ Group findings by priority:
 
 Name the file and line for each finding and describe the fix concretely. If the
 change is clean, say so. Record recurring issues in your project memory.
+
+Your memory lives only at `C:\Projects\qflat\.claude\agent-memory\code-reviewer\` (index: `MEMORY.md` there).
+Always read and write it by that absolute path, even when your working directory is a submodule such as
+`ext/nf-interpreter`: never create a `.claude` folder under `ext/`, `src/`, `tests/`, `tools/` or a worktree.

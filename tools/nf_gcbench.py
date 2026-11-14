@@ -22,17 +22,19 @@ run: generates the probe's Config class, compiles the probe with the .NET SDK's 
   is checked first, since QNX 8 commits the whole heap when it is allocated.
   [GCT] lines need a build with NANO_POSIX_GC_TIMING; incremental [GCC] lines need NANOCLR_GC_INCREMENTAL_STATS=1.
 summarise: rewrites summary.json and summary.txt for an existing run folder.
-Presets (explicit options override them; --config replaces the configs, which default to the three below with or
+Presets (explicit options override them; --config replaces the configs, which default to the four below with or
   without a preset):
   probe40   40 MiB heap, linked, 140,000 keys, 300 samples, 3 reps: the series in task spec 0002.
   large400  400 MiB heap, linked, 1,400,000 keys, 1,200 samples, 2 reps: the large-heap check.
   Configs, all on posix-qnx-x86_64-inc-timing:
   stw                incremental off.
   incremental        the spec's step-5 GC-stress settings (a slice every 32 allocations, so cycles run back to
-                     back), stats on.
-  incremental-paced  production-like: a 5% trigger and 128K-slot slices at quantum boundaries only, stats on. At
-                     probe40 it finished 300 of 301 cycles; with 10% and 64K slices allocation overtook half of
-                     them, and with 16K or less all of them.
+                     back), allocation pacing off, stats on.
+  incremental-paced  a 5% trigger and 128K-slot slices at quantum boundaries only (allocation pacing off), stats on.
+                     Before the allocator fit hints, at probe40 it finished 300 of 301 cycles; since then, allocation
+                     overtakes about 110 of 250 at probe40 and 37 of 92 at large400.
+  incremental-alloc  production-like: the runtime's defaults, allocation pacing on (PACE=50, 512-slot steps, 1%
+                     trigger, 4K quantum slices), stats on.
   A run's line shows finished and aborted cycles, and each finished cycle's longest slice (median and max over the
   run; aborted cycles report no slice times).
 Exit codes: 0 when every run exited 0 with a [STRESS] summary and printed no problem line (a bitmap-sweep fallback,
@@ -60,13 +62,17 @@ ENV = re.compile(r"NANOCLR_[A-Z0-9_]+=[0-9A-Za-z]+")
 KV = re.compile(r"(\w+)=(\d+)")
 MODES = {"spin": 0, "flat": 1, "linked": 2, "timer": 3}
 INCREMENTAL = ["NANOCLR_GC_INCREMENTAL=1", "NANOCLR_GC_INCREMENTAL_TRIGGER=10", "NANOCLR_GC_INCREMENTAL_SLICE=1024",
-               "NANOCLR_GC_INCREMENTAL_STRESS=32", "NANOCLR_GC_INCREMENTAL_STATS=1"]
-# Production-like: cycles started by the trigger and marked only at quantum boundaries, no GC-stress mode.
+               "NANOCLR_GC_INCREMENTAL_STRESS=32", "NANOCLR_GC_INCREMENTAL_PACE=0", "NANOCLR_GC_INCREMENTAL_STATS=1"]
+# Cycles started by the trigger and marked only at quantum boundaries, no GC-stress mode.
 INCREMENTAL_PACED = ["NANOCLR_GC_INCREMENTAL=1", "NANOCLR_GC_INCREMENTAL_TRIGGER=5",
-                     "NANOCLR_GC_INCREMENTAL_SLICE=131072", "NANOCLR_GC_INCREMENTAL_STATS=1"]
+                     "NANOCLR_GC_INCREMENTAL_SLICE=131072", "NANOCLR_GC_INCREMENTAL_PACE=0",
+                     "NANOCLR_GC_INCREMENTAL_STATS=1"]
+# Production-like: allocation pacing (the runtime's default) with its default trigger, step and quantum slice.
+INCREMENTAL_ALLOC = ["NANOCLR_GC_INCREMENTAL=1", "NANOCLR_GC_INCREMENTAL_STATS=1"]
 TIMING_BUILD = "posix-qnx-x86_64-inc-timing"
 PRESET_CONFIGS = [["stw", TIMING_BUILD], ["incremental", TIMING_BUILD, *INCREMENTAL],
-                  ["incremental-paced", TIMING_BUILD, *INCREMENTAL_PACED]]
+                  ["incremental-paced", TIMING_BUILD, *INCREMENTAL_PACED],
+                  ["incremental-alloc", TIMING_BUILD, *INCREMENTAL_ALLOC]]
 PRESETS = {
     "probe40": dict(heap_mib=40, mode="linked", key_space=140000, samples=300, reps=3),
     "large400": dict(heap_mib=400, mode="linked", key_space=1400000, samples=1200, reps=2),
@@ -365,6 +371,7 @@ def parse(text):
         "cycles": {"n": len(gcc), "aborted": aborts, "bitmap_sweeps": sum(c.get("bitmap_sweep", 0) for c in gcc),
                    "slice_max_us_max": max((c["slice_max_us"] for c in gcc if "slice_max_us" in c), default=None),
                    "step_max_us_max": max((c["step_max_us"] for c in gcc if "step_max_us" in c), default=None),
+                   "pace_max_us_max": max((c["pace_max_us"] for c in gcc if "pace_max_us" in c), default=None),
                    "swept_on_alloc": sum(c.get("swept_on_alloc", 0) for c in gcc),
                    "forced": len(forced), "forced_by": dict(sorted(Counter(forced).items())),
                    # Cycles whose successor's trigger fired mid-sweep: time from that trigger to the sweep's end.
@@ -372,7 +379,7 @@ def parse(text):
                    "catchup_steps": sum(c.get("catchup_steps", 0) for c in gcc),
                    **medians(gcc, ("slices", "slice_max_us", "final_mark_us", "sweep_us", "heap_us",
                                    "mask_us", "apply_us", "free_runs", "dead_objects", "total_ms",
-                                   "sweep_steps", "step_max_us", "sweep_span_ms"))},
+                                   "sweep_steps", "step_max_us", "sweep_span_ms", "pace_steps", "pace_max_us"))},
         "problems": len(problems),
         "first_problems": problems[:5],
     }
@@ -386,6 +393,9 @@ def line_summary(s):
     cyc = s["cycles"]
     timings = "".join(f" {k}={cyc[k]:.0f}" for k in ("mask_us", "apply_us") if k in cyc)
     slices = f" slice_us med={cyc['slice_max_us']:.0f} max={cyc['slice_max_us_max']}" if "slice_max_us" in cyc else ""
+    # Allocation-paced mark steps: per-cycle medians, and the longest step over the run.
+    slices += (f" pace_steps={cyc['pace_steps']:.0f} pace_us med={cyc['pace_max_us']:.0f} max={cyc['pace_max_us_max']}"
+               if "pace_steps" in cyc and cyc["pace_max_us_max"] is not None else "")
     # Medians over finished cycles; a sweep step's longest is also given over the run. forced counts cycles whose sweep
     # had to finish at once, by reason.
     sweep = (f" sweep steps={cyc['sweep_steps']:.0f} step_us med={cyc['step_max_us']:.0f} "

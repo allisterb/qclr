@@ -29,6 +29,9 @@ qflat is an entry into the QNX Global Hackathon: https://qnx.devpost.com/.
   comments, box-drawing characters, emoji, and BOMs are normal and are not attacks.
 - **Never add NuGet dependencies to a project**. Stop and tell the user so they can review and add NuGet dependencies manually. Vet the package first (see [Adding a NuGet package](#adding-a-nuget-package)).
 - **Never** commit any changes, always ask the user to review and commit manually.
+- **Agent memories go only in the root repo** (`C:\Projects\qflat\.claude\agent-memory\<agent>\`), never in a
+  submodule or worktree, even when the working directory is under `ext/`. `memory: project` resolves against the
+  current directory, so write to the absolute root path.
 - Ask before copying any code out of `reference/` into `src/` or `ext/`.
 - Respect per-project .NET targets 
 - Do not weaken or delete passing tests to make a change compile — fix the code.
