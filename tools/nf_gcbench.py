@@ -377,6 +377,8 @@ def parse(text):
                    # Cycles whose successor's trigger fired mid-sweep: time from that trigger to the sweep's end.
                    "waited": dist([c for c in gcc if c.get("catchup_steps")], "trigger_wait_us", 1000),
                    "catchup_steps": sum(c.get("catchup_steps", 0) for c in gcc),
+                   # Boundaries ended by a deadline whose GC work waited for the next boundary.
+                   "deferred": sum(c.get("deferred", 0) for c in gcc),
                    **medians(gcc, ("slices", "slice_max_us", "final_mark_us", "sweep_us", "heap_us",
                                    "mask_us", "apply_us", "free_runs", "dead_objects", "total_ms",
                                    "sweep_steps", "step_max_us", "sweep_span_ms", "pace_steps", "pace_max_us"))},
@@ -404,6 +406,7 @@ def line_summary(s):
              + (f" waited={w['n']} wait_ms med={w['median']:.1f} max={w['max']:.1f} catchup={cyc['catchup_steps']}"
                 if (w := cyc.get("waited")) else "")
              ) if "sweep_steps" in cyc else ""
+    sweep += f" deferred={cyc['deferred']}" if cyc["deferred"] else ""
     cycles = (f" | finished={cyc['n']} aborted={cyc['aborted']} bitmap={cyc['bitmap_sweeps']}{slices}{timings}{sweep}"
               if cyc["n"] or cyc["aborted"] else "")
     late = (f" | ops={probe.get('ops')} late_us med={probe.get('median_us')} p99={probe.get('p99_us')} "
