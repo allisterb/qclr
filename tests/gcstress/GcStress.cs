@@ -6,6 +6,8 @@
 //         insertion-order doubly linked list, as java.util.LinkedHashMap keeps them), 3 timer only (no Hammer).
 //   KeySpace: cache slots (about half are live at steady state). Samples: timer samples, 100 ms each.
 //   ProgressEvery: print a progress line every this many samples.
+//   BurstOps, BurstSleepMs: the Hammer sleeps BurstSleepMs after every BurstOps operations, leaving the scheduler idle
+//         gaps, as a control loop's telemetry work would (BurstOps 0: it never sleeps).
 using System;
 using System.Diagnostics;
 using System.Reflection;
@@ -116,6 +118,10 @@ namespace QFlatGcStress
                 x ^= x >> 17;
                 x ^= x << 5;
                 operations++;
+                if (Config.BurstOps > 0 && operations % Config.BurstOps == 0)
+                {
+                    Thread.Sleep(Config.BurstSleepMs);
+                }
                 if (Config.Mode == 0)
                 {
                     continue;

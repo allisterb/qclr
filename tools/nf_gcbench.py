@@ -3,7 +3,7 @@ configurations of posix nanoCLR builds in alternating repetitions, and summarise
 
 Usage:
   python -I tools/nf_gcbench.py run --host IP --known-hosts FILE --corelib DIR [--preset probe40|large400]
-         [--heap-mib N] [--mode spin|flat|linked|timer] [--key-space N] [--samples N] [--reps N]
+         [--heap-mib N] [--mode spin|flat|linked|timer] [--key-space N] [--samples N] [--burst OPS,MS] [--reps N]
          [--config NAME BUILD [NANOCLR_NAME=VALUE ...]] ... [--label NAME] [--work DIR] [--mdp DLL] [--identity KEY]
   python -I tools/nf_gcbench.py summarise RUN_DIR
 
@@ -161,6 +161,8 @@ def build_probe(a, work):
                       f"        internal const int KeySpace = {a.key_space};\n"
                       f"        internal const int Samples = {a.samples};\n"
                       f"        internal const int ProgressEvery = {max(1, a.samples // 6)};\n"
+                      f"        internal const int BurstOps = {a.burst[0]};\n"
+                      f"        internal const int BurstSleepMs = {a.burst[1]};\n"
                       "    }\n}\n", encoding="utf-8")
     (out / "gcstress.csproj").write_text(csproj([PROBE, config], a.corelib / "mscorlib.dll"), encoding="utf-8")
     r = run_tool(["dotnet", "build", str(out / "gcstress.csproj"), "-nologo", "-v", "q", "-c", "Release",
@@ -221,6 +223,12 @@ def run(a):
     # The probe's report sorts the samples by insertion, so --samples is capped well below where that would show.
     if not (1 <= a.heap_mib <= 1024 and 1 <= a.key_space <= 1 << 26 and 6 <= a.samples <= 20000 and 1 <= a.reps):
         fail("out of range: --heap-mib 1-1024, --key-space 1-67108864, --samples 6-20000, --reps >= 1")
+    m = re.fullmatch(r"(\d{1,9}),(\d{1,4})", a.burst or "0,0")
+    if not m or (int(m[1]) > 0) != (int(m[2]) > 0):
+        fail("--burst is OPS,MS: both positive, or 0,0 for a Hammer that never sleeps")
+    if int(m[1]) and a.mode == "timer":
+        fail("--burst needs a Hammer; --mode timer has none")
+    a.burst = (int(m[1]), int(m[2]))
     if not HOST.fullmatch(a.host):  # ':' or '@' would change the scp destination
         fail(f"--host {a.host!r} must be an IP address or host name")
     configs = resolve_configs(a.config or PRESET_CONFIGS)
@@ -283,7 +291,8 @@ def run(a):
     out.mkdir(parents=True)
     limit = int(a.samples * 0.15) + 120  # the probe runs samples x 100 ms, plus start-up and the report
     meta = {"date": stamp, "host": a.host, "free_mb_before": int(free.group(1)), "heap_mib": a.heap_mib,
-            "mode": a.mode, "key_space": a.key_space, "samples": a.samples, "reps": a.reps, "limit_s": limit,
+            "mode": a.mode, "key_space": a.key_space, "samples": a.samples, "burst": list(a.burst), "reps": a.reps,
+            "limit_s": limit,
             "fork": fork_state(), "probe_pe_sha256": sha256(pe), "mscorlib_pe_sha256": sha256(a.corelib / "mscorlib.pe"),
             "configs": [{"name": c["name"], "build": str(c["build"]), "env": c["env"],
                          "build_options": build_options(c["build"]), "runner_sha256": sha256(c["runner"]),
@@ -379,6 +388,10 @@ def parse(text):
                    "catchup_steps": sum(c.get("catchup_steps", 0) for c in gcc),
                    # Boundaries ended by a deadline whose GC work waited for the next boundary.
                    "deferred": sum(c.get("deferred", 0) for c in gcc),
+                   # Boundary shares run while no thread was ready, and their time (less shares that ended a sweep or
+                   # started a cycle).
+                   "idle": sum(c.get("idle", 0) for c in gcc),
+                   "idle_ms": sum(c.get("idle_us", 0) for c in gcc) / 1000,
                    **medians(gcc, ("slices", "slice_max_us", "final_mark_us", "sweep_us", "heap_us",
                                    "mask_us", "apply_us", "free_runs", "dead_objects", "total_ms",
                                    "sweep_steps", "step_max_us", "sweep_span_ms", "pace_steps", "pace_max_us"))},
@@ -407,6 +420,7 @@ def line_summary(s):
                 if (w := cyc.get("waited")) else "")
              ) if "sweep_steps" in cyc else ""
     sweep += f" deferred={cyc['deferred']}" if cyc["deferred"] else ""
+    sweep += f" idle={cyc['idle']} idle_ms={cyc['idle_ms']:.0f}" if cyc.get("idle") else ""
     cycles = (f" | finished={cyc['n']} aborted={cyc['aborted']} bitmap={cyc['bitmap_sweeps']}{slices}{timings}{sweep}"
               if cyc["n"] or cyc["aborted"] else "")
     late = (f" | ops={probe.get('ops')} late_us med={probe.get('median_us')} p99={probe.get('p99_us')} "
@@ -421,8 +435,10 @@ def summarise_dir(out):
         fail(f"{out} has no run.json")
     meta = json.loads(meta_file.read_text(encoding="utf-8"))
     results, lines, ok = {}, [], True
+    burst = meta.get("burst") or [0, 0]
     lines.append(f"{meta['heap_mib']} MiB heap, {meta['mode']}, {meta['key_space']} keys, {meta['samples']} samples, "
-                 f"{meta['reps']} reps, fork {(meta['fork']['head'] or '?')[:9]}"
+                 + (f"Hammer sleeps {burst[1]} ms every {burst[0]} ops, " if burst[0] else "")
+                 + f"{meta['reps']} reps, fork {(meta['fork']['head'] or '?')[:9]}"
                  f"{' + uncommitted changes' if meta['fork']['uncommitted_changes'] else ''}")
     for c in meta["configs"]:
         lines.append(f"{c['name']}: {Path(c['build']).name} {' '.join(c['env']) or '(no settings)'}")
@@ -459,6 +475,7 @@ def main():
     r.add_argument("--key-space", type=int)
     r.add_argument("--samples", type=int, help="timer samples of 100 ms each")
     r.add_argument("--reps", type=int)
+    r.add_argument("--burst", metavar="OPS,MS", help="the Hammer sleeps MS ms after every OPS operations (default 0,0)")
     r.add_argument("--config", action="append", nargs="+", metavar="ARG",
                    help="NAME BUILD [NANOCLR_NAME=VALUE ...] (repeatable; replaces the preset's configs)")
     r.add_argument("--label", help="appended to the run folder's name")
