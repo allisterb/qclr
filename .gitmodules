@@ -10,3 +10,7 @@
 	path = ext/CoreLibrary
 	url = https://github.com/nanoframework/CoreLibrary.git
 	branch = develop
+[submodule "ext/runtime"]
+	path = ext/runtime
+	url = https://github.com/allisterb/runtime.git
+	branch = qflat
