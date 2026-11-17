@@ -14,3 +14,6 @@
 	path = ext/runtime
 	url = https://github.com/allisterb/runtime.git
 	branch = qflat
+[submodule "ext/bdwgc"]
+	path = ext/bdwgc
+	url = https://github.com/allisterb/bdwgc.git
