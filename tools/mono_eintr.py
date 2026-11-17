@@ -5,8 +5,8 @@ by itself; SGen builds use cooperative suspend and serve as the control.
 Usage: python -I tools/mono_eintr.py --host HOST --known-hosts FILE --pack DIR --libs-pack DIR [--build NAME ...]
                                      [--seconds N] [--checks a:b:...] [--params MONO_GC_PARAMS] [--mono-opt=OPT ...]
 
---checks defaults to sleep:event:monitor:join:tryenter:process; poll, pipe and socket need a socket event port for
-QNX, which .NET does not have yet. Runs the probe once per --build (default: mono-qnx-x86_64-release and
+--checks defaults to all of them; the socket checks (poll, pipe, socket, apipe, asocket, aping, apipeping) need qflat's QNX socket event
+port in libSystem.Native. Runs the probe once per --build (default: mono-qnx-x86_64-release and
 mono-qnx-x86_64-boehm-release), prints its [EINTR] lines and saves the output, with a run.json (settings, ext/runtime
 revision, hashes of each mono-sgen and of libSystem.Native.so), under <out>/eintr/<timestamp>/. --params is checked
 as mono_gcbench checks it: on a Boehm build only incremental[=<budget us>] (which needs --interpreter, and the run
@@ -20,10 +20,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script
 import mono_gcbench  # noqa: E402
 
 SOURCE = mono_gcbench.REPO / "tests" / "monogc" / "MonoEintrProbe.cs"
-CHECKS = ("sleep", "event", "monitor", "join", "tryenter", "process", "poll", "pipe", "socket")
-# poll, pipe and socket need .NET's socket engine (pipes on Unix are read through it), which has no QNX event port
-# yet (QNX offers applications neither epoll nor kqueue): today they abort in SocketAsyncEngine on any build.
-DEFAULT_CHECKS = "sleep:event:monitor:join:tryenter:process"
+CHECKS = ("sleep", "event", "monitor", "join", "tryenter", "process", "poll", "pipe", "socket", "apipe", "asocket",
+          "aping", "apipeping")
+SOCKET_CHECKS = ("poll", "pipe", "socket", "apipe", "asocket", "aping", "apipeping")
+# The socket checks need the QNX socket event port in libSystem.Native (QNX has neither epoll nor kqueue; qflat's port
+# uses ionotify). apipe and asocket use async I/O, which is what goes through it.
+DEFAULT_CHECKS = ":".join(CHECKS)
 # mono_gcbench's list plus more unused libraries: the QEMU guest's /tmp barely holds the rest.
 EXCLUDE = mono_gcbench.EXCLUDE + ["System.Runtime.Serialization*", "System.ServiceModel.Web.dll",
                                   "System.Text.Encoding.CodePages.dll", "System.Text.Encodings.Web.dll",
@@ -69,7 +71,7 @@ def main():
     if a.params.startswith("incremental") and "--interpreter" not in a.mono_opt:
         mono_gcbench.fail("Boehm's incremental mode needs --mono-opt=--interpreter (the JIT emits no barriers for it)")
 
-    sockets = any(c in ("poll", "pipe", "socket") for c in checks)
+    sockets = any(c in SOCKET_CHECKS for c in checks)
     exclude = [g for g in EXCLUDE if not (sockets and g == "System.Net.*")] + (NET_EXCLUDE if sockets else [])
     app = mono_gcbench.build(a.out / "eintr-probe", SOURCE, "eintrprobe")
     run_dir = a.out / "eintr" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
