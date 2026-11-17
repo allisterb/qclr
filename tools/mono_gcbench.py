@@ -45,7 +45,7 @@ CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
-    <AssemblyName>gcstress</AssemblyName>
+    <AssemblyName>{name}</AssemblyName>
     <InvariantGlobalization>true</InvariantGlobalization>
     <UseAppHost>false</UseAppHost>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
@@ -82,15 +82,16 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build(work):
-    """Writes the project into work (outside the repo, no package sources) and builds it; returns the app path."""
+def build(work, source=SOURCE, name="gcstress"):
+    """Writes a project for source into work (outside the repo, no package sources) and builds it; returns the app
+    path."""
     work = work.resolve()
     if work == REPO or REPO in work.parents:
         fail(f"--out must be outside the repository ({work})")
     work.mkdir(parents=True, exist_ok=True)
-    for name, text in (("gcstress.csproj", CSPROJ.format(marker=MARKER, source=msbuild_path(SOURCE))),
+    for file, text in ((f"{name}.csproj", CSPROJ.format(marker=MARKER, source=msbuild_path(source), name=name)),
                        ("nuget.config", NUGET_CONFIG)):
-        f = work / name
+        f = work / file
         if f.exists() and MARKER not in f.read_text(encoding="utf-8", errors="replace"):
             fail(f"{f} exists and was not written by this tool")
         f.write_text(text, encoding="utf-8")
@@ -99,7 +100,7 @@ def build(work):
                         "-p:ImportDirectoryPackagesProps=false"], cwd=work, env=CHILD_ENV)
     if r.returncode:
         fail("dotnet build failed")
-    return work / "out" / "gcstress.dll"
+    return work / "out" / f"{name}.dll"
 
 
 def kv(text):
