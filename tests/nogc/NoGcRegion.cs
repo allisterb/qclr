@@ -1,4 +1,5 @@
-// No-GC region test for nanoCLR on QNX (qflat docs/internal/agent/tasks/0003-no-gc-region.md). Runs under nanoCLR,
+// GcPolicy test for nanoCLR on QNX: no-GC regions, statistics and run-time profiles (qflat
+// docs/internal/agent/tasks/0003-no-gc-region.md and 0004-gc-stats-and-policy-api.md). Runs under nanoCLR,
 // built against nanoFramework's mscorlib and QFlat.Device by tools/nf_nogc_test.py, which reads the "[NOGC]" lines:
 //   [NOGC] check name=<check> pass=<0|1> <details>
 //   [NOGC] summary pass=<n> fail=<n>
@@ -41,6 +42,9 @@ namespace QFlatNoGcTest
             CheckErrors();
             CheckExhaustionOutside();
             CheckExhaustion();
+            CheckStats();
+            CheckResetPauses();
+            CheckProfileSwitch();
 
             _churn = false;
             churn.Join();
@@ -195,6 +199,108 @@ namespace QFlatNoGcTest
             Report("errors", badArg && started && nested && held && endTwice,
                    "bad_arg=" + (badArg ? "1" : "0") + " nested=" + (nested ? "1" : "0") + " end_twice=" +
                        (endTwice ? "1" : "0"));
+        }
+
+        // Stop-the-world with the churn paused, so only the test's own work runs: GC.Collect adds collections and
+        // compactions and no incremental steps; an allocation is counted; pauses and the heap figures are ordered.
+        private static void QuietBatch()
+        {
+            _churnPaused = true;
+            GcPolicy.Profile = GcProfile.Batch;
+            Thread.Sleep(20);
+        }
+
+        private static void CheckStats()
+        {
+            GcProfile original = GcPolicy.Profile;
+            QuietBatch();
+            GcStats before = GcPolicy.GetStats();
+            GC.Collect();
+            GcStats collected = GcPolicy.GetStats();
+            byte[] block = new byte[Chunk];
+            GcStats s = GcPolicy.GetStats();
+            _sink = block;
+            GcPolicy.Profile = original;
+            _churnPaused = false;
+
+            long collections = collected.Collections - before.Collections;
+            long compactions = collected.Compactions - before.Compactions;
+            long steps = collected.IncrementalSteps - before.IncrementalSteps;
+            long work = collected.WorkUnits - before.WorkUnits;
+            long allocated = s.AllocatedBytes - collected.AllocatedBytes;
+            bool ok = collections >= 1 && steps == 0 && work >= collections && allocated >= Chunk &&
+                      s.LastPauseMicroseconds <= s.MaxPauseMicroseconds &&
+                      s.MaxPauseMicroseconds <= s.TotalPauseMicroseconds && s.HeapBytes > 0 &&
+                      s.FreeBytes <= s.HeapBytes;
+            Report("stats", ok,
+                   "collect_collections=" + collections.ToString() + " collect_compactions=" + compactions.ToString() +
+                       " collect_steps=" + steps.ToString() + " allocated_delta=" + allocated.ToString());
+            Report("stats_snapshot", true,
+                   "collections=" + s.Collections.ToString() + " compactions=" + s.Compactions.ToString() +
+                       " steps=" + s.IncrementalSteps.ToString() + " cycles=" + s.CyclesCompleted.ToString() +
+                       " aborted=" + s.CyclesAborted.ToString() + " last_us=" + s.LastPauseMicroseconds.ToString() +
+                       " max_us=" + s.MaxPauseMicroseconds.ToString() + " total_us=" +
+                       s.TotalPauseMicroseconds.ToString() + " heap=" + s.HeapBytes.ToString() + " free=" +
+                       s.FreeBytes.ToString() + " allocated=" + s.AllocatedBytes.ToString());
+        }
+
+        // ResetPauseStats zeroes the pause figures: stop-the-world with the churn paused, nothing runs before the read.
+        private static void CheckResetPauses()
+        {
+            GcProfile original = GcPolicy.Profile;
+            QuietBatch();
+            GcStats before = GcPolicy.GetStats();
+            GcPolicy.ResetPauseStats();
+            GcStats after = GcPolicy.GetStats();
+            GcPolicy.Profile = original;
+            _churnPaused = false;
+            Report("reset_pauses",
+                   before.TotalPauseMicroseconds > 0 && after.LastPauseMicroseconds == 0 &&
+                       after.MaxPauseMicroseconds == 0 && after.TotalPauseMicroseconds == 0,
+                   "total_before_us=" + before.TotalPauseMicroseconds.ToString() + " total_after_us=" +
+                       after.TotalPauseMicroseconds.ToString());
+        }
+
+        // Switching profile at run time: no incremental work under Batch while the churn runs (it never fills the heap
+        // in the window), incremental steps and finished cycles under LowLatency; Interactive reads back.
+        private static void CheckProfileSwitch()
+        {
+            GcProfile original = GcPolicy.Profile;
+
+            GcPolicy.Profile = GcProfile.Batch;
+            GcStats b0 = GcPolicy.GetStats();
+            Thread.Sleep(200);
+            GcStats b1 = GcPolicy.GetStats();
+
+            try
+            {
+                GcPolicy.Profile = GcProfile.LowLatency;
+            }
+            catch (NotSupportedException)
+            {
+                // A runtime built without the incremental collector: only Batch, and it must still be in effect.
+                bool batchOnly = GcPolicy.Profile == GcProfile.Batch && b1.IncrementalSteps == b0.IncrementalSteps;
+                Report("profile_switch", batchOnly, "incremental=not_supported batch_steps=" +
+                                                        (b1.IncrementalSteps - b0.IncrementalSteps).ToString());
+                return;
+            }
+
+            GcStats l0 = GcPolicy.GetStats();
+            Thread.Sleep(200);
+            GcStats l1 = GcPolicy.GetStats();
+
+            GcPolicy.Profile = GcProfile.Interactive;
+            bool readBack = GcPolicy.Profile == GcProfile.Interactive;
+            GcPolicy.Profile = original;
+
+            long batchSteps = b1.IncrementalSteps - b0.IncrementalSteps;
+            long lowSteps = l1.IncrementalSteps - l0.IncrementalSteps;
+            long lowCycles = l1.CyclesCompleted - l0.CyclesCompleted;
+            Report("profile_switch",
+                   batchSteps == 0 && lowSteps > 0 && lowCycles > 0 && readBack && GcPolicy.Profile == original,
+                   "original=" + ((int)original).ToString() + " batch_steps=" + batchSteps.ToString() +
+                       " lowlatency_steps=" + lowSteps.ToString() + " lowlatency_cycles=" + lowCycles.ToString() +
+                       " read_back=" + (readBack ? "1" : "0"));
         }
 
         private const int Chunk = 64 * 1024;

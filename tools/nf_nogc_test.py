@@ -154,6 +154,17 @@ def main():
     print(f"output: {work / 'output.txt'}")
     # Every check printed must have passed, and the runner must have exited cleanly.
     ok = summary and int(summary[2]) == 0 and int(summary[1]) == checks > 0 and "[exit 0]" in r.stdout
+    # The startup profile GcPolicy.Profile reported must be the one this run asked for (an incremental build; the
+    # stop-the-world build reports no original=).
+    env = dict(e.split("=", 1) for e in a.env)
+    profile = env.get("NANOCLR_GC_PROFILE", "").lower()
+    incremental = env.get("NANOCLR_GC_INCREMENTAL")
+    expected = ({"batch": 0, "interactive": 1, "lowlatency": 2}.get(profile, 0) if incremental is None
+                else (0 if incremental in ("", "0") else (1 if profile == "interactive" else 2)))
+    original = re.search(r"^\[NOGC\] check name=profile_switch .*\boriginal=(\d+)", r.stdout, re.M)
+    if original and int(original[1]) != expected:
+        print(f"nf_nogc_test: startup profile {original[1]}, expected {expected} for this --env")
+        ok = False
     sys.exit(0 if ok else 1)
 
 

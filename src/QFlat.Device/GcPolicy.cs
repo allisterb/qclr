@@ -30,9 +30,34 @@ namespace QFlat.Device
             get;
         }
 
+        /// <summary>
+        /// The GC profile in effect. Setting it applies the preset: <see cref="GcProfile.Batch"/> stops any incremental
+        /// cycle; the others start incremental collection with their trigger, which replaces
+        /// <c>NANOCLR_GC_INCREMENTAL_TRIGGER</c>. Other startup settings (<c>NANOCLR_GC_INCREMENTAL_*</c>) are kept.
+        /// </summary>
+        /// <exception cref="NotSupportedException">An incremental profile, on a runtime built without it.</exception>
+        /// <exception cref="ArgumentOutOfRangeException">Not a <see cref="GcProfile"/> value.</exception>
+        public static GcProfile Profile
+        {
+            get => (GcProfile)NativeGetProfile();
+            set => NativeSetProfile((int)value);
+        }
+
         #endregion
 
         #region Methods
+
+        /// <summary>A snapshot of the GC statistics. Allocates (an array and the snapshot), also inside a no-GC region.</summary>
+        public static GcStats GetStats()
+        {
+            long[] values = new long[GcStats.Count];
+            NativeGetStats(values);
+            return new GcStats(values);
+        }
+
+        /// <summary>Resets the last, maximum and total pause, e.g. at the start of a measurement phase.</summary>
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        public static extern void ResetPauseStats();
 
         /// <summary>
         /// Collects (with compaction), runs pending finalizers, then starts a no-GC region if at least
@@ -69,6 +94,15 @@ namespace QFlat.Device
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern bool NativeStartNoGcRegion(int bytes);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern int NativeGetProfile();
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void NativeSetProfile(int profile);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void NativeGetStats(long[] values);
 
         #endregion
     }

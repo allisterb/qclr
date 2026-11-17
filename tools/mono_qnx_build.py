@@ -3,10 +3,12 @@
 Usage: python -I tools/mono_qnx_build.py [x86_64|aarch64] [configure|build|all] [--sdp DIR] [--out DIR]
                                           [--config Debug|Release] [--cmake EXE] [--ninja EXE] [-- <cmake -D args>]
 
-Builds into <out>/mono-qnx-<arch> (default out: D:\\qflat-runtime-build, kept off the system drive), with
+Builds into <out>/mono-qnx-<arch>[-boehm][-release] (default out: D:\\qflat-runtime-build, kept off the system
+drive; --gc boehm compiles Unity's bdwgc from ext/bdwgc into a static-only runtime instead of SGen), with
 cooperative GC suspend (QNX has no SA_RESTART), static components, and perf tracing over TCP without a default
 listen port as on Android. The managed side comes from Microsoft's Mono android-x64 runtime pack, so the runtime's
-feature set mirrors Android's. Output: <build>/out/lib/libmonosgen-2.0.so.
+feature set mirrors Android's. Output: <build>/out/bin/mono-sgen (the name is kept for Boehm builds too), and for SGen
+also <build>/out/lib/libmonosgen-2.0.so.
 """
 import argparse, os, platform, re, shutil, subprocess, sys
 from pathlib import Path
@@ -35,6 +37,12 @@ def qnx_env(sdp):
     return env
 
 
+def build_name(component, arch, gc="sgen", config="Debug"):
+    """Build folder under --out: <component>-qnx-<arch>, plus -boehm and -release when they apply."""
+    return (f"{component}-qnx-{arch}" + ("-boehm" if gc == "boehm" else "")
+            + ("-release" if config == "Release" else ""))
+
+
 VS_CMAKE = Path("C:/Program Files/Microsoft Visual Studio/2022/Preview/Common7/IDE/CommonExtensions/Microsoft/CMake")
 
 
@@ -61,13 +69,17 @@ def main():
     ap.add_argument("--cmake")
     ap.add_argument("--ninja")
     ap.add_argument("--keep-going", action="store_true", help="build as much as possible (ninja -k 0)")
+    ap.add_argument("--gc", default="sgen", choices=("sgen", "boehm"),
+                    help="boehm: Unity's bdwgc from ext/bdwgc, compiled into a static-only runtime")
     a = ap.parse_args(argv)
+    if a.gc == "boehm" and a.component != "mono":
+        sys.exit("--gc applies to --component mono")
     if extra and a.step == "build":
         sys.exit("extra cmake arguments apply at configure; use step 'configure' or 'all'")
     if not SRC.is_dir():
         sys.exit(f"{SRC} is missing; check out dotnet/runtime under ext/runtime")
     env, cmake = qnx_env(a.sdp), tool(a.cmake, "cmake")
-    build = a.out / f"{a.component}-qnx-{a.arch}"
+    build = a.out / build_name(a.component, a.arch, a.gc, a.config)
     src = SRC if a.component == "mono" else SRC.parent / "native" / "libs"
     env["__CMakeBinDir"] = (build / "out").as_posix()  # src/native/libs installs here
     if not re.fullmatch(r"[A-Za-z0-9:/\\_.-]+", str(build)):
@@ -83,8 +95,10 @@ def main():
               f"-DCMAKE_BUILD_TYPE={a.config}", f"-DCMAKE_INSTALL_PREFIX={(build / 'out').as_posix()}"]
     if a.step in ("configure", "all"):
         if a.component == "mono":
+            gc = ([] if a.gc == "sgen" else
+                  ["-DMONO_GC=boehm", f"-DMONO_BDWGC_DIR={(REPO / 'ext' / 'bdwgc').as_posix()}", "-DDISABLE_SHARED_LIBS=1"])
             run([*common, "-DCMAKE_INSTALL_LIBDIR=lib", "-DGC_SUSPEND=coop", "-DSTATIC_COMPONENTS=1",
-                 "-DFEATURE_PERFTRACING_PAL_TCP=1", "-DFEATURE_PERFTRACING_DISABLE_DEFAULT_LISTEN_PORT=1", *extra])
+                 "-DFEATURE_PERFTRACING_PAL_TCP=1", "-DFEATURE_PERFTRACING_DISABLE_DEFAULT_LISTEN_PORT=1", *gc, *extra])
         else:
             run([*common, "-C", (TOOLCHAINS / "qnx-tryrun.cmake").as_posix(),
                  f"-DCLR_CMAKE_TARGET_ARCH={'x64' if a.arch == 'x86_64' else 'arm64'}", *extra])

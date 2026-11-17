@@ -10,6 +10,7 @@ EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Docs", "Docs", "{92FC68E7-2084-4BA7-9D7B-58E56A716275}"
 	ProjectSection(SolutionItems) = preProject
 		.gitignore = .gitignore
+		ext\runtime\README.md = ext\runtime\README.md
 	EndProjectSection
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Agent", "Agent", "{8CF9F239-27DE-4688-9A42-FEE31C65B443}"

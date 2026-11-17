@@ -36,6 +36,8 @@ def main():
                     help="class-library file names to leave out (e.g. 'System.Private.Xml*'), to fit small targets")
     ap.add_argument("--arch", default="x86_64", choices=("x86_64", "aarch64"))
     ap.add_argument("--out", type=Path, default=Path("D:/qflat-runtime-build"))
+    ap.add_argument("--build", help="runtime build folder under --out (default mono-qnx-<arch>; mono_qnx_build.py "
+                    "names others -boehm and -release)")
     ap.add_argument("--env", action="append", default=[], help="extra NAME=VALUE for the run")
     ap.add_argument("--timeout", type=int, default=120)
     ap.add_argument("--no-stage", action="store_true", help="reuse the copy already on the target")
@@ -47,7 +49,9 @@ def main():
         sys.exit(f"refusing unusual --env or mono option: {bad or mono_opts}")
     rid = {"x86_64": "android-x64", "aarch64": "android-arm64"}[a.arch]
     pack = a.pack / "runtimes" / rid
-    mono = a.out / f"mono-{'qnx'}-{a.arch}" / "out" / "bin" / "mono-sgen"
+    if a.build and not re.fullmatch(r"mono-qnx-[a-z0-9_-]+", a.build):
+        sys.exit("--build: a mono-qnx-... folder name")
+    mono = a.out / (a.build or f"mono-qnx-{a.arch}") / "out" / "bin" / "mono-sgen"
     native = a.out / f"native-qnx-{a.arch}" / "System.Native" / "libSystem.Native.so"
     for f in (pack / "native" / "System.Private.CoreLib.dll", mono, native, a.app, *a.app_file):
         if not f.is_file():
@@ -77,7 +81,8 @@ def main():
         for f in (native, a.app, *a.app_file):
             shutil.copy2(f, stage / "lib")
         remote = shlex.quote(REMOTE)
-        r = subprocess.run(["ssh", *ssh_opts, target, f"rm -rf {remote} && mkdir -p {remote}"], timeout=60)
+        r = subprocess.run(["ssh", *ssh_opts, target, f"rm -rf {remote} && sync && mkdir -p {remote}"],
+                           timeout=60)  # sync: the QNX6 fs frees deleted blocks only at its next snapshot
         if r.returncode:
             sys.exit(f"ssh setup failed ({r.returncode})")
         # Relative sources: scp would read the "D:" of a Windows path as a host name.
