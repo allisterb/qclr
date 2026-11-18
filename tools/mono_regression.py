@@ -11,8 +11,10 @@ optimizations. On .NET 10's CoreLib the JIT's first --regression set (no optimiz
 the process (on QNX with SIGDOOM); main is the mode to judge the JIT by. A run passes only if tests ran, none failed
 and the process exited 0. Each test
 file is built as its own assembly together with TestDriver.cs and TestHelpers.cs (upstream mono's Makefile did the
-same; dotnet/runtime no longer builds them). Debug builds keep the IL patterns the tests were written for. Tests
-written in IL (iltests.il and others) need ilasm and are not built. Results, with run.json, go to
+same; dotnet/runtime no longer builds them). Debug builds keep the IL patterns the tests were written for. The IL
+files are assembled with ilasm from the vetted package tests/monoregression/ILAsm.csproj restores (locked mode):
+generics-variant-types.il and MemoryIntrinsics.il as libraries for generics.cs and unaligned.cs, and iltests.il as a
+test assembly calling a separately built TestDriver.dll. Results, with run.json, go to
 <out>/regression/<timestamp>/; exits 1 if any test failed, crashed or did not build.
 """
 import argparse, datetime, json, re, subprocess, sys
@@ -25,15 +27,23 @@ import mono_eintr  # noqa: E402
 
 MINI = mono_gcbench.REPO / "ext" / "runtime" / "src" / "mono" / "mono" / "mini"
 SUPPORT = ["TestDriver.cs", "TestHelpers.cs"]
-# bench.cs is a benchmark, not a test.
+# bench.cs is a benchmark, not a test; test.cs has no test_ methods outside __MOBILE__.
 DEFAULT_TESTS = ["basic", "basic-calls", "basic-float", "basic-long", "basic-math", "basic-vectors", "arrays",
                  "objects", "exceptions", "generics", "gshared", "devirtualization", "unaligned", "gc-test", "mixed",
-                 "ratests", "aot-tests", "s390-abi"]  # test.cs: no test_ methods outside __MOBILE__
+                 "ratests", "aot-tests", "s390-abi", "iltests"]
+# ilasm comes from the vetted, lock-pinned package this project restores (CLAUDE.md "Adding a NuGet package").
+ILASM_PROJECT = mono_gcbench.REPO / "tests" / "monoregression" / "ILAsm.csproj"
+ILASM_PACKAGE = "runtime.win-x64.Microsoft.NETCore.ILAsm"
+# Helper assemblies written in IL, and the C# tests that reference them.
+IL_LIBRARIES = {"generics-variant-types": ["generics"], "MemoryIntrinsics": ["unaligned"]}
+# Test assemblies written in IL. They call TestDriver as a separate assembly, which is built for them.
+IL_TESTS = ["iltests"]
+IL_REWRITES = {"iltests": 2}  # bare Tests/<class> parameter types that assemble() prefixes with class
 MARKER = "<!-- written by qflat tools/mono_regression.py -->"
 CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
   {marker}
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
+    <OutputType>{kind}</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>{name}</AssemblyName>
     <Nullable>disable</Nullable>
@@ -59,14 +69,56 @@ MAIN_FAILED = re.compile(r"^(test_\w+) failed: got", re.M)
 FAILED_TEST = re.compile(r"Test '([^']+)' failed (result|compilation)")
 
 
-def build(work, name):
+def find_ilasm():
+    """Restores ILASM_PROJECT in locked mode (so only the vetted package and hash are accepted) and returns ilasm.exe."""
+    r = subprocess.run(["dotnet", "restore", str(ILASM_PROJECT), "-p:RestoreLockedMode=true", "-nologo"],
+                       env=mono_gcbench.CHILD_ENV, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode:
+        mono_gcbench.fail(f"locked restore of {ILASM_PROJECT} failed:\n{(r.stdout + r.stderr)[-800:]}")
+    try:
+        assets = json.loads((ILASM_PROJECT.parent / "obj" / "project.assets.json").read_text(encoding="utf-8"))
+        libraries, folders = assets["libraries"], assets["packageFolders"]
+    except (OSError, ValueError, KeyError) as e:
+        mono_gcbench.fail(f"cannot read the restore of {ILASM_PROJECT}: {e}")
+    lib = next((v for k, v in libraries.items() if k.split("/")[0].lower() == ILASM_PACKAGE.lower()), None)
+    if lib is None:
+        mono_gcbench.fail(f"{ILASM_PROJECT} restored no {ILASM_PACKAGE}")
+    for folder in folders:
+        exe = Path(folder) / lib["path"] / "runtimes" / "win-x64" / "native" / "ilasm.exe"
+        if exe.is_file():
+            return exe
+    mono_gcbench.fail(f"ilasm.exe not found in the restored {ILASM_PACKAGE}")
+
+
+def assemble(ilasm, work, name, library):
+    """Assembles MINI/<name>.il into work/<name>.dll; returns (dll, None) or (None, the errors). Microsoft's ilasm
+    rejects one Mono-ilasm-only form, a bare nested type in a parameter list, so a copy gets the class keyword."""
+    work.mkdir(parents=True, exist_ok=True)
+    source = work / f"{name}.il"
+    text, rewrites = re.subn(r"\((Tests/\w+)", r"(class \1", (MINI / f"{name}.il").read_text(encoding="utf-8"))
+    # Known: two uses of the class Tests/R1_class in iltests.il. A new one could be a value type, which needs valuetype.
+    if rewrites != IL_REWRITES.get(name, 0):
+        return None, [f"expected {IL_REWRITES.get(name, 0)} bare Tests/ types in {name}.il, found {rewrites}: "
+                      "check whether each is a class"]
+    source.write_text(text, encoding="utf-8")
+    dll = work / f"{name}.dll"
+    r = subprocess.run([str(ilasm), "-nologo", "-quiet", *(["-dll"] if library else []), f"-output={dll}", str(source)],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode or not dll.is_file():
+        return None, [l for l in (r.stdout + r.stderr).splitlines() if "error" in l.lower()][:5] or ["ilasm failed"]
+    return dll, None
+
+
+def build(work, name, kind="Exe", sources=None, references=()):
     """Writes and builds the project for test <name>; returns (dll, None) or (None, the compiler errors)."""
     work = work.resolve()
     if work == mono_gcbench.REPO or mono_gcbench.REPO in work.parents:
         mono_gcbench.fail(f"--out must be outside the repository ({work})")
     work.mkdir(parents=True, exist_ok=True)
-    items = "".join(f'<Compile Include="{mono_gcbench.msbuild_path(MINI / f)}" />' for f in [f"{name}.cs", *SUPPORT])
-    for file, text in ((f"{name}.csproj", CSPROJ.format(marker=MARKER, name=name, items=items)),
+    items = "".join(f'<Compile Include="{mono_gcbench.msbuild_path(MINI / f)}" />'
+                    for f in (sources or [f"{name}.cs", *SUPPORT]))
+    items += "".join(f'<Reference Include="{mono_gcbench.msbuild_path(r)}" />' for r in references)
+    for file, text in ((f"{name}.csproj", CSPROJ.format(marker=MARKER, name=name, items=items, kind=kind)),
                        ("nuget.config", NUGET_CONFIG)):
         f = work / file
         if f.exists() and MARKER not in f.read_text(encoding="utf-8", errors="replace"):
@@ -103,8 +155,9 @@ def main():
     tests = a.test or DEFAULT_TESTS
     if any(not re.fullmatch(r"mono-qnx-[a-z0-9_-]+", b) for b in builds):
         mono_gcbench.fail("--build: a mono-qnx-... folder name")
-    if any(not re.fullmatch(r"[a-z0-9-]+", t) or not (MINI / f"{t}.cs").is_file() for t in tests):
-        mono_gcbench.fail(f"--test: a test file in {MINI} (without .cs)")
+    if any(not re.fullmatch(r"[a-z0-9-]+", t) or not (MINI / (f"{t}.il" if t in IL_TESTS else f"{t}.cs")).is_file()
+           for t in tests):
+        mono_gcbench.fail(f"--test: a test file in {MINI} (without .cs), or one of {IL_TESTS}")
     if not re.fullmatch(r"[a-z0-9-]*", a.label):
         mono_gcbench.fail("--label: lower-case letters, digits and -")
 
@@ -113,9 +166,32 @@ def main():
         mono_gcbench.fail(f"--out must be outside the repository ({out})")
     run_dir = a.out / "regression" / (datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + (f"-{a.label}" if a.label else ""))
     run_dir.mkdir(parents=True, exist_ok=True)
-    dlls, build_errors = {}, {}
+    dlls, helpers, build_errors = {}, [], {}
+    work = a.out / "regression-build"
+    needs_il = [lib for lib, users in IL_LIBRARIES.items() if any(u in tests for u in users)]
+    ilasm = find_ilasm() if needs_il or any(t in IL_TESTS for t in tests) else None
+    il_libs = {}
+    for lib in needs_il:
+        dll, errors = assemble(ilasm, work / "il", lib, library=True)
+        if dll:
+            il_libs[lib] = dll
+            helpers.append(dll)
+        else:
+            build_errors[lib] = errors
+            print(f"assemble {lib}: FAILED\n  " + "\n  ".join(errors), flush=True)
+    if any(t in IL_TESTS for t in tests):
+        dll, errors = build(work / "TestDriver", "TestDriver", kind="Library", sources=SUPPORT)
+        if dll:
+            helpers.append(dll)
+        else:
+            build_errors["TestDriver"] = errors
+            print("build TestDriver: FAILED\n  " + "\n  ".join(errors[:5]), flush=True)
     for t in tests:
-        dll, errors = build(a.out / "regression-build" / t, t)
+        if t in IL_TESTS:
+            dll, errors = assemble(ilasm, work / "il", t, library=False)
+        else:
+            refs = [il_libs[lib] for lib, users in IL_LIBRARIES.items() if t in users and lib in il_libs]
+            dll, errors = build(work / t, t, references=refs)
         if dll:
             dlls[t] = dll
         else:
@@ -127,10 +203,11 @@ def main():
     files.append(a.out / "native-qnx-x86_64" / "System.Native" / "libSystem.Native.so")
     dirty = subprocess.run(["git", "-C", str(mono_gcbench.REPO / "ext" / "runtime"), "status", "--porcelain"],
                            capture_output=True, text=True).stdout.strip() != ""
-    files += list(dlls.values())
+    files += list(dlls.values()) + helpers + ([ilasm] if ilasm else [])
     meta = dict(host=a.host, builds=builds, modes=modes, tests=tests, runtime_rev=rev, runtime_dirty=dirty,
                 build_errors=build_errors,
-                hashes={str(p.relative_to(a.out)): mono_gcbench.sha256(p) for p in files if p.is_file()})
+                hashes={str(p.relative_to(a.out) if a.out.resolve() in p.resolve().parents else p.name):
+                        mono_gcbench.sha256(p) for p in files if p.is_file()})
 
     rows, failed = [], len(build_errors)
     for b in builds:
@@ -142,7 +219,7 @@ def main():
                 cmd = [sys.executable, "-I", str(mono_gcbench.REPO / "tools" / "mono_qnx_run.py"), "--host", a.host,
                        "--known-hosts", str(a.known_hosts), "--pack", str(a.pack), "--libs-pack", str(a.libs_pack),
                        "--out", str(a.out), "--build", b, *(f"--exclude={g}" for g in mono_eintr.EXCLUDE),
-                       "--app", str(dll), *(f"--app-file={d}" for d in dlls.values() if d != dll),
+                       "--app", str(dll), *(f"--app-file={d}" for d in [*dlls.values(), *helpers] if d != dll),
                        "--timeout", str(a.timeout), *(f"--env={e}" for e in mono_eintr.RUN_ENV),
                        *(["--no-stage"] if staged else []), "--", *opts]
                 r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")

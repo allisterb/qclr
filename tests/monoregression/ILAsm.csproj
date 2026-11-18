@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Restores ilasm (Windows x64) for tools/mono_regression.py, which assembles Mono's IL regression tests
+       (iltests.il, generics-variant-types.il, MemoryIntrinsics.il). It compiles nothing of its own; the lock
+       file pins the package like every other dependency in the repository. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="runtime.win-x64.Microsoft.NETCore.ILAsm" Version="10.0.15" />
+  </ItemGroup>
+
+</Project>

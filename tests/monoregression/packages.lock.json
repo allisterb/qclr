@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "runtime.win-x64.Microsoft.NETCore.ILAsm": {
+        "type": "Direct",
+        "requested": "[10.0.15, )",
+        "resolved": "10.0.15",
+        "contentHash": "qiIGt2N5pQkAL/VdrJhIU+DEvV2TVlqxM9fzZrDLFbL1nBW4Wsq5xuJD8vSmm8ciI2m8QIT88pWGHk1RHJYUxw=="
+      }
+    }
+  }
+}
