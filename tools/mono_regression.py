@@ -1,0 +1,177 @@
+"""Build Mono's JIT/interpreter regression tests (ext/runtime/src/mono/mono/mini/*.cs) and run them with
+mono-sgen --regression on a QNX target, for each runtime build (SGen, Boehm) and execution mode (JIT, interpreter).
+
+Usage: python -I tools/mono_regression.py --host HOST --known-hosts FILE --pack DIR --libs-pack DIR
+                                          [--build NAME ...] [--mode jit|interp|main ...] [--test NAME ...] [--label L]
+
+Modes jit and interp use --regression, which runs every static test_<expected>_<name>() method of an assembly and
+compares its result with <expected>: the JIT under each optimization combination, the interpreter under each of its
+option sets. Mode main runs the assembly itself, so its TestDriver runs the tests once with the JIT's default
+optimizations. On .NET 10's CoreLib the JIT's first --regression set (no optimizations, so no intrinsics) can crash
+the process (on QNX with SIGDOOM); main is the mode to judge the JIT by. A run passes only if tests ran, none failed
+and the process exited 0. Each test
+file is built as its own assembly together with TestDriver.cs and TestHelpers.cs (upstream mono's Makefile did the
+same; dotnet/runtime no longer builds them). Debug builds keep the IL patterns the tests were written for. Tests
+written in IL (iltests.il and others) need ilasm and are not built. Results, with run.json, go to
+<out>/regression/<timestamp>/; exits 1 if any test failed, crashed or did not build.
+"""
+import argparse, datetime, json, re, subprocess, sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # no tools/__pycache__ from the imports below
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script's folder off sys.path
+import mono_gcbench  # noqa: E402
+import mono_eintr  # noqa: E402
+
+MINI = mono_gcbench.REPO / "ext" / "runtime" / "src" / "mono" / "mono" / "mini"
+SUPPORT = ["TestDriver.cs", "TestHelpers.cs"]
+# bench.cs is a benchmark, not a test.
+DEFAULT_TESTS = ["basic", "basic-calls", "basic-float", "basic-long", "basic-math", "basic-vectors", "arrays",
+                 "objects", "exceptions", "generics", "gshared", "devirtualization", "unaligned", "gc-test", "mixed",
+                 "ratests", "aot-tests", "s390-abi"]  # test.cs: no test_ methods outside __MOBILE__
+MARKER = "<!-- written by qflat tools/mono_regression.py -->"
+CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
+  {marker}
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>{name}</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Optimize>false</Optimize>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS0108;CS0162;CS0164;CS0168;CS0169;CS0219;CS0414;CS0429;CS0618;CS0649;CS0659;CS0660;CS0661;CS0665;CS1717;CS1718;CS8500;CS8981;SYSLIB0050;SYSLIB0051</NoWarn>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <UseAppHost>false</UseAppHost>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>{items}</ItemGroup>
+</Project>
+"""
+NUGET_CONFIG = mono_gcbench.NUGET_CONFIG.replace(mono_gcbench.MARKER, MARKER)
+OVERALL = re.compile(r"Overall results: tests: (\d+), (?:failed: (\d+)|100% pass)")
+# TestDriver.RunTests, when the assembly runs as a program (mode main)
+MAIN_RESULT = re.compile(r"Regression tests: (\d+) ran, (?:\d+ skipped, )?(\d+) failed")
+MAIN_FAILED = re.compile(r"^(test_\w+) failed: got", re.M)
+FAILED_TEST = re.compile(r"Test '([^']+)' failed (result|compilation)")
+
+
+def build(work, name):
+    """Writes and builds the project for test <name>; returns (dll, None) or (None, the compiler errors)."""
+    work = work.resolve()
+    if work == mono_gcbench.REPO or mono_gcbench.REPO in work.parents:
+        mono_gcbench.fail(f"--out must be outside the repository ({work})")
+    work.mkdir(parents=True, exist_ok=True)
+    items = "".join(f'<Compile Include="{mono_gcbench.msbuild_path(MINI / f)}" />' for f in [f"{name}.cs", *SUPPORT])
+    for file, text in ((f"{name}.csproj", CSPROJ.format(marker=MARKER, name=name, items=items)),
+                       ("nuget.config", NUGET_CONFIG)):
+        f = work / file
+        if f.exists() and MARKER not in f.read_text(encoding="utf-8", errors="replace"):
+            mono_gcbench.fail(f"{f} exists and was not written by this tool")
+        f.write_text(text, encoding="utf-8")
+    r = subprocess.run(["dotnet", "build", "-c", "Debug", "-o", str(work / "out"), "-nologo", "-v", "q",
+                        "-noAutoResponse", "-p:ImportDirectoryBuildProps=false", "-p:ImportDirectoryBuildTargets=false",
+                        "-p:ImportDirectoryPackagesProps=false"], cwd=work, env=mono_gcbench.CHILD_ENV,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode:
+        errors = sorted({m.group(0) for m in re.finditer(r"error [A-Z]+\d+: [^\[\r\n]*", r.stdout + r.stderr)})
+        return None, errors or [(r.stdout + r.stderr).strip()[-400:]]
+    return work / "out" / f"{name}.dll", None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", required=True)
+    ap.add_argument("--known-hosts", required=True, type=Path)
+    ap.add_argument("--pack", required=True, type=Path)
+    ap.add_argument("--libs-pack", required=True, type=Path)
+    ap.add_argument("--out", type=Path, default=Path("D:/qflat-runtime-build"))
+    ap.add_argument("--build", action="append", help="runtime build folder under --out (repeatable)")
+    ap.add_argument("--mode", action="append", choices=("jit", "interp", "main"),
+                    help="jit/interp: --regression; main: run the assembly (default JIT optimizations); repeatable")
+    ap.add_argument("--test", action="append", help="test file name without .cs (repeatable)")
+    ap.add_argument("--timeout", type=int, default=900, help="seconds per test assembly")
+    ap.add_argument("--label", default="")
+    ap.add_argument("--verbose", action="store_true",
+                    help="mono-sgen -v -v: with --regression, names each test as it runs (and logs JIT detail)")
+    a = ap.parse_args()
+    builds = a.build or ["mono-qnx-x86_64-release", "mono-qnx-x86_64-boehm-release"]
+    modes = a.mode or ["jit", "interp"]
+    tests = a.test or DEFAULT_TESTS
+    if any(not re.fullmatch(r"mono-qnx-[a-z0-9_-]+", b) for b in builds):
+        mono_gcbench.fail("--build: a mono-qnx-... folder name")
+    if any(not re.fullmatch(r"[a-z0-9-]+", t) or not (MINI / f"{t}.cs").is_file() for t in tests):
+        mono_gcbench.fail(f"--test: a test file in {MINI} (without .cs)")
+    if not re.fullmatch(r"[a-z0-9-]*", a.label):
+        mono_gcbench.fail("--label: lower-case letters, digits and -")
+
+    out = a.out.resolve()
+    if out == mono_gcbench.REPO or mono_gcbench.REPO in out.parents:
+        mono_gcbench.fail(f"--out must be outside the repository ({out})")
+    run_dir = a.out / "regression" / (datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + (f"-{a.label}" if a.label else ""))
+    run_dir.mkdir(parents=True, exist_ok=True)
+    dlls, build_errors = {}, {}
+    for t in tests:
+        dll, errors = build(a.out / "regression-build" / t, t)
+        if dll:
+            dlls[t] = dll
+        else:
+            build_errors[t] = errors
+            print(f"build {t}: FAILED\n  " + "\n  ".join(errors[:5]), flush=True)
+    rev = subprocess.run(["git", "-C", str(mono_gcbench.REPO / "ext" / "runtime"), "rev-parse", "HEAD"],
+                         capture_output=True, text=True).stdout.strip()
+    files = [a.out / b / "out" / "bin" / "mono-sgen" for b in builds]
+    files.append(a.out / "native-qnx-x86_64" / "System.Native" / "libSystem.Native.so")
+    dirty = subprocess.run(["git", "-C", str(mono_gcbench.REPO / "ext" / "runtime"), "status", "--porcelain"],
+                           capture_output=True, text=True).stdout.strip() != ""
+    files += list(dlls.values())
+    meta = dict(host=a.host, builds=builds, modes=modes, tests=tests, runtime_rev=rev, runtime_dirty=dirty,
+                build_errors=build_errors,
+                hashes={str(p.relative_to(a.out)): mono_gcbench.sha256(p) for p in files if p.is_file()})
+
+    rows, failed = [], len(build_errors)
+    for b in builds:
+        staged = False
+        for mode in modes:
+            opts = ((["--interpreter"] if mode == "interp" else []) + (["-v", "-v"] if a.verbose else [])
+                    + ([] if mode == "main" else ["--regression"]))
+            for t, dll in dlls.items():
+                cmd = [sys.executable, "-I", str(mono_gcbench.REPO / "tools" / "mono_qnx_run.py"), "--host", a.host,
+                       "--known-hosts", str(a.known_hosts), "--pack", str(a.pack), "--libs-pack", str(a.libs_pack),
+                       "--out", str(a.out), "--build", b, *(f"--exclude={g}" for g in mono_eintr.EXCLUDE),
+                       "--app", str(dll), *(f"--app-file={d}" for d in dlls.values() if d != dll),
+                       "--timeout", str(a.timeout), *(f"--env={e}" for e in mono_eintr.RUN_ENV),
+                       *(["--no-stage"] if staged else []), "--", *opts]
+                r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+                text = r.stdout + r.stderr
+                staged = staged or "[exit=" in text
+                tag = f"{b}-{mode}-{t}"
+                (run_dir / f"{tag}.txt").write_text(text, encoding="utf-8")
+                exit_code = re.search(r"\[exit=(\d+)\]", text)
+                if mode == "main":
+                    m = MAIN_RESULT.search(text)
+                    counts = (int(m.group(1)), int(m.group(2))) if m else None
+                    bad = sorted(set(MAIN_FAILED.findall(text)))
+                else:
+                    m = OVERALL.search(text)
+                    counts = (int(m.group(1)), int(m.group(2) or 0)) if m else None
+                    bad = sorted({f"{n} ({kind})" for n, kind in FAILED_TEST.findall(text)})
+                row = dict(build=b, mode=mode, test=t, exit=int(exit_code.group(1)) if exit_code else None,
+                           tests=counts[0] if counts else None, failed=counts[1] if counts else None, failures=bad)
+                rows.append(row)
+                # A pass needs tests that ran, none failed, and a clean exit (a crash at shutdown fails it too).
+                ok = counts is not None and row["tests"] > 0 and row["failed"] == 0 and row["exit"] == 0
+                failed += not ok
+                status = (f"{row['tests']} test runs, " + ("all pass" if ok else f"{row['failed']} failed, exit {row['exit']}")
+                          if counts else f"no results (exit {row['exit']}): " + " | ".join(text.strip().splitlines()[-3:]))
+                print(f"{tag}: {status}" + ("".join(f"\n    {x}" for x in bad[:10]) if bad else ""), flush=True)
+    (run_dir / "run.json").write_text(json.dumps(dict(meta, rows=rows), indent=1), encoding="utf-8")
+    print(f"results in {run_dir}")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

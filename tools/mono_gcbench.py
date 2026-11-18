@@ -15,9 +15,9 @@ fails if SGen warns about MONO_GC_PARAMS (it would silently use a default) or th
 Results, with run.json, go to <out>/gcbench/<timestamp>/. Default shape 2,140000,300 is nf_gcbench's probe40
 (linked, 140,000 keys, 300 samples of 100 ms).
 
-Thread priorities: Mono maps ThreadPriority evenly onto the policy's sched_get_priority_min..max, so on QNX the
-Timer (Highest) and Hammer (Normal) run well above the default priority 10, while SGen's own worker threads stay
-at the priority they inherit. On SGen, gen1 and gen2 both count major collections. Under Boehm, GC signals cut
+Thread priorities: qflat's Mono maps ThreadPriority around the process's priority on QNX (Normal = that priority,
+normally 10; Highest = +2), so the Timer (Highest) runs at 12 and the Hammer (Normal) and Mono's own threads at 10.
+Results from before 2026-11-17 used upstream's mapping (Timer 253, Hammer 127; see ADR 0001). On SGen, gen1 and gen2 both count major collections. Under Boehm, GC signals cut
 Thread.Sleep short on QNX (no SA_RESTART), so lateness can be negative and only p99 and max are meaningful.
 """
 import argparse, datetime, hashlib, json, os, re, subprocess, sys
