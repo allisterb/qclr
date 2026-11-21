@@ -38,7 +38,14 @@ ILASM_PACKAGE = "runtime.win-x64.Microsoft.NETCore.ILAsm"
 IL_LIBRARIES = {"generics-variant-types": ["generics"], "MemoryIntrinsics": ["unaligned"]}
 # Test assemblies written in IL. They call TestDriver as a separate assembly, which is built for them.
 IL_TESTS = ["iltests"]
-IL_REWRITES = {"iltests": 2}  # bare Tests/<class> parameter types that assemble() prefixes with class
+# Mono-ilasm-only forms that assemble() rewrites in a copy, as (pattern, replacement, expected count). Mono's ilasm
+# - took a bare nested type in a parameter list as a class (Microsoft's rejects it);
+# - emitted a value type written `class X` as a value type (Microsoft's encodes a class, which Mono fails to load);
+# - gave small methods a tiny header, which implies maxstack 8, so return_1_noinline's too-small `.maxstack 0` was
+#   never encoded (Microsoft's keeps it, and Mono's JIT rejects the method as invalid IL).
+IL_REWRITES = {"iltests": [(r"\((Tests/R1_class\b)", r"(class \1", 2),
+                           (r"\bclass (FLSharedKeys\b)", r"valuetype \1", 3),
+                           (r"(\bint32 return_1_noinline \(\)[^{]*\{\s*)\.maxstack 0\b", r"\1.maxstack 1", 1)]}
 MARKER = "<!-- written by qflat tools/mono_regression.py -->"
 CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
   {marker}
@@ -91,15 +98,19 @@ def find_ilasm():
 
 
 def assemble(ilasm, work, name, library):
-    """Assembles MINI/<name>.il into work/<name>.dll; returns (dll, None) or (None, the errors). Microsoft's ilasm
-    rejects one Mono-ilasm-only form, a bare nested type in a parameter list, so a copy gets the class keyword."""
+    """Assembles MINI/<name>.il into work/<name>.dll; returns (dll, None) or (None, the errors). A copy gets the
+    IL_REWRITES for <name> first, each of which must match exactly its expected number of times."""
     work.mkdir(parents=True, exist_ok=True)
     source = work / f"{name}.il"
-    text, rewrites = re.subn(r"\((Tests/\w+)", r"(class \1", (MINI / f"{name}.il").read_text(encoding="utf-8"))
-    # Known: two uses of the class Tests/R1_class in iltests.il. A new one could be a value type, which needs valuetype.
-    if rewrites != IL_REWRITES.get(name, 0):
-        return None, [f"expected {IL_REWRITES.get(name, 0)} bare Tests/ types in {name}.il, found {rewrites}: "
-                      "check whether each is a class"]
+    text = (MINI / f"{name}.il").read_text(encoding="utf-8")
+    for pattern, replacement, expected in IL_REWRITES.get(name, []):
+        text, count = re.subn(pattern, replacement, text)
+        if count != expected:
+            return None, [f"expected {expected} matches of {pattern} in {name}.il, found {count}: the upstream file "
+                          "changed, so check each use and update IL_REWRITES"]
+    # Anything else in the bare Tests/ form would have to be checked by hand: a value type needs valuetype, not class.
+    if re.search(r"[(,]\s*Tests/", text):
+        return None, [f"{name}.il has an unhandled bare Tests/ parameter type: add it to IL_REWRITES"]
     source.write_text(text, encoding="utf-8")
     dll = work / f"{name}.dll"
     r = subprocess.run([str(ilasm), "-nologo", "-quiet", *(["-dll"] if library else []), f"-output={dll}", str(source)],
