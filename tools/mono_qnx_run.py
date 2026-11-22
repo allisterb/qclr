@@ -2,7 +2,7 @@
 and run a managed app on a QNX target over SSH.
 
 Usage: python -I tools/mono_qnx_run.py --host HOST --known-hosts FILE --pack DIR --app DLL [--app-file FILE ...]
-                                       [--arch x86_64] [--out DIR] [--identity KEY] [--timeout S]
+                                       [--app-arg ARG ...] [--arch x86_64] [--out DIR] [--identity KEY] [--timeout S]
                                        [--env NAME=VALUE ...] [-- <mono-sgen options>]
 
 --pack is the extracted Microsoft.NETCore.App.Runtime.Mono.<rid> package (its runtimes/<rid>/{native,lib/net10.0}).
@@ -32,6 +32,9 @@ def main():
                     "from this extracted Microsoft.NETCore.App.Runtime.linux-<arch> package instead")
     ap.add_argument("--app", required=True, type=Path)
     ap.add_argument("--app-file", action="append", type=Path, default=[], help="extra files next to the app")
+    ap.add_argument("--app-arg", action="append", default=[],
+                    help="argument passed to the app (repeatable; write --app-arg=-x for one starting with '-', and no "
+                    "bare '--', which starts the mono-sgen options)")
     ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                     help="class-library file names to leave out (e.g. 'System.Private.Xml*'), to fit small targets")
     ap.add_argument("--arch", default="x86_64", choices=("x86_64", "aarch64"))
@@ -93,7 +96,7 @@ def main():
 
     env = " ".join(["MONO_PATH=.", "LD_LIBRARY_PATH=.", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1", *a.env])
     cmd = (f"cd {REMOTE}/lib && chmod +x ../mono-sgen && {env} ../mono-sgen {' '.join(mono_opts)} "
-           f"{shlex.quote(a.app.name)}; echo \"[exit=$?]\"")
+           f"{' '.join(map(shlex.quote, [a.app.name, *a.app_arg]))}; echo \"[exit=$?]\"")
     print("+", cmd, flush=True)
     try:
         r = subprocess.run(["ssh", *ssh_opts, target, cmd], timeout=a.timeout)

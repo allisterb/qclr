@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- In-process xunit v2 runner for dotnet/runtime's library tests on Mono on QNX (tools/mono_libtests.py).
+       It also pins the xunit packages the tests compile against: the tool copies this project's output (the runner
+       plus xunit's assemblies) next to each test assembly. The packages are the vetted xunit 2.9.3 set; the
+       Microsoft.DotNet.* helpers runtime's own build uses are not on nuget.org and are built from arcade source. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.core" Version="2.9.3" />
+    <PackageReference Include="xunit.assert" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.utility" Version="2.9.3" />
+  </ItemGroup>
+
+</Project>
