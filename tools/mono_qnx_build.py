@@ -7,7 +7,8 @@ Builds into <out>/mono-qnx-<arch>[-boehm][-release] (default out: D:\\qflat-runt
 drive; --gc boehm compiles Unity's bdwgc from ext/bdwgc into a static-only runtime instead of SGen), with
 cooperative GC suspend (QNX has no SA_RESTART), static components, and perf tracing over TCP without a default
 listen port as on Android. The managed side comes from Microsoft's Mono android-x64 runtime pack, so the runtime's
-feature set mirrors Android's. Output: <build>/out/bin/mono-sgen (the name is kept for Boehm builds too), and for SGen
+feature set mirrors Android's. The installed mono-sgen's main-thread stack is set to 8 MB, as on Linux (QNX's default
+is 512 KB, which the build-tree binary keeps), through its QNT_STACK ELF note with the SDP's elfnote. Output: <build>/out/bin/mono-sgen (the name is kept for Boehm builds too), and for SGen
 also <build>/out/lib/libmonosgen-2.0.so.
 """
 import argparse, os, platform, re, shutil, subprocess, sys
@@ -16,6 +17,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 SRC = REPO / "ext" / "runtime" / "src" / "mono"
 TOOLCHAINS = REPO / "tools" / "cmake"
+MAIN_STACK = "8M"  # mono-sgen's main-thread stack, as on Linux
 
 
 def qnx_env(sdp):
@@ -107,6 +109,11 @@ def main():
         if a.component == "mono":
             run([cmake, "--build", build, *keep])
             run([cmake, "--install", build])
+            # QNX gives a main thread 512 KB unless the binary's QNT_STACK note says otherwise; .NET code expects
+            # Linux's 8 MB (Mono's own threads already get 2 MB). Written as qcc -N does: size, 4 KB pre-allocated
+            # (the rest grows on demand; elfnote -S would pre-allocate all of it), not executable.
+            run([Path(env["QNX_HOST"]) / "usr" / "bin" / "elfnote", "-nQNX", "-tQNT_STACK", "-Fn", "-m",
+                 f"{MAIN_STACK},4k,1", build / "out" / "bin" / "mono-sgen"])
         else:
             run([cmake, "--build", build, "--target", "System.Native", *keep])
 
