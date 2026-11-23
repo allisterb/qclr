@@ -9,14 +9,16 @@ Runtime's own test build needs the Arcade SDK and four Microsoft.DotNet.* packag
 feeds, so this tool builds the tests itself, from nuget.org packages and source:
   - xunit 2.9.3 comes from tests/monolibtests/LibTestRunner.csproj (vetted, pinned by its packages.lock.json), which
     also builds the in-process runner the tests run under;
-  - Microsoft.DotNet.XUnitExtensions (ConditionalFact, ActiveIssue, PlatformSpecific, ...) is compiled from dotnet/arcade
-    source (MIT), fetched once (sparse, blobless) from dotnet/dotnet at the commit ext/runtime's eng/Version.Details.xml
-    pins for it, into <out>/arcade-src, unmodified;
+  - Microsoft.DotNet.XUnitExtensions (ConditionalFact, ActiveIssue, PlatformSpecific, ...) and
+    Microsoft.DotNet.RemoteExecutor are compiled from dotnet/arcade source (MIT), fetched once (sparse, blobless) from
+    dotnet/dotnet at the commit ext/runtime's eng/Version.Details.xml pins for them, into <out>/arcade-src, unmodified;
   - TestUtilities and each test suite are runtime's own projects: `dotnet msbuild -getItem` evaluates them with
     tests/monolibtests/LibTests.Eval.props standing in for runtime's Directory.Build.props, and the SDK's csc compiles
     the evaluated sources against the .NET 10 reference pack (with its source generators).
-Microsoft.DotNet.XUnitAssert (runtime's fork) is replaced by stock xunit.assert. Suites that use RemoteExecutor are not
-supported yet (it needs ClrMD packages).
+Microsoft.DotNet.XUnitAssert (runtime's fork) is replaced by stock xunit.assert. Microsoft.DotNet.RemoteExecutor is
+compiled from the same arcade source, with tests/monolibtests/remoteexecutor/DiagnosticsStubs.cs in place of the ClrMD
+packages it uses for timeout dumps. It is switched off (DOTNET_REMOTEEXECUTOR_SUPPORTED=0) on both sides: on QNX it
+would be off anyway (it sees Android), so the tests that need a child process skip, or fail, on both alike.
 
 Tests run as runtime's inner loop does: without the OuterLoop and failing categories. Each suite runs first on this
 machine's CoreCLR (with the QNX runs' invariant globalization and time zone), then under mono-sgen on the target; a
@@ -49,12 +51,34 @@ SUITES = {  # name: test project, relative to src/libraries
     "System.Collections.Immutable": "System.Collections.Immutable/tests/System.Collections.Immutable.Tests.csproj",
     "System.Threading.Channels": "System.Threading.Channels/tests/System.Threading.Channels.Tests.csproj",
     "System.Numerics.Vectors": "System.Numerics.Vectors/tests/System.Numerics.Vectors.Tests.csproj",
+    # Threading, tasks and timers: the runtime services a realtime application leans on.
+    "System.Threading": "System.Threading/tests/System.Threading.Tests.csproj",
+    "System.Threading.Thread": "System.Threading.Thread/tests/System.Threading.Thread.Tests.csproj",
+    "System.Threading.ThreadPool": "System.Threading.ThreadPool/tests/System.Threading.ThreadPool.Tests.csproj",
+    "System.Threading.Timer": "System.Runtime/tests/System.Threading.Timer.Tests/System.Threading.Timer.Tests.csproj",
+    "System.Threading.Tasks": "System.Runtime/tests/System.Threading.Tasks.Tests/System.Threading.Tasks.Tests.csproj",
+    "System.Threading.Tasks.Parallel": "System.Threading.Tasks.Parallel/tests/System.Threading.Tasks.Parallel.Tests.csproj",
+    "System.Threading.Tasks.Dataflow": "System.Threading.Tasks.Dataflow/tests/System.Threading.Tasks.Dataflow.Tests.csproj",
+    "System.Linq.Parallel": "System.Linq.Parallel/tests/System.Linq.Parallel.Tests.csproj",
+    "System.Collections": "System.Collections/tests/System.Collections.Tests.csproj",
+    "System.Collections.Concurrent": "System.Collections.Concurrent/tests/System.Collections.Concurrent.Tests.csproj",
+    "System.Collections.NonGeneric": "System.Collections.NonGeneric/tests/System.Collections.NonGeneric.Tests.csproj",
+    "System.Collections.Specialized": "System.Collections.Specialized/tests/System.Collections.Specialized.Tests.csproj",
+    "System.ObjectModel": "System.ObjectModel/tests/System.ObjectModel.Tests.csproj",
+    "System.Memory": "System.Memory/tests/System.Memory.Tests.csproj",
+    "System.Buffers": "System.Runtime/tests/System.Buffers.Tests/System.Buffers.Tests.csproj",
+    "System.Runtime.Extensions": "System.Runtime/tests/System.Runtime.Extensions.Tests/System.Runtime.Extensions.Tests.csproj",
+    "System.Runtime.Intrinsics": "System.Runtime.Intrinsics/tests/System.Runtime.Intrinsics.Tests.csproj",
+    "System.Runtime.CompilerServices.Unsafe":
+        "System.Runtime/tests/System.Runtime.CompilerServices.Unsafe.Tests/System.Runtime.CompilerServices.Unsafe.Tests.csproj",
+    "System.Reflection.Emit.Lightweight":
+        "System.Reflection.Emit.Lightweight/tests/System.Reflection.Emit.Lightweight.Tests.csproj",
 }
 WITHOUT_CATEGORIES = ["OuterLoop", "failing"]  # eng/testing/tests.targets, inner loop
 # The settings the QNX runs have (mono_qnx_run.py sets invariant globalization: QNX has no ICU), applied to the
 # CoreCLR reference runs too, so a culture or time-zone test fails on both rather than showing up as qnx-only.
-QNX_RUN_ENV = dict(DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1",
-                   **dict(e.split("=", 1) for e in mono_eintr.RUN_ENV))
+RUN_ENV = [*mono_eintr.RUN_ENV, "DOTNET_REMOTEEXECUTOR_SUPPORTED=0"]  # both sides; see the module docstring
+QNX_RUN_ENV = dict(DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1", **dict(e.split("=", 1) for e in RUN_ENV))
 DOTNET = Path("C:/Program Files/dotnet")
 # Implicit defines the SDK adds for net10.0 at build time (evaluation alone does not produce them).
 TFM_DEFINES = ["NET", "NET10_0", "NETCOREAPP"] + [f"NET{v}_OR_GREATER" for v in ("5_0", "6_0", "7_0", "8_0", "9_0",
@@ -77,14 +101,15 @@ def run(cmd, **kw):
 
 
 def arcade_commit():
-    """The dotnet/dotnet commit runtime takes Microsoft.DotNet.XUnitExtensions from (eng/Version.Details.xml)."""
-    for dep in ET.parse(RUNTIME / "eng" / "Version.Details.xml").getroot().iter("Dependency"):
-        if dep.get("Name") == "Microsoft.DotNet.XUnitExtensions":
-            uri, sha = dep.findtext("Uri"), dep.findtext("Sha")
-            if uri != "https://github.com/dotnet/dotnet" or not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
-                mono_gcbench.fail(f"unexpected XUnitExtensions source {uri} {sha}")
-            return sha
-    mono_gcbench.fail("Microsoft.DotNet.XUnitExtensions not in eng/Version.Details.xml")
+    """The dotnet/dotnet commit runtime takes Microsoft.DotNet.XUnitExtensions and RemoteExecutor from (both, per
+    eng/Version.Details.xml)."""
+    pins = {d.get("Name"): (d.findtext("Uri"), d.findtext("Sha"))
+            for d in ET.parse(RUNTIME / "eng" / "Version.Details.xml").getroot().iter("Dependency")}
+    wanted = [pins.get(n) for n in ("Microsoft.DotNet.XUnitExtensions", "Microsoft.DotNet.RemoteExecutor")]
+    if len(set(wanted)) != 1 or not wanted[0] or wanted[0][0] != "https://github.com/dotnet/dotnet" \
+            or not re.fullmatch(r"[0-9a-f]{40}", wanted[0][1] or ""):
+        mono_gcbench.fail(f"XUnitExtensions and RemoteExecutor are not both pinned to one dotnet/dotnet commit: {wanted}")
+    return wanted[0][1]
 
 
 def fetch_arcade(out):
@@ -114,17 +139,20 @@ def fetch_arcade(out):
         step("fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", sha, timeout=1800)
         step("checkout", "-q", "-f", "FETCH_HEAD", timeout=1800)
     step("checkout", "-q", "-f", "--", ".")  # discard local edits: the build reads the pinned commit's files
+    step("clean", "-fdxq")  # and untracked ones: RemoteExecutor's sources are globbed
     return dest / ARCADE
 
 
-def evaluate(project, scratch):
-    """Evaluates an SDK project with LibTests.Eval.props; returns ({item: [paths]}, {property: value})."""
+def evaluate(project, scratch, properties=()):
+    """Evaluates an SDK project with LibTests.Eval.props (plus NAME=VALUE <properties>); returns ({item: [paths]},
+    {property: value})."""
     result = scratch / (project.stem + ".eval.json")
     # From the scratch folder: ext/runtime's global.json pins an SDK this machine may not have.
     r = run(["dotnet", "msbuild", str(project), "-getItem:Compile", "-getItem:ProjectReference",
              "-getItem:EmbeddedResource", "-getItem:Analyzer", "-getProperty:AssemblyName",  # Analyzer: refused below
              "-getProperty:DefineConstants", "-getProperty:AllowUnsafeBlocks", "-getProperty:NoWarn",
-             f"-p:DirectoryBuildPropsPath={EVAL_PROPS}", "-p:TargetFramework=net10.0", f"-getResultOutputFile:{result}"],
+             f"-p:DirectoryBuildPropsPath={EVAL_PROPS}", "-p:TargetFramework=net10.0", *(f"-p:{p}" for p in properties),
+             f"-getResultOutputFile:{result}"],
             cwd=scratch, env=mono_gcbench.CHILD_ENV)
     if r.returncode or not result.is_file():
         mono_gcbench.fail(f"evaluating {project} failed:\n{r.stdout[-2000:]}{r.stderr[-1000:]}")
@@ -167,10 +195,12 @@ class Compiler:
                                                                                  else [r.stdout.strip()[-500:]])
 
 
-def build_project(compiler, project, out_dir, scratch, refs=(), name=None):
-    items, props = evaluate(project, scratch)
-    unknown = [p for p in items.get("ProjectReference", []) if "TestUtilities" not in p]
-    sources = [Path(p) for p in items.get("Compile", [])]
+def build_project(compiler, project, out_dir, scratch, refs=(), name=None, extra_sources=(), properties=()):
+    items, props = evaluate(project, scratch, properties)
+    unknown = [p for p in items.get("ProjectReference", []) if not re.search(r"[\\/]TestUtilities\.csproj$", p)]
+    if not items.get("Compile"):
+        return None, [f"{project.name} evaluates to no sources"]
+    sources = [Path(p) for p in items["Compile"]] + list(extra_sources)
     missing = [s for s in sources if not s.is_file()]
     if missing:
         return None, [f"missing source {m}" for m in missing[:5]]
@@ -185,8 +215,10 @@ def build_project(compiler, project, out_dir, scratch, refs=(), name=None):
                                    defines=props.get("DefineConstants", ""),
                                    unsafe=props.get("AllowUnsafeBlocks", "").lower() == "true",
                                    nowarn=props.get("NoWarn", ""))
-    if unknown and not dll:
-        errors.insert(0, f"project references not supported: {', '.join(Path(u).name for u in unknown)}")
+    if unknown:
+        # Not built; a suite that still compiles may load them at run time, failing those tests on both sides.
+        note = f"project references not built: {', '.join(Path(u).name for u in unknown)}"
+        errors = [note, *errors] if not dll else [note]
     return dll, errors
 
 
@@ -221,14 +253,20 @@ def build_all(out, suites):
                                   bin_dir, scratch, refs=[ext])
     if not utils:
         mono_gcbench.fail("TestUtilities does not build:\n" + "\n".join(errors[:20]))
+    remote, errors = build_project(compiler, arcade / ARCADE_DIRS[2] / "src" / f"{ARCADE_DIRS[2]}.csproj", bin_dir,
+                                   scratch, extra_sources=[HARNESS / "remoteexecutor" / "DiagnosticsStubs.cs"],
+                                   properties=["EnableDefaultItems=true"])  # arcade globs its sources; runtime lists them
+    if not remote:
+        mono_gcbench.fail("Microsoft.DotNet.RemoteExecutor does not build:\n" + "\n".join(errors[:20]))
 
     def one(name):
-        return name, *build_project(compiler, LIBS / SUITES[name], bin_dir, scratch, refs=[ext, utils],
+        return name, *build_project(compiler, LIBS / SUITES[name], bin_dir, scratch, refs=[ext, utils, remote],
                                     name=f"{name}.Tests")
 
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         results = list(pool.map(one, suites))
-    return bin_dir, {n: d for n, d, _ in results if d}, {n: e for n, d, e in results if not d}, compiler
+    return (bin_dir, {n: d for n, d, _ in results if d}, {n: e for n, d, e in results if not d},
+            {n: e for n, d, e in results if d and e}, compiler)
 
 
 SUMMARY = re.compile(r"\[SUMMARY\] total=(\d+) failed=(\d+) skipped=(\d+) errors=(\d+)")
@@ -278,12 +316,19 @@ START = re.compile(r"\[START\] (.+)$", re.M)  # not anchored, as FAIL
 EXIT_LINE = re.compile(r"\[exit=(\d+)\]")
 
 
-def staging_excludes(a, bin_dir):
-    """Class libraries to leave off the target: mono_eintr's list (the guest's /tmp is 61 MB) minus every library the
-    runner, xunit, the helpers and the suites reference, directly or transitively."""
+def app_files(bin_dir, dll):
+    """What one suite's run stages next to the runner: the helpers, xunit and that suite's test assembly. One suite at
+    a time, because all of them with the libraries they need do not fit the guest's /tmp (61 MB)."""
+    return [f for f in sorted(bin_dir.glob("*.dll")) if f.name != "LibTestRunner.dll"
+            and (f == dll or not f.name.endswith(".Tests.dll"))]
+
+
+def staging_excludes(a, bin_dir, files):
+    """Class libraries to leave off the target: mono_eintr's list minus every library the runner and <files>
+    reference, directly or transitively."""
     libs = a.libs_pack / "runtimes" / "linux-x64" / "lib" / "net10.0"
-    r = run(["dotnet", "LibTestRunner.dll", "--references", str(libs),
-             *(f.name for f in sorted(bin_dir.glob("*.dll")))], cwd=bin_dir, env=mono_gcbench.CHILD_ENV)
+    r = run(["dotnet", "LibTestRunner.dll", "--references", str(libs), "LibTestRunner.dll", *(f.name for f in files)],
+            cwd=bin_dir, env=mono_gcbench.CHILD_ENV)
     if r.returncode:
         mono_gcbench.fail(f"LibTestRunner --references failed:\n{r.stdout}{r.stderr}")
     needed = {f"{n}.dll".lower() for n in r.stdout.split()}
@@ -291,15 +336,17 @@ def staging_excludes(a, bin_dir):
                   and any(fnmatch(f.name, g) for g in mono_eintr.EXCLUDE))
 
 
-def run_qnx(a, build, mode, name, dll, bin_dir, staged, excludes):
-    """Runs one suite under mono-sgen on the target via mono_qnx_run.py; returns (output, exit code or None)."""
-    files = [] if staged else [f for f in sorted(bin_dir.iterdir()) if f.suffix == ".dll" and f.name != "LibTestRunner.dll"]
+def run_qnx(a, build, mode, dll, bin_dir, staged):
+    """Runs one suite under mono-sgen on the target via mono_qnx_run.py, staging it first unless <staged>; returns
+    (output, exit code or None)."""
+    files = [] if staged else app_files(bin_dir, dll)
+    excludes = [] if staged else staging_excludes(a, bin_dir, files)
     cmd = [sys.executable, "-I", str(REPO / "tools" / "mono_qnx_run.py"), "--host", a.host,
            "--known-hosts", str(a.known_hosts), "--identity", str(a.identity), "--pack", str(a.pack),
            "--libs-pack", str(a.libs_pack), "--out", str(a.out), "--build", build,
            *(f"--exclude={g}" for g in excludes), "--app", str(bin_dir / "LibTestRunner.dll"),
            *(f"--app-file={f}" for f in files), *(f"--app-arg={x}" for x in runner_args(dll)),
-           "--timeout", str(a.timeout), *(f"--env={e}" for e in mono_eintr.RUN_ENV),
+           "--timeout", str(a.timeout), *(f"--env={e}" for e in RUN_ENV),
            *(["--no-stage"] if staged else []), "--", *(["--interpreter"] if mode == "interp" else [])]
     r = run(cmd)
     text = r.stdout + r.stderr
@@ -360,17 +407,19 @@ def main():
     if a.host and (not re.fullmatch(r"[A-Za-z0-9.-]+", a.host) or not (a.known_hosts and a.pack and a.libs_pack)):
         mono_gcbench.fail("--host needs a host name or address, --known-hosts, --pack and --libs-pack")
 
-    bin_dir, dlls, build_errors, compiler = build_all(out, suites)
+    bin_dir, dlls, build_errors, build_notes, compiler = build_all(out, suites)
     print(f"built {len(dlls)} of {len(suites)} suites into {bin_dir}", flush=True)
     for n, e in build_errors.items():
         print(f"  no-build {n}:\n    " + "\n    ".join(e[:10]), flush=True)
+    for n, e in build_notes.items():
+        print(f"  note {n}: {'; '.join(e)}", flush=True)
     if a.build_only:
         sys.exit(1 if build_errors else 0)
 
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + (f"-{a.label}" if a.label else "")
     run_dir = next(p for i in range(100) if not (p := out / "libtests" / (stamp + (f"-{i}" if i else ""))).exists())
     run_dir.mkdir(parents=True)
-    results = dict(build_errors=build_errors, coreclr={}, toolchain=dict(csc=str(compiler.csc),
+    results = dict(build_errors=build_errors, build_notes=build_notes, coreclr={}, toolchain=dict(csc=str(compiler.csc),
                                                                         ref_pack=str(compiler.refs[0].parent)))
     if not a.no_coreclr:
         for name, dll in dlls.items():
@@ -391,12 +440,11 @@ def main():
                   *sorted(bin_dir.glob("*.dll"))]
         results.update(host=a.host, runtime_rev=rev, runtime_dirty=dirty, arcade=arcade_commit(),
                        hashes={str(p): mono_gcbench.sha256(p) for p in hashed if p.is_file()})
-        excludes = staging_excludes(a, bin_dir)
         for b in builds:
-            staged = False
-            for mode in modes:
-                for name, dll in dlls.items():
-                    text, code = run_qnx(a, b, mode, name, dll, bin_dir, staged, excludes)
+            for name, dll in dlls.items():
+                staged = False  # each suite stages its own files, once per build
+                for mode in modes:
+                    text, code = run_qnx(a, b, mode, dll, bin_dir, staged)
                     (run_dir / f"{b}-{mode}-{name}.txt").write_text(text, encoding="utf-8")
                     staged = staged or code is not None
                     if code is None or code >= 128:  # a crash may leave a core dump on the guest's small /data

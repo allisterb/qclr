@@ -18,4 +18,9 @@
     <PackageReference Include="xunit.runner.utility" Version="2.9.3" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Compiled into Microsoft.DotNet.RemoteExecutor by the tool, not into the runner. -->
+    <Compile Remove="remoteexecutor/**" />
+  </ItemGroup>
+
 </Project>
