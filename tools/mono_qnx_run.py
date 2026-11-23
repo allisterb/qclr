@@ -1,5 +1,5 @@
-"""Stage the Mono-on-QNX spike (QNX-built mono-sgen and libSystem.Native, Microsoft's Mono CoreLib and libraries)
-and run a managed app on a QNX target over SSH.
+"""Stage the Mono-on-QNX spike (QNX-built mono-sgen, libSystem.Native and the crypto shim with the SDP's OpenSSL,
+Microsoft's Mono CoreLib and libraries) and run a managed app on a QNX target over SSH.
 
 Usage: python -I tools/mono_qnx_run.py --host HOST --known-hosts FILE --pack DIR --app DLL [--app-file FILE ...]
                                        [--app-arg ARG ...] [--arch x86_64] [--out DIR] [--identity KEY] [--timeout S]
@@ -18,6 +18,16 @@ from pathlib import Path
 # leave out assemblies a test does not need. /dev/shmem cannot hold directories.
 REMOTE = "/tmp/qflat-mono"
 ENV = re.compile(r"[A-Z][A-Z0-9_]*=[A-Za-z0-9_.,:/=-]*")
+OPENSSL_LIBS = ("libcrypto.so.3", "libssl.so.3")  # copied from the SDP by mono_qnx_build.py --component native
+
+
+def native_files(out, arch, crypto=True):
+    """The QNX-built native libraries a run stages: libSystem.Native, and with <crypto> the OpenSSL shim plus the
+    SDP's libcrypto/libssl it links against (the guest image has none; about 6 MB of its small /tmp)."""
+    native = out / f"native-qnx-{arch}"
+    return [native / "System.Native" / "libSystem.Native.so",
+            *([native / "System.Security.Cryptography.Native" / "libSystem.Security.Cryptography.Native.OpenSsl.so",
+               *(native / "openssl" / n for n in OPENSSL_LIBS)] if crypto else [])]
 
 
 def main():
@@ -55,8 +65,10 @@ def main():
     if a.build and not re.fullmatch(r"mono-qnx-[a-z0-9_-]+", a.build):
         sys.exit("--build: a mono-qnx-... folder name")
     mono = a.out / (a.build or f"mono-qnx-{a.arch}") / "out" / "bin" / "mono-sgen"
-    native = a.out / f"native-qnx-{a.arch}" / "System.Native" / "libSystem.Native.so"
-    for f in (pack / "native" / "System.Private.CoreLib.dll", mono, native, a.app, *a.app_file):
+    # The OpenSSL shim serves the linux class libraries' System.Security.Cryptography.dll; staged only with it.
+    crypto = bool(a.libs_pack) and not any(fnmatch("System.Security.Cryptography.dll", g) for g in a.exclude)
+    natives = native_files(a.out, a.arch, crypto)
+    for f in (pack / "native" / "System.Private.CoreLib.dll", mono, *natives, a.app, *a.app_file):
         if not f.is_file():
             sys.exit(f"missing {f}")
 
@@ -81,7 +93,7 @@ def main():
             # CoreCLR's CoreLib is skipped (Mono's comes from --pack), as are --exclude matches.
             if dll.name != "System.Private.CoreLib.dll" and not any(fnmatch(dll.name, g) for g in a.exclude):
                 shutil.copy2(dll, stage / "lib")
-        for f in (native, a.app, *a.app_file):
+        for f in (*natives, a.app, *a.app_file):
             shutil.copy2(f, stage / "lib")
         remote = shlex.quote(REMOTE)
         r = subprocess.run(["ssh", *ssh_opts, target, f"rm -rf {remote} && sync && mkdir -p {remote}"],

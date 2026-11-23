@@ -10,6 +10,9 @@ listen port as on Android. The managed side comes from Microsoft's Mono android-
 feature set mirrors Android's. The installed mono-sgen's main-thread stack is set to 8 MB, as on Linux (QNX's default
 is 512 KB, which the build-tree binary keeps), through its QNT_STACK ELF note with the SDP's elfnote. Output: <build>/out/bin/mono-sgen (the name is kept for Boehm builds too), and for SGen
 also <build>/out/lib/libmonosgen-2.0.so.
+--component native builds libSystem.Native and libSystem.Security.Cryptography.Native.OpenSsl (linked against the
+SDP's OpenSSL 3, whose libcrypto.so.3 and libssl.so.3 are copied to <build>/openssl for staging) into
+<out>/native-qnx-<arch>[-release].
 """
 import argparse, os, platform, re, shutil, subprocess, sys
 from pathlib import Path
@@ -18,6 +21,8 @@ REPO = Path(__file__).resolve().parent.parent
 SRC = REPO / "ext" / "runtime" / "src" / "mono"
 TOOLCHAINS = REPO / "tools" / "cmake"
 MAIN_STACK = "8M"  # mono-sgen's main-thread stack, as on Linux
+# The SDP's OpenSSL 3, which the crypto shim links against (mono_qnx_run.OPENSSL_LIBS stages the same names).
+OPENSSL_LIBS = ("libcrypto.so.3", "libssl.so.3")
 
 
 def qnx_env(sdp):
@@ -62,7 +67,9 @@ def main():
     argv, extra = sys.argv[1:split], sys.argv[split + 1:]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--component", default="mono", choices=("mono", "native"),
-                    help="mono: the runtime (src/mono); native: libSystem.Native (src/native/libs)")
+                    help="mono: the runtime (src/mono); native: libSystem.Native and "
+                         "libSystem.Security.Cryptography.Native.OpenSsl (src/native/libs; the latter links the SDP's "
+                         "OpenSSL 3)")
     ap.add_argument("arch", nargs="?", default="x86_64", choices=("x86_64", "aarch64"))
     ap.add_argument("step", nargs="?", default="all", choices=("configure", "build", "all"))
     ap.add_argument("--sdp", type=Path)
@@ -102,7 +109,9 @@ def main():
             run([*common, "-DCMAKE_INSTALL_LIBDIR=lib", "-DGC_SUSPEND=coop", "-DSTATIC_COMPONENTS=1",
                  "-DFEATURE_PERFTRACING_PAL_TCP=1", "-DFEATURE_PERFTRACING_DISABLE_DEFAULT_LISTEN_PORT=1", *gc, *extra])
         else:
-            run([*common, "-C", (TOOLCHAINS / "qnx-tryrun.cmake").as_posix(),
+            # No RPATH: CMake would bake this machine's SDP library folder into the crypto shim; the target finds
+            # libcrypto/libssl through LD_LIBRARY_PATH (mono_qnx_run.py stages them next to it).
+            run([*common, "-C", (TOOLCHAINS / "qnx-tryrun.cmake").as_posix(), "-DCMAKE_SKIP_RPATH=ON",
                  f"-DCLR_CMAKE_TARGET_ARCH={'x64' if a.arch == 'x86_64' else 'arm64'}", *extra])
     if a.step in ("build", "all"):
         keep = ["--", "-k", "0"] if a.keep_going else []
@@ -115,7 +124,38 @@ def main():
             run([Path(env["QNX_HOST"]) / "usr" / "bin" / "elfnote", "-nQNX", "-tQNT_STACK", "-Fn", "-m",
                  f"{MAIN_STACK},4k,1", build / "out" / "bin" / "mono-sgen"])
         else:
-            run([cmake, "--build", build, "--target", "System.Native", *keep])
+            run([cmake, "--build", build, "--target", "System.Native",
+                 "System.Security.Cryptography.Native.OpenSsl", *keep])
+            nm = Path(env["QNX_HOST"]) / "usr" / "bin" / f"nto{a.arch}-nm"
+            for lib, entries in (("System.Native/libSystem.Native.so", "System.Native/entrypoints.c"),
+                                 ("System.Security.Cryptography.Native/libSystem.Security.Cryptography.Native.OpenSsl.so",
+                                  "System.Security.Cryptography.Native/entrypoints.c")):
+                check_entrypoints(nm, build / lib, src / entries, env)
+            # The QEMU guest image has no OpenSSL: keep copies of the ones the shim linked against (the SDP's) with the
+            # build, for mono_qnx_run.py to stage.
+            cache = (build / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
+            linked = re.search(r"^OPENSSL_CRYPTO_LIBRARY:FILEPATH=(.+)$", cache, re.M)
+            if not linked:
+                sys.exit("CMakeCache.txt has no OPENSSL_CRYPTO_LIBRARY")
+            ssl = build / "openssl"
+            ssl.mkdir(exist_ok=True)
+            for lib in OPENSSL_LIBS:
+                shutil.copy2(Path(linked.group(1).strip()).parent / lib, ssl / lib)
+
+
+def check_entrypoints(nm, lib, entries, env):
+    """What src/native/libs/verify-entrypoints.sh checks (it is skipped on Windows hosts): the library exports exactly
+    the DllImportEntry names of its entrypoints.c."""
+    r = subprocess.run([str(nm), "-D", "--defined-only", str(lib)], capture_output=True, text=True, env=env)
+    if r.returncode:
+        sys.exit(f"{nm} failed on {lib}:\n{r.stderr}")
+    exported = {m.group(1) for m in re.finditer(r"^[0-9A-Fa-f]+ T _?(\w+)$", r.stdout, re.M)}
+    exported -= {"init", "fini", "etext", "btext"}  # C runtime symbols (btext: QNX's start files)
+    wanted = set(re.findall(r"^\s+DllImportEntry\((\w+)\)", entries.read_text(encoding="utf-8"), re.M))
+    if exported != wanted:
+        sys.exit(f"{lib.name} exports do not match {entries}: missing {sorted(wanted - exported)}, "
+                 f"extra {sorted(exported - wanted)}")
+    print(f"{lib.name}: {len(wanted)} entry points match", flush=True)
 
 
 if __name__ == "__main__":
