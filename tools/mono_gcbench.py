@@ -38,7 +38,7 @@ INTEGRITY_OK = "[STRESS] integrity ok"
 EXCLUDE = ["System.Private.Xml*", "System.Linq.Expressions.dll", "System.Data.*", "System.Security.*",
            "System.Private.DataContractSerialization.dll", "System.Text.Json.dll", "System.Net.*",
            "System.Linq.AsyncEnumerable.dll", "Microsoft.VisualBasic*", "Microsoft.CSharp.dll",
-           "System.Reflection.Metadata.dll"]
+           "System.Reflection.Metadata.dll", "System.IO.Compression*"]
 CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
   {marker}
   <PropertyGroup>

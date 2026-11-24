@@ -1,9 +1,9 @@
-"""Stage the Mono-on-QNX spike (QNX-built mono-sgen, libSystem.Native and the crypto shim with the SDP's OpenSSL,
-Microsoft's Mono CoreLib and libraries) and run a managed app on a QNX target over SSH.
+"""Stage the Mono-on-QNX spike (QNX-built mono-sgen, libSystem.Native, the compression library and the crypto shim with
+the SDP's OpenSSL, Microsoft's Mono CoreLib and libraries) and run a managed app on a QNX target over SSH.
 
 Usage: python -I tools/mono_qnx_run.py --host HOST --known-hosts FILE --pack DIR --app DLL [--app-file FILE ...]
-                                       [--app-arg ARG ...] [--arch x86_64] [--out DIR] [--identity KEY] [--timeout S]
-                                       [--env NAME=VALUE ...] [-- <mono-sgen options>]
+                                       [--app-file-in DIR=FILE ...] [--app-arg ARG ...] [--arch x86_64] [--out DIR]
+                                       [--identity KEY] [--timeout S] [--env NAME=VALUE ...] [-- <mono-sgen options>]
 
 --pack is the extracted Microsoft.NETCore.App.Runtime.Mono.<rid> package (its runtimes/<rid>/{native,lib/net10.0}).
 Stages into <out>/stage-<arch> (default out D:\\qflat-runtime-build), copies it to /tmp/qflat-mono on the target, and
@@ -19,15 +19,19 @@ from pathlib import Path
 REMOTE = "/tmp/qflat-mono"
 ENV = re.compile(r"[A-Z][A-Z0-9_]*=[A-Za-z0-9_.,:/=-]*")
 OPENSSL_LIBS = ("libcrypto.so.3", "libssl.so.3")  # copied from the SDP by mono_qnx_build.py --component native
+# The class libraries that P/Invoke libSystem.IO.Compression.Native (zlib-ng and Brotli).
+COMPRESSION_USERS = ("System.IO.Compression.dll", "System.IO.Compression.Brotli.dll", "System.Net.WebSockets.dll")
 
 
-def native_files(out, arch, crypto=True):
-    """The QNX-built native libraries a run stages: libSystem.Native, and with <crypto> the OpenSSL shim plus the
-    SDP's libcrypto/libssl it links against (the guest image has none; about 6 MB of its small /tmp)."""
+def native_files(out, arch, crypto=True, compression=True):
+    """The QNX-built native libraries a run stages: libSystem.Native; with <crypto> the OpenSSL shim plus the SDP's
+    libcrypto/libssl it links against (the guest image has none; about 6 MB of its small /tmp); with <compression>
+    libSystem.IO.Compression.Native (4 MB as a Debug build)."""
     native = out / f"native-qnx-{arch}"
     return [native / "System.Native" / "libSystem.Native.so",
             *([native / "System.Security.Cryptography.Native" / "libSystem.Security.Cryptography.Native.OpenSsl.so",
-               *(native / "openssl" / n for n in OPENSSL_LIBS)] if crypto else [])]
+               *(native / "openssl" / n for n in OPENSSL_LIBS)] if crypto else []),
+            *([native / "System.IO.Compression.Native" / "libSystem.IO.Compression.Native.so"] if compression else [])]
 
 
 def main():
@@ -42,6 +46,8 @@ def main():
                     "from this extracted Microsoft.NETCore.App.Runtime.linux-<arch> package instead")
     ap.add_argument("--app", required=True, type=Path)
     ap.add_argument("--app-file", action="append", type=Path, default=[], help="extra files next to the app")
+    ap.add_argument("--app-file-in", action="append", default=[], metavar="DIR=FILE",
+                    help="an extra file in a folder under the app's (e.g. a satellite assembly in its culture folder)")
     ap.add_argument("--app-arg", action="append", default=[],
                     help="argument passed to the app (repeatable; write --app-arg=-x for one starting with '-', and no "
                     "bare '--', which starts the mono-sgen options)")
@@ -67,10 +73,17 @@ def main():
     mono = a.out / (a.build or f"mono-qnx-{a.arch}") / "out" / "bin" / "mono-sgen"
     # The OpenSSL shim serves the linux class libraries' System.Security.Cryptography.dll; staged only with it.
     crypto = bool(a.libs_pack) and not any(fnmatch("System.Security.Cryptography.dll", g) for g in a.exclude)
-    natives = native_files(a.out, a.arch, crypto)
-    for f in (pack / "native" / "System.Private.CoreLib.dll", mono, *natives, a.app, *a.app_file):
+    # The compression library serves either pack's class libraries; staged only with one that uses it.
+    compression = not all(any(fnmatch(u, g) for g in a.exclude) for u in COMPRESSION_USERS)
+    natives = native_files(a.out, a.arch, crypto, compression)
+    sub_files = [(d, Path(f)) for d, eq, f in (x.partition("=") for x in a.app_file_in) if eq and f]
+    if len(sub_files) != len(a.app_file_in) or any(not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", d)
+                                                   for d, _ in sub_files):
+        sys.exit(f"--app-file-in: DIR=FILE with a plain folder name: {a.app_file_in}")
+    for f in (pack / "native" / "System.Private.CoreLib.dll", mono, *natives, a.app, *a.app_file,
+              *(f for _, f in sub_files)):
         if not f.is_file():
-            sys.exit(f"missing {f}")
+            sys.exit(f"missing {f}" + (" (build it with mono_qnx_build.py --component native)" if f in natives else ""))
 
     ssh_opts = ["-i", str(a.identity), "-o", f"UserKnownHostsFile={a.known_hosts.as_posix()}",
                 "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes"]
@@ -95,6 +108,9 @@ def main():
                 shutil.copy2(dll, stage / "lib")
         for f in (*natives, a.app, *a.app_file):
             shutil.copy2(f, stage / "lib")
+        for d, f in sub_files:
+            (stage / "lib" / d).mkdir(exist_ok=True)
+            shutil.copy2(f, stage / "lib" / d)
         remote = shlex.quote(REMOTE)
         r = subprocess.run(["ssh", *ssh_opts, target, f"rm -rf {remote} && sync && mkdir -p {remote}"],
                            timeout=60)  # sync: the QNX6 fs frees deleted blocks only at its next snapshot

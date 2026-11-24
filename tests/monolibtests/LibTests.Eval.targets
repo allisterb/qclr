@@ -1,0 +1,10 @@
+<Project>
+
+  <!-- Stands in for dotnet/runtime's src/libraries/Directory.Build.targets when tools/mono_libtests.py evaluates a
+       project (see LibTests.Eval.props). Only runtime's resources.targets is taken from it: a project with
+       StringResourcesPath (or a Resources\Strings.resx) embeds that file as FxResources.<AssemblyName>.SR, with
+       GenerateSource="true", and compiles Common/src/System/SR.cs; mono_libtests.py generates the SR properties
+       Arcade's GenerateResxSource would. -->
+  <Import Project="$(RuntimeRoot)eng\resources.targets" />
+
+</Project>

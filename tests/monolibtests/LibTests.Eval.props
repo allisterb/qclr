@@ -2,8 +2,9 @@
 
   <!-- Stands in for dotnet/runtime's Directory.Build.props (and so for the Arcade SDK) when tools/mono_libtests.py
        evaluates an upstream library test project, or an arcade test-helper project, with
-       `dotnet msbuild -getItem/-getProperty -p:DirectoryBuildPropsPath=<this file>`. Evaluation only: nothing is
-       restored or built from it, and nothing is written under ext/. It defines the properties those projects read
+       `dotnet msbuild -getItem/-getProperty -p:DirectoryBuildPropsPath=<this file>`. Nothing is restored or compiled
+       from it; for projects with embedded resources only the SDK's PrepareResourceNames and CoreResGen targets run,
+       with their output folder redirected under the tool's - nothing is written under ext/. It defines the properties those projects read
        (paths, target frameworks, target OS) with the values a Linux x64 build of runtime would use; QNX is a Unix
        target runtime's build does not know, and Linux is the closest one. -->
   <PropertyGroup>
@@ -27,7 +28,9 @@
 
     <!-- As runtime's src/libraries/Directory.Build.props: every source file is listed explicitly. -->
     <EnableDefaultItems>false</EnableDefaultItems>
-    <ImportDirectoryBuildTargets>false</ImportDirectoryBuildTargets>
+    <!-- LibTests.Eval.targets in place of runtime's Directory.Build.targets (found by searching upward otherwise). -->
+    <ImportDirectoryBuildTargets>true</ImportDirectoryBuildTargets>
+    <DirectoryBuildTargetsPath>$(MSBuildThisFileDirectory)LibTests.Eval.targets</DirectoryBuildTargetsPath>
     <ImportDirectoryPackagesProps>false</ImportDirectoryPackagesProps>
   </PropertyGroup>
 

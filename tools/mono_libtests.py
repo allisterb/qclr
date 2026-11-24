@@ -16,7 +16,14 @@ feeds, so this tool builds the tests itself, from nuget.org packages and source:
     tests/monolibtests/LibTests.Eval.props standing in for runtime's Directory.Build.props, and the SDK's csc compiles
     the evaluated sources against the .NET 10 reference pack (with its source generators). A project that targets
     -linux or -unix is evaluated as that, as for Linux. Test projects a suite references (apps it loads or executes) are built
-    the same way, next to it, and staged with it.
+    the same way, next to it, and staged with it, or embedded in it when the reference has
+    OutputItemType="EmbeddedResource".
+Embedded resources go through the SDK's own PrepareResourceNames and CoreResGen targets (manifest names, cultures,
+.resx compiled to .resources under <out>/libtests-build/eval/obj); csc embeds them, satellite assemblies are compiled
+into <culture>/ folders and staged in them, and for runtime's SR strings (eng/resources.targets, which
+LibTests.Eval.targets imports) the SR class Arcade's GenerateResxSource would write is generated. Non-string .resx
+resources need System.Resources.Extensions, a package, so such projects do not build. Under invariant globalization
+(both sides) satellite assemblies are built and staged but not used.
 Microsoft.DotNet.XUnitAssert (runtime's fork) is replaced by stock xunit.assert. Microsoft.DotNet.RemoteExecutor is
 compiled from the same arcade source, with tests/monolibtests/remoteexecutor/DiagnosticsStubs.cs in place of the ClrMD
 packages it uses for timeout dumps. It is switched off (DOTNET_REMOTEEXECUTOR_SUPPORTED=0) on both sides: on QNX it
@@ -25,7 +32,9 @@ would be off anyway (it sees Android), so the tests that need a child process sk
 Tests run as runtime's inner loop does: without the OuterLoop and failing categories. Each suite runs first on this
 machine's CoreCLR (with the QNX runs' invariant globalization and time zone), then under mono-sgen on the target; a
 test failing on QNX but passing on CoreCLR is "qnx-only", unless KNOWN explains it ("known"). CoreCLR runs on Windows,
-so a Unix-only test that P/Invokes libSystem.Native fails there and counts as shared. The Mono CoreLib comes from the
+so a Unix-only test that P/Invokes libSystem.Native fails there and counts as shared, while one marked
+[PlatformSpecific(AnyUnix)] does not run there, so a failure of it on QNX counts as qnx-only. Test names compare with
+path separators made '/' and xunit's truncated arguments matched by prefix (Windows' escaped backslashes move the cut). The Mono CoreLib comes from the
 android-x64 pack, so on QNX
 the tests see Android (RuntimeInformation, PlatformDetection, [PlatformSpecific]/[SkipOnPlatform]); the runner's
 [PLATFORM] line records what they saw.
@@ -79,6 +88,22 @@ SUITES = {  # name: test project, relative to src/libraries
         "System.Runtime/tests/System.Runtime.CompilerServices.Unsafe.Tests/System.Runtime.CompilerServices.Unsafe.Tests.csproj",
     "System.Reflection.Emit.Lightweight":
         "System.Reflection.Emit.Lightweight/tests/System.Reflection.Emit.Lightweight.Tests.csproj",
+    # These embed resources: .resx with satellite assemblies (Loader), runtime's SR strings (Console, the regex unit
+    # tests, which compile product sources) and plain files (Reflection). System.Private.Uri.Unit builds too but is
+    # left out: 18 of its 19 tests need cultures that invariant mode lacks.
+    "System.Reflection": "System.Runtime/tests/System.Reflection.Tests/System.Reflection.Tests.csproj",
+    "System.Runtime.Loader": "System.Runtime.Loader/tests/System.Runtime.Loader.Tests.csproj",
+    "System.Console": "System.Console/tests/System.Console.Tests.csproj",
+    "System.Text.RegularExpressions.Unit":
+        "System.Text.RegularExpressions/tests/UnitTests/System.Text.RegularExpressions.Unit.Tests.csproj",
+    # libSystem.IO.Compression.Native (zlib-ng, Brotli). Their data files are dnceng packages (System.IO.Compression.
+    # TestData, System.Formats.Tar.TestData) that are not restored, so every test reading one fails on both sides:
+    # about a third of Compression and Brotli, most of ZipFile, 819 of Tar's 6370 on CoreCLR. Tar runs 706 fewer tests
+    # on QNX: Windows-only theory data (NameRoundtrips' "C:/" paths, WriteEntry_TooLong, hard-link extraction).
+    "System.IO.Compression": "System.IO.Compression/tests/System.IO.Compression.Tests.csproj",
+    "System.IO.Compression.Brotli": "System.IO.Compression.Brotli/tests/System.IO.Compression.Brotli.Tests.csproj",
+    "System.IO.Compression.ZipFile": "System.IO.Compression.ZipFile/tests/System.IO.Compression.ZipFile.Tests.csproj",
+    "System.Formats.Tar": "System.Formats.Tar/tests/System.Formats.Tar.Tests.csproj",
 }
 WITHOUT_CATEGORIES = ["OuterLoop", "failing"]  # eng/testing/tests.targets, inner loop
 # The settings the QNX runs have (mono_qnx_run.py sets invariant globalization: QNX has no ICU), applied to the
@@ -91,8 +116,9 @@ TFM_DEFINES = ["NET", "NET10_0", "NETCOREAPP"] + [f"NET{v}_OR_GREATER" for v in 
                                                                                "10_0")] \
               + [f"NETCOREAPP{v}_OR_GREATER" for v in ("1_0", "1_1", "2_0", "2_1", "2_2", "3_0", "3_1")]
 NOWARN = "CS0618,CS0649,CS0169,CS0414,CS0162,CS0168,CS0219,CS8500,CS8969,CS1591,SYSLIB0011,SYSLIB0050,SYSLIB0051"
-# QNX-only failures whose cause is understood and outside Mono's port (its JIT, interpreter, GCs, threading): reported
-# as "known" with the reason, not "qnx-only". Keys are test names (a theory's every case); a failure counts as known
+# QNX-only failures whose cause is understood and outside Mono's port (its JIT, interpreter, GCs, threading), or that
+# are QNX-only only because the reference runs on Windows (a Unix-only test that fails for a reason both sides share):
+# reported as "known" with the reason, not "qnx-only". Keys are test names (a theory's every case); a failure counts as known
 # only if its exception line (the one after [FAIL]) starts with the entry's prefix, so another failure of the same
 # test still shows. Remove an entry when its cause is fixed, so a regression shows again.
 KNOWN = {
@@ -107,6 +133,18 @@ KNOWN = {
     "System.Tests.OperatingSystemTests.TestIsOSVersionAtLeast_Android_21": (
         "Xunit.Sdk.TrueException:",
         "the Android CoreLib takes the Android version from uname, which on QNX is 8.0.0"),
+    "CancelKeyPressTests.CanAddAndRemoveHandler": (
+        "System.PlatformNotSupportedException:",
+        "the Android CoreLib is built mobile-like, without PosixSignalRegistration (SIGINT, SIGQUIT, SIGTERM "
+        "handlers), which Console.CancelKeyPress uses"),
+    # The compression suites' data files come from the System.IO.Compression.TestData package, which is not restored:
+    # every test that reads one fails on both sides. These Unix-only ones show as QNX-only only because CoreCLR runs
+    # on Windows.
+    **{f"System.IO.Compression.Tests.{c}.{t}": (
+        "System.IO.DirectoryNotFoundException:",
+        "no test data (System.IO.Compression.TestData package); a Unix-only test, so the Windows CoreCLR reference "
+        "does not run it") for c in ("ZipFile_Extract", "ZipFile_Extract_Stream")
+       for t in ("Unix_ZipWithInvalidFileNames", "Unix_ZipWithOSSpecificFileNames")},
 }
 FAIL_DETAIL = re.compile(r"\[FAIL\] (.+)\n[ \t]*(.*)")
 
@@ -180,18 +218,24 @@ def fetch_arcade(out):
     return dest / ARCADE
 
 
+def project_key(project):
+    """A file-name stem unique to the project path: suites build in parallel, and test apps share names across
+    folders."""
+    return f"{project.stem}-{hashlib.sha256(str(project).encode()).hexdigest()[:8]}"
+
+
 def evaluate(project, scratch, properties=()):
     """Evaluates an SDK project with LibTests.Eval.props (plus NAME=VALUE <properties>); returns ({item: [paths]},
-    {property: value}). A project with a -linux or else -unix target framework is evaluated as that one, as runtime's
-    build would for Linux: its TargetFramework stays net10.0, but TargetPlatformIdentifier selects its platform's
-    sources and defines."""
-    # One file per project path, not per name: suites build in parallel, and test apps share names across folders.
-    result = scratch / f"{project.stem}-{hashlib.sha256(str(project).encode()).hexdigest()[:8]}.eval.json"
+    {property: value}, the properties it was evaluated with, [ProjectReference items with their metadata]). A
+    project with a -linux or else -unix target framework
+    is evaluated as that one, as runtime's build would for Linux: its TargetFramework stays net10.0, but
+    TargetPlatformIdentifier selects its platform's sources and defines."""
+    result = scratch / f"{project_key(project)}.eval.json"
     # From the scratch folder: ext/runtime's global.json pins an SDK this machine may not have.
     r = run(["dotnet", "msbuild", str(project), "-getItem:Compile", "-getItem:ProjectReference",
              "-getItem:EmbeddedResource", "-getItem:Analyzer", "-getProperty:AssemblyName",  # Analyzer: refused below
              "-getProperty:DefineConstants", "-getProperty:AllowUnsafeBlocks", "-getProperty:NoWarn",
-             "-getProperty:OutputType", "-getProperty:TargetFrameworks",
+             "-getProperty:OutputType", "-getProperty:TargetFrameworks", "-getProperty:RootNamespace",
              f"-p:DirectoryBuildPropsPath={EVAL_PROPS}", "-p:TargetFramework=net10.0", *(f"-p:{p}" for p in properties),
              f"-getResultOutputFile:{result}"],
             cwd=scratch, env=mono_gcbench.CHILD_ENV)
@@ -203,7 +247,81 @@ def evaluate(project, scratch, properties=()):
     if platform and not any(p.startswith("TargetPlatformIdentifier=") for p in properties):
         return evaluate(project, scratch, [*properties, f"TargetPlatformIdentifier={platform}"])
     items = {k: [i["FullPath"] if "FullPath" in i else i["Identity"] for i in v] for k, v in data["Items"].items()}
-    return items, data["Properties"]
+    return items, data["Properties"], list(properties), data["Items"].get("ProjectReference", [])
+
+
+def resource_items(project, scratch, properties):
+    """Runs the SDK's own resource steps on <project>, evaluated as evaluate() did with <properties>:
+    PrepareResourceNames (manifest names, cultures) and CoreResGen (.resx to .resources, in a folder under <scratch>).
+    Returns ([EmbeddedResource items with their metadata], error lines)."""
+    key = project_key(project)
+    obj, result = scratch / "obj" / key, scratch / f"{key}.res.json"
+    obj.mkdir(parents=True, exist_ok=True)  # PrepareForBuild would make it; it is not run
+    result.unlink(missing_ok=True)
+    r = run(["dotnet", "msbuild", str(project), "-t:PrepareResourceNames;CoreResGen", "-getItem:EmbeddedResource",
+             f"-p:DirectoryBuildPropsPath={EVAL_PROPS}", "-p:TargetFramework=net10.0", *(f"-p:{p}" for p in properties),
+             f"-p:BaseIntermediateOutputPath={obj.as_posix()}/", f"-p:IntermediateOutputPath={obj.as_posix()}/",
+             # CoreResGen's own dependency resolves references, which needs a NuGet restore; GenerateResource needs
+             # them only for non-string resources, which fail either way (below).
+             "-p:CoreResGenDependsOn=SplitResourcesByCulture",
+             # An Exe's AssignTargetPaths asks for the apphost path, which also resolves packages; no apphost is built.
+             "-p:UseAppHost=false",
+             # Non-string resources need System.Resources.Extensions (a package, not in the shared framework); this
+             # makes GenerateResource say so (MSB3822) rather than ask for this property.
+             "-p:GenerateResourceUsePreserializedResources=true",
+             f"-getResultOutputFile:{result}"], cwd=scratch, env=mono_gcbench.CHILD_ENV)
+    if r.returncode or not result.is_file():
+        errors = list(dict.fromkeys(l.strip() for l in r.stdout.splitlines() if ": error " in l))
+        return [], errors or [f"resource steps failed: {r.stdout.strip()[-500:]}"]
+    return json.loads(result.read_text(encoding="utf-8-sig"))["Items"].get("EmbeddedResource", []), []
+
+
+def resource_inputs(items, gen_dir):
+    """What the SDK hands the compiler for <items> (from resource_items): ([(file, manifest name)] for the assembly,
+    {culture: [(file, manifest name)]} for its satellite assemblies, [generated sources], [errors])."""
+    main, satellites, generated, errors = [], {}, [], []
+    for i in items:
+        resx = i.get("Type") == "Resx"
+        file = Path(i.get("OutputResource", "") if resx else i["FullPath"])
+        # The SDK sets LogicalName on non-resx items; a compiled .resx is named after its file, <manifest name>.resources.
+        name = i.get("LogicalName") or (file.name if resx else i.get("ManifestResourceName", ""))
+        if not file.is_file() or not name:
+            errors.append(f"resource {i['Identity']} not found" + ("" if resx else " (from a package?)"))
+            continue
+        culture = i.get("Culture", "") if i.get("WithCulture") == "true" else ""
+        if culture and not re.fullmatch(r"[A-Za-z0-9-]+", culture):
+            errors.append(f"resource {i['Identity']}: unexpected culture {culture!r}")
+            continue
+        (satellites.setdefault(culture, []) if culture else main).append((file, name))
+        if i.get("GenerateSource") == "true":
+            try:
+                generated.append(sr_source(Path(i["FullPath"]), i["ManifestResourceName"], i["ClassName"], gen_dir))
+            except (KeyError, TypeError, ET.ParseError) as e:  # an error for this suite, not the whole run
+                errors.append(f"resource {i['Identity']}: cannot generate its strings class ({e!r})")
+    return main, satellites, generated, errors
+
+
+def sr_source(resx, resource_name, class_name, gen_dir):
+    """The strings class runtime's resources.targets has Arcade's GenerateResxSource write (without GetResourceString,
+    which Common/src/System/SR.cs defines): a property per string in <resx>, read through a ResourceManager on the
+    <resource_name> resource, which an empty class of that full name anchors."""
+    keys = [d.get("name") for d in ET.parse(resx).getroot().iter("data")
+            if d.get("type") is None and d.get("mimetype") is None]
+    ns, _, cls = class_name.rpartition(".")
+    anchor_ns, _, anchor = resource_name.rpartition(".")
+    ident = lambda k: re.sub(r"\W", "_", k if re.match(r"[A-Za-z_]", k) else f"_{k}")
+    text = "\n".join([
+        f"// <auto-generated/> by tools/mono_libtests.py from {resx.name}",
+        f"namespace {anchor_ns} {{ internal static class {anchor} {{ }} }}",
+        f"namespace {ns}", "{", f"    internal static partial class {cls}", "    {",
+        "        private static global::System.Resources.ResourceManager s_resourceManager;",
+        "        internal static global::System.Resources.ResourceManager ResourceManager => s_resourceManager ??= "
+        f"new global::System.Resources.ResourceManager(typeof(global::{resource_name}));",
+        *(f"        internal static string @{ident(k)} => GetResourceString({json.dumps(k)});" for k in keys),
+        "    }", "}", ""])
+    path = gen_dir / f"{class_name}.g.cs"
+    path.write_text(text, encoding="utf-8")
+    return path
 
 
 class Compiler:
@@ -216,10 +334,12 @@ class Compiler:
                                                         "xunit.execution.dotnet")]
 
     def compile(self, name, sources, out_dir, refs=(), defines="", unsafe=False, nowarn="", resources=(), exe=False):
-        """Compiles <sources> into out_dir/<name>.dll (an executable one if <exe>); returns (dll or None, error
-        lines)."""
+        """Compiles <sources> into out_dir/<name>.dll (an executable one if <exe>), embedding <resources> ((file,
+        manifest name) pairs); returns (dll or None, error lines)."""
         dll = out_dir / f"{name}.dll"
         rsp = out_dir / f"{name}.rsp"
+        if any("," in str(f) or "," in n for f, n in resources):  # csc's -resource separator
+            mono_gcbench.fail(f"cannot pass resources with commas: {list(resources)[:3]}")
         args = ["-nologo", "-noconfig", "-nostdlib", f"-target:{'exe' if exe else 'library'}", "-deterministic",
                 "-debug:portable",
                 "-optimize+", "-langversion:preview", "-nullable:annotations", f"-out:{dll}",
@@ -228,7 +348,7 @@ class Compiler:
                 *(["-unsafe"] if unsafe else []),
                 *(f"-r:{r}" for r in [*self.refs, *self.xunit, *refs]),
                 *(f"-analyzer:{a}" for a in self.analyzers),
-                *(f"-resource:{r}" for r in resources), *map(str, sources)]
+                *(f"-resource:{f},{n}" for f, n in resources), *map(str, sources)]
         # Quoted one per line; csc reads response files with Windows command-line rules, under which a '"' or a
         # trailing '\' would split or join arguments.
         bad = [x for x in args if '"' in x or "\n" in x or "\r" in x or x.endswith("\\")]
@@ -255,9 +375,10 @@ class TestApps:
 
     @staticmethod
     def is_test_app(project):
-        """A reference to another test project; product projects (src/) are in the shared framework already."""
+        """A reference to another C# test project; product projects (src/) are in the shared framework already, and
+        IL ones (.ilproj) are not built."""
         try:
-            return "tests" in project.resolve().relative_to(LIBS.resolve()).parts[:-1]
+            return project.suffix == ".csproj" and "tests" in project.resolve().relative_to(LIBS.resolve()).parts[:-1]
         except ValueError:
             return False
 
@@ -276,27 +397,46 @@ class TestApps:
                     if other != project:
                         dll, errors = None, [f"{dll.name} is also built from {other}"]
                     else:
-                        shutil.copy2(dll, self.bin_dir / dll.name)
-                        if dll.with_suffix(".pdb").is_file():
-                            shutil.copy2(dll.with_suffix(".pdb"), self.bin_dir / dll.with_suffix(".pdb").name)
-                        dll = self.bin_dir / dll.name
+                        # The app and its satellite assemblies (<culture>/<name>.resources.dll) move next to the
+                        # suites; its own app references are there already.
+                        moved = []
+                        for f in (dll, *deps):
+                            if private in f.parents:
+                                rel = f.relative_to(private)
+                                for g in (f, f.with_suffix(".pdb")):
+                                    if g.is_file():
+                                        (self.bin_dir / rel.parent).mkdir(parents=True, exist_ok=True)
+                                        shutil.copy2(g, self.bin_dir / rel.parent / g.name)
+                                f = self.bin_dir / rel
+                            moved.append(f)
+                        dll, deps = moved[0], moved[1:]
                 self.built[project] = dll, errors, ([dll, *deps] if dll else [])
             return self.built[project]
 
 
 def build_project(compiler, project, out_dir, scratch, refs=(), name=None, extra_sources=(), properties=(), apps=None):
-    """Compiles one project; returns (dll or None, error and note lines, [test-app dlls it needs at run time]). With
-    <apps> (a TestApps), its references to other test projects are built first and referenced."""
-    items, props = evaluate(project, scratch, properties)
-    references = [Path(p) for p in items.get("ProjectReference", [])
-                  if not re.search(r"[\\/]TestUtilities\.csproj$", p)]
-    app_dlls, notes = [], []
-    for ref in (r for r in references if apps and TestApps.is_test_app(r)):
+    """Compiles one project; returns (dll or None, error and note lines, [other files it needs at run time: test-app
+    dlls and satellite assemblies, under out_dir]). With <apps> (a TestApps), its references to other test projects
+    are built first and, as their metadata says, referenced, or embedded as resources instead."""
+    items, props, evaluated_with, project_refs = evaluate(project, scratch, properties)
+    references = [(Path(r["FullPath"]), r) for r in project_refs
+                  if not re.search(r"[\\/]TestUtilities\.csproj$", r["FullPath"])]
+    app_dlls, unreferenced, embedded, notes = [], set(), [], []
+    for ref, meta in ((p, m) for p, m in references if apps and TestApps.is_test_app(p)):
         dll, errors, needed = apps.build(ref)
-        app_dlls += [d for d in needed if d not in app_dlls]
         if not dll:
             notes.append(f"test project {ref.name} not built: {errors[0] if errors else 'no output'}")
-    unknown = [r for r in references if not (apps and TestApps.is_test_app(r))]
+        elif meta.get("OutputItemType", "").lower() == "embeddedresource":
+            # As the SDK does: the app's assembly becomes an EmbeddedResource of this project, named
+            # <RootNamespace>.<Link or file name> (outside the project folder, a resource is named by its file), and
+            # is neither referenced nor staged.
+            link = (meta.get("Link") or dll.name).replace("\\", ".").replace("/", ".")
+            embedded.append((dll, f"{props.get('RootNamespace') or project.stem}.{link}"))
+        else:
+            app_dlls += [d for d in needed if d not in app_dlls]
+            if meta.get("ReferenceOutputAssembly", "").lower() == "false":
+                unreferenced.add(dll)
+    unknown = [r for r, _ in references if not (apps and TestApps.is_test_app(r))]
     if unknown:
         # Not built; a suite that still compiles may load them at run time, failing those tests on both sides.
         notes.append(f"project references not built: {', '.join(u.name for u in unknown)}")
@@ -306,19 +446,46 @@ def build_project(compiler, project, out_dir, scratch, refs=(), name=None, extra
     missing = [s for s in sources if not s.is_file()]
     if missing:
         return None, [f"missing source {m}" for m in missing[:5]], []
-    if items.get("EmbeddedResource"):
-        return None, [f"embedded resources not supported yet ({len(items['EmbeddedResource'])})"], []
     # The ref pack's generators are always passed and the SDK's own code-quality analyzers only warn; a project's own
     # analyzers or generators would be silently lost, so refuse those.
     own = [x for x in items.get("Analyzer", []) if DOTNET.resolve() not in Path(x).resolve().parents]
     if own:
         return None, [f"project analyzers not supported yet: {', '.join(Path(x).name for x in own)}"], []
-    dll, errors = compiler.compile(name or props.get("AssemblyName") or project.stem, sources, out_dir,
-                                   refs=[*refs, *app_dlls], defines=props.get("DefineConstants", ""),
+    resources, satellites = list(embedded), {}
+    if items.get("EmbeddedResource"):
+        res, errors = resource_items(project, scratch, evaluated_with)
+        if errors:
+            return None, errors, []
+        gen_dir = scratch / "obj" / project_key(project)
+        own, satellites, generated, errors = resource_inputs(res, gen_dir)
+        if errors:
+            return None, errors, []
+        resources += own
+        sources += generated
+    asm = name or props.get("AssemblyName") or project.stem
+    dll, errors = compiler.compile(asm, sources, out_dir,
+                                   refs=[*refs, *(d for d in app_dlls if not is_satellite(d) and d not in unreferenced)],
+                                   defines=props.get("DefineConstants", ""),
                                    unsafe=props.get("AllowUnsafeBlocks", "").lower() == "true",
-                                   nowarn=props.get("NoWarn", ""),
+                                   nowarn=props.get("NoWarn", ""), resources=resources,
                                    exe=props.get("OutputType", "").lower() in ("exe", "winexe"))
-    return dll, [*notes, *errors] if not dll else notes, app_dlls if dll else []
+    if not dll:
+        return None, [*notes, *errors], []
+    # Satellite assemblies, as the SDK's GenerateSatelliteAssemblies: <culture>/<assembly>.resources.dll, holding
+    # only that culture's resources; unsigned and unversioned like the assembly, so the resource manager accepts them.
+    for culture, files in sorted(satellites.items()):
+        (out_dir / culture).mkdir(exist_ok=True)
+        attr = scratch / "obj" / project_key(project) / f"AssemblyCulture.{culture}.cs"
+        attr.write_text(f'[assembly: System.Reflection.AssemblyCulture("{culture}")]\n', encoding="utf-8")
+        sat, errors = compiler.compile(f"{asm}.resources", [attr], out_dir / culture, resources=files)
+        if not sat:
+            return None, [*notes, f"satellite assembly {culture} not built:", *errors], []
+        app_dlls.append(sat)
+    return dll, notes, app_dlls
+
+
+def is_satellite(dll):
+    return dll.name.lower().endswith(".resources.dll")
 
 
 def build_runner():
@@ -410,13 +577,18 @@ def run_coreclr(build, name, timeout, run_dir):
     tmp.mkdir(parents=True, exist_ok=True)
     app.mkdir(parents=True)
     for f in [*build.bin_dir.glob("LibTestRunner.*"), *app_files(build, name)]:
+        rel = f.relative_to(build.bin_dir)  # satellite assemblies keep their culture folder
+        (app / rel.parent).mkdir(parents=True, exist_ok=True)
         for g in (f, f.with_suffix(".pdb")):
             if g.is_file():
-                shutil.copy2(g, app / g.name)
+                shutil.copy2(g, app / rel.parent / g.name)
     code = None
     try:
+        # Its own hidden console: System.Console's TestValidEncodings sets the console's code page to ASCII and does
+        # not restore it, which would otherwise outlast the run in the console this tool was started from.
         r = run(["dotnet", "LibTestRunner.dll", *runner_args(build.dlls[name])], cwd=app, timeout=timeout,
-                env=dict(mono_gcbench.CHILD_ENV, **QNX_RUN_ENV, TEMP=str(tmp), TMP=str(tmp)), stdin=subprocess.DEVNULL)
+                env=dict(mono_gcbench.CHILD_ENV, **QNX_RUN_ENV, TEMP=str(tmp), TMP=str(tmp)), stdin=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         text, code = r.stdout + r.stderr, r.returncode
     except subprocess.TimeoutExpired as e:
         partial = e.stdout or ""
@@ -436,8 +608,9 @@ EXIT_LINE = re.compile(r"\[exit=(\d+)\]")
 
 
 def app_files(build, name):
-    """What one suite's run stages next to the runner: xunit, the helpers, that suite's test assembly and its test
-    apps. One suite at a time, because all of them with the libraries they need do not fit the guest's /tmp (61 MB)."""
+    """What one suite's run stages next to the runner (all under the bin folder; satellite assemblies in their
+    culture folders): xunit, the helpers, that suite's test assembly, its test apps and satellite assemblies. One
+    suite at a time, because all of them with the libraries they need do not fit the guest's /tmp (61 MB)."""
     return [*build.helpers, build.dlls[name], *build.apps[name]]
 
 
@@ -445,7 +618,9 @@ def staging_excludes(a, bin_dir, files):
     """Class libraries to leave off the target: mono_eintr's list minus every library the runner and <files>
     reference, directly or transitively."""
     libs = a.libs_pack / "runtimes" / "linux-x64" / "lib" / "net10.0"
-    r = run(["dotnet", "LibTestRunner.dll", "--references", str(libs), "LibTestRunner.dll", *(f.name for f in files)],
+    r = run(["dotnet", "LibTestRunner.dll", "--references", str(libs), "LibTestRunner.dll",
+             # Not satellites: names are looked up in the bin folder, and they reference only System.Runtime.
+             *(f.name for f in files if not is_satellite(f))],
             cwd=bin_dir, env=mono_gcbench.CHILD_ENV)
     if r.returncode:
         mono_gcbench.fail(f"LibTestRunner --references failed:\n{r.stdout}{r.stderr}")
@@ -463,13 +638,38 @@ def run_qnx(a, runtime, mode, build, name, staged):
            "--known-hosts", str(a.known_hosts), "--identity", str(a.identity), "--pack", str(a.pack),
            "--libs-pack", str(a.libs_pack), "--out", str(a.out), "--build", runtime,
            *(f"--exclude={g}" for g in excludes), "--app", str(build.bin_dir / "LibTestRunner.dll"),
-           *(f"--app-file={f}" for f in files), *(f"--app-arg={x}" for x in runner_args(build.dlls[name])),
+           *(f"--app-file={f}" if f.parent == build.bin_dir else f"--app-file-in={f.parent.name}={f}" for f in files),
+           *(f"--app-arg={x}" for x in runner_args(build.dlls[name])),
            "--timeout", str(a.timeout), *(f"--env={e}" for e in RUN_ENV),
            *(["--no-stage"] if staged else []), "--", *(["--interpreter"] if mode == "interp" else [])]
     r = run(cmd)
     text = r.stdout + r.stderr
     found = EXIT_LINE.findall(text)
     return text, int(found[-1]) if found else None
+
+
+# xunit cuts a string argument after 50 characters and marks it "··· (the runner writes UTF-8 on both sides).
+TRUNCATED = re.compile("\"···")
+
+
+def name_key(test_name):
+    """(<test_name> with path separators made '/', or its part before a truncation mark; whether it was truncated).
+    A display name escapes a backslash as \\\\, which also moves where Windows truncates a path argument."""
+    n = test_name.replace("\\\\", "/").replace("\\", "/")
+    return (n[:m.start()], True) if (m := TRUNCATED.search(n)) else (n, False)
+
+
+def name_matcher(test_names):
+    """A test for whether a test name is one of <test_names>, by name_key: a truncated name matches the names it is a
+    prefix of."""
+    keys = {name_key(n) for n in test_names}
+    whole, cut = {k for k, t in keys if not t}, [k for k, t in keys if t]
+
+    def matches(name):
+        k, t = name_key(name)
+        return (k in whole or any(k.startswith(c) for c in cut) if not t
+                else any(w.startswith(k) for w in whole) or any(k.startswith(c) or c.startswith(k) for c in cut))
+    return matches
 
 
 def classify(text, code, coreclr):
@@ -485,17 +685,19 @@ def classify(text, code, coreclr):
                else "[FAIL] lines do not match the failed count" if len(failed) != totals["failed"] else None)
     if problem:
         return dict(base, result="error", problem=problem)
-    # Theory display names carry their arguments; the suites run here use deterministic data.
+    # Theory display names carry their arguments; the suites run here use deterministic data. A path argument built
+    # with Path.Combine shows Windows separators on the CoreCLR side ("Files\\a.txt"), so names compare by name_key.
     ref = set(coreclr["failed"]) if coreclr and coreclr.get("ok") else None
     names = set(failed)
-    unexpected = sorted(names - ref) if ref is not None else sorted(names)
+    in_ref, in_names = name_matcher(ref or ()), name_matcher(names)
+    unexpected = sorted(n for n in names if not in_ref(n))
     known = known_reasons(text, unexpected)
     qnx_only = [t for t in unexpected if t not in known]
     new_errors = totals["errors"] if ref is None else max(0, totals["errors"] - coreclr["totals"]["errors"])
     return dict(base, result="pass" if not names and not totals["errors"]
                 else "qnx-only" if qnx_only or new_errors else "known" if known else "shared",
                 failed=sorted(failed), qnx_only=qnx_only, known=known, runner_errors=totals["errors"],
-                fixed_on_qnx=sorted(ref - names) if ref is not None else [],
+                fixed_on_qnx=sorted(n for n in ref if not in_names(n)) if ref is not None else [],
                 # Platform filtering legitimately changes the count a little; a large gap means lost tests.
                 total_minus_coreclr=totals["total"] - coreclr["totals"]["total"] if ref is not None else None)
 
@@ -516,6 +718,8 @@ def main():
     ap.add_argument("--timeout", type=int, default=1800, help="seconds per suite")
     ap.add_argument("--label", default="")
     a = ap.parse_args()
+    # Test apps can have non-ASCII names (System.Reflection's Hello工程123); a redirected stdout is the ANSI code page.
+    sys.stdout.reconfigure(errors="backslashreplace")
     if not re.fullmatch(r"[a-z0-9-]*", a.label):
         mono_gcbench.fail("--label: lower-case letters, digits and -")
     out = a.out.resolve()
@@ -537,7 +741,7 @@ def main():
         print(f"  note {n}: {'; '.join(e)}", flush=True)
     for n, apps in build.apps.items():
         if apps:
-            print(f"  test apps {n}: {', '.join(d.name for d in apps)}", flush=True)
+            print(f"  test apps {n}: {', '.join(d.relative_to(bin_dir).as_posix() for d in apps)}", flush=True)
     if a.build_only:
         sys.exit(1 if build_errors else 0)
 
@@ -563,7 +767,7 @@ def main():
         hashed = [*(out / b / "out" / "bin" / "mono-sgen" for b in builds),
                   *mono_qnx_run.native_files(out, "x86_64"),
                   a.pack / "runtimes" / "android-x64" / "native" / "System.Private.CoreLib.dll",
-                  *sorted(bin_dir.glob("*.dll"))]
+                  *sorted(bin_dir.glob("*.dll")), *sorted(bin_dir.glob("*/*.resources.dll"))]
         results.update(host=a.host, runtime_rev=rev, runtime_dirty=dirty, arcade=arcade_commit(),
                        hashes={str(p): mono_gcbench.sha256(p) for p in hashed if p.is_file()})
         for b in builds:

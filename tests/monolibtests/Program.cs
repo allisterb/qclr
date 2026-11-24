@@ -12,9 +12,18 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using System.Text;
 using System.Threading;
 using Xunit.Abstractions;
 using Xunit.Runners;
+
+// The runner's own lines go out as UTF-8 whatever console (or none) it inherits: on Windows Console.Out takes the
+// console's code page, so xunit's "··· truncation mark and non-ASCII arguments in a reference run's test names vary
+// from run to run. A private writer, not Console.SetOut: System.Console's tests replace and dispose Console.Out (its
+// default writer is leaveOpen, so survives that). The 64K buffer sends each line, [FAIL] blocks included, as one write,
+// so a test's own console output cannot land inside it. Assumes stdout is a byte stream (Windows and Unix consoles;
+// not the Android System.Console's logcat stream).
+var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false), 1 << 16) { AutoFlush = true };
 
 if (args is ["--references", var libDir, .. var roots])
     return References(libDir, roots);
@@ -54,7 +63,7 @@ var done = new ManualResetEventSlim();
 var errors = new ConcurrentBag<string>();
 ExecutionCompleteInfo? summary = null;
 var output = new object();
-void Print(string text) { lock (output) Console.WriteLine(text); }
+void Print(string text) { lock (output) stdout.WriteLine(text); }
 
 // Without app domains xunit loads the test assembly (and its references) by name, which the runner's deps.json does
 // not list: resolve those from the test assembly's folder.
