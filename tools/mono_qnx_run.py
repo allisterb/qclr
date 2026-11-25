@@ -2,7 +2,8 @@
 the SDP's OpenSSL, Microsoft's Mono CoreLib and libraries) and run a managed app on a QNX target over SSH.
 
 Usage: python -I tools/mono_qnx_run.py --host HOST --known-hosts FILE --pack DIR --app DLL [--app-file FILE ...]
-                                       [--app-file-in DIR=FILE ...] [--app-arg ARG ...] [--arch x86_64] [--out DIR]
+                                       [--app-file-in DIR=FILE ...] [--app-link NAME=PATH ...] [--app-arg ARG ...]
+                                       [--arch x86_64] [--out DIR]
                                        [--identity KEY] [--timeout S] [--env NAME=VALUE ...] [-- <mono-sgen options>]
 
 --pack is the extracted Microsoft.NETCore.App.Runtime.Mono.<rid> package (its runtimes/<rid>/{native,lib/net10.0}).
@@ -48,6 +49,9 @@ def main():
     ap.add_argument("--app-file", action="append", type=Path, default=[], help="extra files next to the app")
     ap.add_argument("--app-file-in", action="append", default=[], metavar="DIR=FILE",
                     help="an extra file in a folder under the app's (e.g. a satellite assembly in its culture folder)")
+    ap.add_argument("--app-link", action="append", default=[], metavar="NAME=PATH",
+                    help="a symbolic link NAME in the app's folder to PATH, an absolute path on the target (e.g. test "
+                    "data kept outside the small /tmp)")
     ap.add_argument("--app-arg", action="append", default=[],
                     help="argument passed to the app (repeatable; write --app-arg=-x for one starting with '-', and no "
                     "bare '--', which starts the mono-sgen options)")
@@ -80,6 +84,15 @@ def main():
     if len(sub_files) != len(a.app_file_in) or any(not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", d)
                                                    for d, _ in sub_files):
         sys.exit(f"--app-file-in: DIR=FILE with a plain folder name: {a.app_file_in}")
+    links = [x.partition("=")[::2] for x in a.app_link]
+    if any(not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", n) or not re.fullmatch(r"(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+", p)
+           for n, p in links):
+        sys.exit(f"--app-link: NAME=PATH with a plain name and an absolute path: {a.app_link}")
+    # Every native library a run can stage, not just this one's: --no-stage reuses an earlier run's folder.
+    staged_names = {f.name.lower() for f in (a.app, *a.app_file, *native_files(a.out, a.arch))} \
+        | {d.lower() for d, _ in sub_files}
+    if any(n.lower() in staged_names or n.lower().endswith(".dll") for n, _ in links):  # each run replaces NAME
+        sys.exit(f"--app-link: a NAME that is (or could be) a staged file: {a.app_link}")
     for f in (pack / "native" / "System.Private.CoreLib.dll", mono, *natives, a.app, *a.app_file,
               *(f for _, f in sub_files)):
         if not f.is_file():
@@ -123,7 +136,10 @@ def main():
             sys.exit(f"scp failed ({r.returncode})")
 
     env = " ".join(["MONO_PATH=.", "LD_LIBRARY_PATH=.", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1", *a.env])
-    cmd = (f"cd {REMOTE}/lib && chmod +x ../mono-sgen && {env} ../mono-sgen {' '.join(mono_opts)} "
+    # Made on every run, --no-stage too (rm -f replaces a link, and rm -rf at the next staging removes it, not what it
+    # points to).
+    link = "".join(f"rm -f {n} && ln -s {p} {n} && " for n, p in links)
+    cmd = (f"cd {REMOTE}/lib && {link}chmod +x ../mono-sgen && {env} ../mono-sgen {' '.join(mono_opts)} "
            f"{' '.join(map(shlex.quote, [a.app.name, *a.app_arg]))}; echo \"[exit=$?]\"")
     print("+", cmd, flush=True)
     try:

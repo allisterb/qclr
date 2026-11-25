@@ -3,7 +3,8 @@ reference.
 
 Usage: python -I tools/mono_libtests.py [--suite NAME ...] [--out DIR] [--build-only] [--no-coreclr]
                                          [--host HOST --known-hosts FILE --pack DIR --libs-pack DIR [--identity KEY]
-                                          [--build NAME ...] [--mode jit|interp ...]] [--timeout S] [--label L]
+                                          [--sdp DIR] [--build NAME ...] [--mode jit|interp ...]] [--timeout S]
+                                         [--label L]
 
 Runtime's own test build needs the Arcade SDK and four Microsoft.DotNet.* packages that are only on Microsoft's dnceng
 feeds, so this tool builds the tests itself, from nuget.org packages and source:
@@ -12,6 +13,12 @@ feeds, so this tool builds the tests itself, from nuget.org packages and source:
   - Microsoft.DotNet.XUnitExtensions (ConditionalFact, ActiveIssue, PlatformSpecific, ...) and
     Microsoft.DotNet.RemoteExecutor are compiled from dotnet/arcade source (MIT), fetched once (sparse, blobless) from
     dotnet/dotnet at the commit ext/runtime's eng/Version.Details.xml pins for them, into <out>/arcade-src, unmodified;
+  - the test-data packages the suites reference (TESTDATA; dnceng-only, and unsigned or without nuget.org's
+    signature) are replaced by their source, dotnet/runtime-assets (MIT) at the commit Version.Details.xml pins for
+    them, fetched the same way into <out>/runtime-assets-src: every file is checked against its git blob, and the files
+    taken are the package's content files. A CoreCLR run gets a copy in its app folder. On QNX they go on a RAM disk
+    for the run (a qnx6 file system, made with the SDP's mkqnx6fs, hence --sdp, on a /dev/shmem file served by
+    devb-loopback, mounted at /qflat-testdata), linked into the app folder; those suites' TMPDIR is on it too;
   - TestUtilities and each test suite are runtime's own projects: `dotnet msbuild -getItem` evaluates them with
     tests/monolibtests/LibTests.Eval.props standing in for runtime's Directory.Build.props, and the SDK's csc compiles
     the evaluated sources against the .NET 10 reference pack (with its source generators). A project that targets
@@ -40,7 +47,7 @@ the tests see Android (RuntimeInformation, PlatformDetection, [PlatformSpecific]
 [PLATFORM] line records what they saw.
 Builds go to <out>/libtests-build, results to <out>/libtests/<timestamp>/.
 """
-import argparse, concurrent.futures, datetime, hashlib, json, re, shutil, subprocess, sys, threading
+import argparse, concurrent.futures, datetime, hashlib, io, json, re, shutil, subprocess, sys, tarfile, threading
 import xml.etree.ElementTree as ET
 from fnmatch import fnmatch
 from pathlib import Path
@@ -61,6 +68,16 @@ VMR = "https://github.com/dotnet/dotnet.git"
 ARCADE = "src/arcade/src/"
 ARCADE_DIRS = ["Microsoft.DotNet.XUnitExtensions", "Microsoft.DotNet.XUnitExtensions.Shared",
                "Microsoft.DotNet.RemoteExecutor"]
+ASSETS = "https://github.com/dotnet/runtime-assets"
+# Test-data packages (dnceng-only, unsigned or without a nuget.org signature) taken from their source instead:
+# runtime-assets' src/<id> at the commit eng/Version.Details.xml pins. Its files, less the project file and those it
+# marks Pack="False", are the package's content files (checked file by file against both packages, 2026-11-25).
+TESTDATA = ("System.IO.Compression.TestData", "System.Formats.Tar.TestData")
+# On the QNX guest the data lives on a RAM disk (its /tmp partition is too small): a /dev/shmem file served by
+# devb-loopback as /dev/<GUEST_DEV>0, formatted qnx6 with the SDP's mkqnx6fs, mounted at GUEST_DATA for the run.
+GUEST_DATA, GUEST_IMAGE, GUEST_DEV = "/qflat-testdata", "/dev/shmem/qflat-testdata.img", "qflattd"
+GUEST_MKFS = "/tmp/qflat-mkqnx6fs"  # /dev/shmem cannot execute
+GUEST_TMP = f"{GUEST_DATA}/tmp"  # TMPDIR for suites with data, which extract archives
 SUITES = {  # name: test project, relative to src/libraries
     "System.Linq": "System.Linq/tests/System.Linq.Tests.csproj",
     "System.Collections.Immutable": "System.Collections.Immutable/tests/System.Collections.Immutable.Tests.csproj",
@@ -96,14 +113,17 @@ SUITES = {  # name: test project, relative to src/libraries
     "System.Console": "System.Console/tests/System.Console.Tests.csproj",
     "System.Text.RegularExpressions.Unit":
         "System.Text.RegularExpressions/tests/UnitTests/System.Text.RegularExpressions.Unit.Tests.csproj",
-    # libSystem.IO.Compression.Native (zlib-ng, Brotli). Their data files are dnceng packages (System.IO.Compression.
-    # TestData, System.Formats.Tar.TestData) that are not restored, so every test reading one fails on both sides:
-    # about a third of Compression and Brotli, most of ZipFile, 819 of Tar's 6370 on CoreCLR. Tar runs 706 fewer tests
-    # on QNX: Windows-only theory data (NameRoundtrips' "C:/" paths, WriteEntry_TooLong, hard-link extraction).
+    # libSystem.IO.Compression.Native (zlib-ng, Brotli). Their data files come from runtime-assets (TESTDATA). Tar runs
+    # fewer tests on QNX: Windows-only theory data (NameRoundtrips' "C:/" paths, WriteEntry_TooLong, hard-link
+    # extraction).
     "System.IO.Compression": "System.IO.Compression/tests/System.IO.Compression.Tests.csproj",
     "System.IO.Compression.Brotli": "System.IO.Compression.Brotli/tests/System.IO.Compression.Brotli.Tests.csproj",
     "System.IO.Compression.ZipFile": "System.IO.Compression.ZipFile/tests/System.IO.Compression.ZipFile.Tests.csproj",
     "System.Formats.Tar": "System.Formats.Tar/tests/System.Formats.Tar.Tests.csproj",
+    # Interop: Marshal, GCHandle, SafeHandle, NativeLibrary, NativeMemory, ComWrappers. No native test library (the
+    # LibraryImportGenerator suite needs NativeExports, a DNNE/NativeAOT-built one).
+    "System.Runtime.InteropServices":
+        "System.Runtime.InteropServices/tests/System.Runtime.InteropServices.UnitTests/System.Runtime.InteropServices.Tests.csproj",
 }
 WITHOUT_CATEGORIES = ["OuterLoop", "failing"]  # eng/testing/tests.targets, inner loop
 # The settings the QNX runs have (mono_qnx_run.py sets invariant globalization: QNX has no ICU), applied to the
@@ -137,14 +157,6 @@ KNOWN = {
         "System.PlatformNotSupportedException:",
         "the Android CoreLib is built mobile-like, without PosixSignalRegistration (SIGINT, SIGQUIT, SIGTERM "
         "handlers), which Console.CancelKeyPress uses"),
-    # The compression suites' data files come from the System.IO.Compression.TestData package, which is not restored:
-    # every test that reads one fails on both sides. These Unix-only ones show as QNX-only only because CoreCLR runs
-    # on Windows.
-    **{f"System.IO.Compression.Tests.{c}.{t}": (
-        "System.IO.DirectoryNotFoundException:",
-        "no test data (System.IO.Compression.TestData package); a Unix-only test, so the Windows CoreCLR reference "
-        "does not run it") for c in ("ZipFile_Extract", "ZipFile_Extract_Stream")
-       for t in ("Unix_ZipWithInvalidFileNames", "Unix_ZipWithOSSpecificFileNames")},
 }
 FAIL_DETAIL = re.compile(r"\[FAIL\] (.+)\n[ \t]*(.*)")
 
@@ -175,47 +187,107 @@ def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", **kw)
 
 
-def arcade_commit():
-    """The dotnet/dotnet commit runtime takes Microsoft.DotNet.XUnitExtensions and RemoteExecutor from (both, per
-    eng/Version.Details.xml)."""
+def pinned_commit(names, uri):
+    """The commit of <uri> eng/Version.Details.xml pins all of the dependencies <names> to (one, or fail)."""
     pins = {d.get("Name"): (d.findtext("Uri"), d.findtext("Sha"))
             for d in ET.parse(RUNTIME / "eng" / "Version.Details.xml").getroot().iter("Dependency")}
-    wanted = [pins.get(n) for n in ("Microsoft.DotNet.XUnitExtensions", "Microsoft.DotNet.RemoteExecutor")]
-    if len(set(wanted)) != 1 or not wanted[0] or wanted[0][0] != "https://github.com/dotnet/dotnet" \
+    wanted = [pins.get(n) for n in names]
+    if len(set(wanted)) != 1 or not wanted[0] or wanted[0][0] != uri \
             or not re.fullmatch(r"[0-9a-f]{40}", wanted[0][1] or ""):
-        mono_gcbench.fail(f"XUnitExtensions and RemoteExecutor are not both pinned to one dotnet/dotnet commit: {wanted}")
+        mono_gcbench.fail(f"{', '.join(names)} are not all pinned to one {uri} commit: {wanted}")
     return wanted[0][1]
 
 
-def fetch_arcade(out):
-    """Sparse, blobless checkout of the arcade test helpers at runtime's pinned commit; returns its src/arcade/src."""
-    sha, dest = arcade_commit(), out / "arcade-src"
-    git = ["git", "-C", str(dest)]
+def arcade_commit():
+    """The dotnet/dotnet commit runtime takes Microsoft.DotNet.XUnitExtensions and RemoteExecutor from."""
+    return pinned_commit(("Microsoft.DotNet.XUnitExtensions", "Microsoft.DotNet.RemoteExecutor"),
+                         "https://github.com/dotnet/dotnet")
+
+
+def sparse_checkout(dest, url, sha, paths, what):
+    """Sparse, blobless, depth-1 checkout of <paths> of <url> at <sha> into <dest>, exactly as committed: line endings
+    and symbolic links are not converted (a link is checked out as a file holding its target), and local edits and
+    untracked files are discarded. Returns a git runner for <dest>."""
+    git = ["git", "-C", str(dest), "-c", "core.autocrlf=false", "-c", "core.symlinks=false"]
 
     def step(*cmd, timeout=120):
         r = run(git + list(cmd), timeout=timeout)
         if r.returncode:
             mono_gcbench.fail(f"git {' '.join(cmd)} failed in {dest}: {r.stderr.strip()[-500:]}")
-        return r.stdout.strip()
+        return r.stdout
 
-    # Every step is checked on every run, so a half-initialised folder or a changed ARCADE_DIRS repairs itself.
+    # Every step is checked on every run, so a half-initialised folder or changed <paths> repair themselves.
     dest.mkdir(parents=True, exist_ok=True)
     if not (dest / ".git").is_dir():
         step("init", "-q")
+    for key, value in (("core.autocrlf", "false"), ("core.symlinks", "false")):  # kept for git commands run by hand
+        step("config", key, value)
+    # Over the repository's own .gitattributes (text=auto, eol=...), which would still convert line endings.
+    attributes = dest / ".git" / "info" / "attributes"
+    if not attributes.is_file() or attributes.read_text(encoding="ascii", errors="replace") != "* -text\n":
+        # Once, for a checkout made before: delete its files that have a CR LF, which the checkout -f below restores
+        # unconverted (it, like checkout-index -f, skips a file whose stat matches the index). The attributes go last,
+        # so an interrupted run does this again. Never an index-wide command (checkout-index -a, ls-files --eol): in
+        # this blobless clone each would fetch, one by one, the blob of every file outside the sparse set.
+        for f in [f for p in paths if (dest / p).is_dir() for f in (dest / p).rglob("*")
+                  if f.is_file() and b"\r\n" in f.read_bytes()]:
+            f.unlink()
+        attributes.parent.mkdir(exist_ok=True)
+        attributes.write_text("* -text\n", encoding="ascii")
     remote = run(git + ["remote", "get-url", "origin"])
     if remote.returncode:
-        step("remote", "add", "origin", VMR)
-    elif remote.stdout.strip() != VMR:
-        step("remote", "set-url", "origin", VMR)
+        step("remote", "add", "origin", url)
+    elif remote.stdout.strip() != url:
+        step("remote", "set-url", "origin", url)
     step("sparse-checkout", "init", "--cone")  # not `set --cone`: git before 2.35 takes that as a path
-    step("sparse-checkout", "set", *(ARCADE + d for d in ARCADE_DIRS))
+    step("sparse-checkout", "set", *paths)
     if run(git + ["rev-parse", "HEAD"]).stdout.strip() != sha:
-        print(f"fetching arcade test helpers from {VMR} at {sha}", flush=True)
+        print(f"fetching {what} from {url} at {sha}", flush=True)
         step("fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", sha, timeout=1800)
         step("checkout", "-q", "-f", "FETCH_HEAD", timeout=1800)
     step("checkout", "-q", "-f", "--", ".")  # discard local edits: the build reads the pinned commit's files
     step("clean", "-fdxq")  # and untracked ones: RemoteExecutor's sources are globbed
+    return step
+
+
+def fetch_arcade(out):
+    """The arcade test helpers at runtime's pinned commit; returns their src/arcade/src."""
+    dest = out / "arcade-src"
+    sparse_checkout(dest, VMR, arcade_commit(), [ARCADE + d for d in ARCADE_DIRS], "arcade test helpers")
     return dest / ARCADE
+
+
+def fetch_testdata(out):
+    """The TESTDATA packages' files from runtime-assets at runtime's pinned commit, each checked byte for byte against
+    its git blob. Returns {package id: (folder, [content file paths relative to it, '/'-separated])}."""
+    dest = out / "runtime-assets-src"
+    step = sparse_checkout(dest, ASSETS, pinned_commit(TESTDATA, ASSETS), [f"src/{p}" for p in TESTDATA], "test data")
+    found = {p: (dest / "src" / p, []) for p in TESTDATA}
+    # The NoTargets project packs every file of its folder but itself and its <None Update="..." Pack="False" />s.
+    unpacked = {p: {f"{p}.csproj", *(n.get("Update") for n in ET.parse(dest / "src" / p / f"{p}.csproj").iter("None")
+                                     if (n.get("Pack") or "").lower() == "false")} for p in TESTDATA}
+    tracked = set()
+    for entry in step("ls-tree", "-r", "-z", "HEAD", "--", *(f"src/{p}" for p in TESTDATA)).split("\0"):
+        if not entry:
+            continue
+        meta, path = entry.split("\t", 1)
+        mode, kind, blob = meta.split()
+        # A symbolic link (120000) is data too: the package holds it as a file with the link's target, as checked out.
+        if kind != "blob" or mode not in ("100644", "100755", "120000"):
+            mono_gcbench.fail(f"{dest / path}: unexpected {kind} (mode {mode}) in test data")
+        data = (dest / path).read_bytes()
+        if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != blob:
+            mono_gcbench.fail(f"{dest / path} is not the pinned commit's blob {blob}")
+        package, rel = path.split("/", 2)[1:]
+        tracked.add((package, rel))
+        if rel not in unpacked[package]:
+            found[package][1].append(rel)
+    # Update values are matched as plain paths: a glob or another spelling would silently ship the file.
+    unmatched = [f"{p}/{u}" for p in TESTDATA for u in unpacked[p] if (p, u) not in tracked]
+    if unmatched or not all(files for _, files in found.values()):
+        mono_gcbench.fail(f"test data under {dest / 'src'}: no files, or Pack=\"False\" items matching no file: "
+                          f"{unmatched}")
+    return found
 
 
 def project_key(project):
@@ -233,7 +305,8 @@ def evaluate(project, scratch, properties=()):
     result = scratch / f"{project_key(project)}.eval.json"
     # From the scratch folder: ext/runtime's global.json pins an SDK this machine may not have.
     r = run(["dotnet", "msbuild", str(project), "-getItem:Compile", "-getItem:ProjectReference",
-             "-getItem:EmbeddedResource", "-getItem:Analyzer", "-getProperty:AssemblyName",  # Analyzer: refused below
+             "-getItem:EmbeddedResource", "-getItem:PackageReference",
+             "-getItem:Analyzer", "-getProperty:AssemblyName",  # Analyzer: refused below
              "-getProperty:DefineConstants", "-getProperty:AllowUnsafeBlocks", "-getProperty:NoWarn",
              "-getProperty:OutputType", "-getProperty:TargetFrameworks", "-getProperty:RootNamespace",
              f"-p:DirectoryBuildPropsPath={EVAL_PROPS}", "-p:TargetFramework=net10.0", *(f"-p:{p}" for p in properties),
@@ -246,7 +319,9 @@ def evaluate(project, scratch, properties=()):
     platform = next((p for p in ("linux", "unix") if f"net10.0-{p}" in tfms), None)
     if platform and not any(p.startswith("TargetPlatformIdentifier=") for p in properties):
         return evaluate(project, scratch, [*properties, f"TargetPlatformIdentifier={platform}"])
-    items = {k: [i["FullPath"] if "FullPath" in i else i["Identity"] for i in v] for k, v in data["Items"].items()}
+    # Files by full path; a PackageReference (which MSBuild also gives a FullPath) by its package id.
+    items = {k: [i["FullPath"] if "FullPath" in i and k != "PackageReference" else i["Identity"] for i in v]
+             for k, v in data["Items"].items()}
     return items, data["Properties"], list(properties), data["Items"].get("ProjectReference", [])
 
 
@@ -390,8 +465,8 @@ class TestApps:
                 # Compiled on its own first, so a second app with the same assembly name cannot overwrite the first.
                 private = self.scratch / "apps" / hashlib.sha256(str(project).encode()).hexdigest()[:12]
                 private.mkdir(parents=True, exist_ok=True)
-                dll, errors, deps = build_project(self.compiler, project, private, self.scratch, refs=self.refs,
-                                                  apps=self)
+                dll, errors, deps, _ = build_project(self.compiler, project, private, self.scratch, refs=self.refs,
+                                                     apps=self)  # an app's own test data is not staged
                 if dll:
                     other = self.owner.setdefault(dll.name.lower(), project)
                     if other != project:
@@ -416,9 +491,21 @@ class TestApps:
 
 def build_project(compiler, project, out_dir, scratch, refs=(), name=None, extra_sources=(), properties=(), apps=None):
     """Compiles one project; returns (dll or None, error and note lines, [other files it needs at run time: test-app
-    dlls and satellite assemblies, under out_dir]). With <apps> (a TestApps), its references to other test projects
-    are built first and, as their metadata says, referenced, or embedded as resources instead."""
-    items, props, evaluated_with, project_refs = evaluate(project, scratch, properties)
+    dlls and satellite assemblies, under out_dir], [the TESTDATA packages it references]). With <apps> (a TestApps),
+    its references to other test projects are built first and, as their metadata says, referenced, or embedded as
+    resources instead."""
+    evaluated = evaluate(project, scratch, properties)
+    packages = {p.lower() for p in evaluated[0].get("PackageReference", [])}  # NuGet ids ignore case
+    # Test-data packages not taken from source: the tests reading them fail on both sides.
+    untaken = sorted(p for p in packages if p.endswith(".testdata") and p not in {t.lower() for t in TESTDATA})
+    dll, notes, needed = compile_project(compiler, project, out_dir, scratch, evaluated, refs, name, extra_sources, apps)
+    return dll, [*notes, *([f"test data packages not fetched: {', '.join(untaken)}"] if untaken and dll else [])], \
+        needed, [p for p in TESTDATA if p.lower() in packages]
+
+
+def compile_project(compiler, project, out_dir, scratch, evaluated, refs, name, extra_sources, apps):
+    """build_project's compilation of <project>, as evaluate() returned it (<evaluated>)."""
+    items, props, evaluated_with, project_refs = evaluated
     references = [(Path(r["FullPath"]), r) for r in project_refs
                   if not re.search(r"[\\/]TestUtilities\.csproj$", r["FullPath"])]
     app_dlls, unreferenced, embedded, notes = [], set(), [], []
@@ -514,18 +601,18 @@ def build_all(out, suites):
     arcade = fetch_arcade(out)
     compiler = Compiler(bin_dir)
 
-    ext, errors, _ = build_project(compiler, arcade / ARCADE_DIRS[0] / "src" / f"{ARCADE_DIRS[0]}.csproj", bin_dir,
-                                   scratch)
+    ext, errors, _, _ = build_project(compiler, arcade / ARCADE_DIRS[0] / "src" / f"{ARCADE_DIRS[0]}.csproj",
+                                      bin_dir, scratch)
     if not ext:
         mono_gcbench.fail("Microsoft.DotNet.XUnitExtensions does not build:\n" + "\n".join(errors[:20]))
-    utils, errors, _ = build_project(compiler, LIBS / "Common" / "tests" / "TestUtilities" / "TestUtilities.csproj",
-                                     bin_dir, scratch, refs=[ext])
+    utils, errors, _, _ = build_project(compiler, LIBS / "Common" / "tests" / "TestUtilities" / "TestUtilities.csproj",
+                                        bin_dir, scratch, refs=[ext])
     if not utils:
         mono_gcbench.fail("TestUtilities does not build:\n" + "\n".join(errors[:20]))
-    remote, errors, _ = build_project(compiler, arcade / ARCADE_DIRS[2] / "src" / f"{ARCADE_DIRS[2]}.csproj",
-                                      bin_dir, scratch,
-                                      extra_sources=[HARNESS / "remoteexecutor" / "DiagnosticsStubs.cs"],
-                                      properties=["EnableDefaultItems=true"])  # arcade globs its sources; runtime lists them
+    remote, errors, _, _ = build_project(compiler, arcade / ARCADE_DIRS[2] / "src" / f"{ARCADE_DIRS[2]}.csproj",
+                                         bin_dir, scratch,
+                                         extra_sources=[HARNESS / "remoteexecutor" / "DiagnosticsStubs.cs"],
+                                         properties=["EnableDefaultItems=true"])  # arcade globs its sources
     if not remote:
         mono_gcbench.fail("Microsoft.DotNet.RemoteExecutor does not build:\n" + "\n".join(errors[:20]))
 
@@ -537,14 +624,17 @@ def build_all(out, suites):
 
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         results = list(pool.map(one, suites))
+    data = {n: p for n, d, _, _, p in results if d and p}
     return SimpleNamespace(
         bin_dir=bin_dir, compiler=compiler,
-        dlls={n: d for n, d, _, _ in results if d},
-        errors={n: e for n, d, e, _ in results if not d},
-        notes={n: e for n, d, e, _ in results if d and e},
+        dlls={n: d for n, d, _, _, _ in results if d},
+        errors={n: e for n, d, e, _, _ in results if not d},
+        notes={n: e for n, d, e, _, _ in results if d and e},
         # Staged with every suite: xunit and the runner's other dependencies, and the three helpers.
         helpers=[*runner_dlls, ext, utils, remote],
-        apps={n: a for n, d, _, a in results if d})
+        apps={n: a for n, d, _, a, _ in results if d},
+        data=data,  # {suite: [the TESTDATA packages it reads]}
+        testdata=fetch_testdata(out) if data else {})
 
 
 SUMMARY = re.compile(r"\[SUMMARY\] total=(\d+) failed=(\d+) skipped=(\d+) errors=(\d+)")
@@ -582,6 +672,9 @@ def run_coreclr(build, name, timeout, run_dir):
         for g in (f, f.with_suffix(".pdb")):
             if g.is_file():
                 shutil.copy2(g, app / rel.parent / g.name)
+    for src, rel in data_files(build, name):  # where the package's content files would be: the tests' working folder
+        (app / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, app / rel)
     code = None
     try:
         # Its own hidden console: System.Console's TestValidEncodings sets the console's code page to ASCII and does
@@ -614,6 +707,26 @@ def app_files(build, name):
     return [*build.helpers, build.dlls[name], *build.apps[name]]
 
 
+def data_files(build, name):
+    """[(file, path relative to the app folder)] of the test data suite <name> reads, as its packages' content files
+    would be copied to the output folder."""
+    files = [(build.testdata[p][0] / rel, rel) for p in build.data.get(name, []) for rel in build.testdata[p][1]]
+    clash = len({rel.lower() for _, rel in files}) != len(files)  # lower: Windows' case-insensitive app folder
+    if clash:
+        mono_gcbench.fail(f"{name}: its test data packages have files with the same path")
+    return files
+
+
+def data_links(build, name):
+    """{top-level name in the app folder: its path on the guest's RAM disk} for suite <name>'s test data."""
+    owner = {}
+    for p in build.data.get(name, []):
+        for rel in build.testdata[p][1]:
+            if owner.setdefault(rel.split("/", 1)[0], p) != p:
+                mono_gcbench.fail(f"{name}: two of its test data packages have a top-level {rel.split('/', 1)[0]}")
+    return {top: f"{GUEST_DATA}/{p}/{top}" for top, p in owner.items()}
+
+
 def staging_excludes(a, bin_dir, files):
     """Class libraries to leave off the target: mono_eintr's list minus every library the runner and <files>
     reference, directly or transitively."""
@@ -629,6 +742,82 @@ def staging_excludes(a, bin_dir, files):
                   and any(fnmatch(f.name, g) for g in mono_eintr.EXCLUDE))
 
 
+def remove_guest_data(ssh):
+    """Unmounts and removes the guest's test-data RAM disk (this run's, or one an interrupted run left), waiting until
+    its devb-loopback has exited and its device is gone."""
+    r = run([*ssh, "pidin -p devb-loopback arg"], timeout=60)
+    pids = " ".join(l.split()[0] for l in r.stdout.splitlines() if f"fd={GUEST_IMAGE}" in l and l.split()[0].isdigit())
+    alive = f"[ -e /dev/{GUEST_DEV}0 ] || pidin -p devb-loopback arg | grep -q 'fd={GUEST_IMAGE}'"
+    wait = f"i=0; while [ $i -lt 10 ] && {{ {alive}; }}; do sleep 1; i=$((i+1)); done"
+    kill = f"kill {pids} 2>/dev/null; {wait}; {{ {alive}; }} && kill -9 {pids} 2>/dev/null; {wait}; " if pids else ""
+    r = run([*ssh, f"umount {GUEST_DATA} 2>/dev/null; {kill}rm -f {GUEST_IMAGE} {GUEST_MKFS}; "
+                   f"{alive} || echo [removed]"], timeout=120)
+    if "[removed]" not in r.stdout:
+        mono_gcbench.fail(f"could not remove the guest's test data RAM disk (devb-loopback {pids or '?'}): "
+                          f"{r.stdout}{r.stderr}")
+
+
+def guest_mkfs(a):
+    """The SDP's mkqnx6fs for the guest (the guest image has none)."""
+    if not a.sdp:
+        mono_gcbench.fail("--sdp (the QNX SDP root) is required for suites with test data: the guest's RAM disk is "
+                          "formatted with its mkqnx6fs")
+    mkfs = a.sdp / "target" / "qnx" / "x86_64" / "sbin" / "mkqnx6fs"
+    if not mkfs.is_file():
+        mono_gcbench.fail(f"--sdp: no {mkfs}")
+    return mkfs
+
+
+def setup_guest_data(a, ssh, build):
+    """Makes the guest's test-data RAM disk (GUEST_DATA) and copies every staged suite's test data onto it, at
+    GUEST_DATA/<package id>/, checking each file's SHA-1 there; data_links() links a suite's app folder to its
+    packages' folders."""
+    packages = sorted({p for ps in build.data.values() for p in ps})
+    files = [(build.testdata[p][0] / rel, f"{p}/{rel}") for p in packages for rel in build.testdata[p][1]]
+    mkfs = guest_mkfs(a)
+    size_mb = sum(f.stat().st_size for f, _ in files) * 5 // 4 // 2 ** 20 + 192  # the files, qnx6's own, TMPDIR's
+    remove_guest_data(ssh)
+    # A relative source: scp would read the "D:" of a Windows path as a host name.
+    r = run(["scp", "-q", *ssh[1:-1], mkfs.name, f"{ssh[-1]}:{GUEST_MKFS}"], cwd=mkfs.parent, timeout=120)
+    if r.returncode:
+        mono_gcbench.fail(f"scp of {mkfs} failed: {r.stderr.strip()}")
+    # devb-loopback's own output is redirected, or ssh waits for the driver to exit. qnx6 refuses a read-write mount
+    # on a device without a hardware sync (E30 in slog2info) unless told to ignore it: nothing here needs to survive
+    # a power cut.
+    r = run([*ssh, f"chmod +x {GUEST_MKFS} && truncate -s {size_mb}m {GUEST_IMAGE} && "
+                   f"devb-loopback loopback async,prefix={GUEST_DEV},fd={GUEST_IMAGE} </dev/null >/dev/null 2>&1 && "
+                   f"waitfor /dev/{GUEST_DEV}0 10 && {GUEST_MKFS} -q /dev/{GUEST_DEV}0 && rm -f {GUEST_MKFS} && "
+                   f"mount -t qnx6 -o sync=ignore /dev/{GUEST_DEV}0 {GUEST_DATA} && mkdir {GUEST_TMP} && echo [mounted]"],
+            timeout=120)
+    if "[mounted]" not in r.stdout:
+        mono_gcbench.fail(f"could not make the guest's test data RAM disk ({size_mb} MB): {r.stdout}{r.stderr}")
+    # One USTAR archive (UTF-8 names, as QNX's tar extracts them) rather than scp -r, which would carry the names
+    # through Windows' code page. Built in memory (about 80 MB) so communicate() can write it while draining ssh's
+    # output: a stream written by hand would stall once the remote tar's errors fill the stderr pipe.
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT, encoding="utf-8") as tar:
+        for f, rel in files:
+            info = tarfile.TarInfo(rel)
+            info.size, info.mode, info.mtime = f.stat().st_size, 0o644, int(f.stat().st_mtime)
+            with f.open("rb") as data:
+                tar.addfile(info, data)
+    p = subprocess.Popen([*ssh, f"cd {GUEST_DATA} && tar -xf - && find {' '.join(packages)} -type f -exec sha1sum {{}} +"],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        out, err = p.communicate(buf.getvalue(), timeout=600)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        out, err = p.communicate()
+    there = dict((m.group(2), m.group(1)) for m in re.finditer(r"^([0-9a-f]{40}) +\*?(.+)$",
+                                                               out.decode("utf-8", "replace"), re.M))
+    wrong = [rel for f, rel in files if there.get(rel) != hashlib.sha1(f.read_bytes()).hexdigest()]
+    if p.returncode or wrong or len(there) != len(files):
+        mono_gcbench.fail(f"copying the test data to the guest failed (exit {p.returncode}; {len(there)} files there, "
+                          f"{len(files)} sent; differing or missing: {wrong[:5]}): {err.decode(errors='replace')[-1000:]}")
+    print(f"test data on the guest: {len(files)} files of {', '.join(packages)} (SHA-1 checked) in a {size_mb} MB RAM "
+          f"disk at {GUEST_DATA}", flush=True)
+
+
 def run_qnx(a, runtime, mode, build, name, staged):
     """Runs one suite under the <runtime> build's mono-sgen on the target via mono_qnx_run.py, staging it first unless
     <staged>; returns (output, exit code or None)."""
@@ -639,8 +828,11 @@ def run_qnx(a, runtime, mode, build, name, staged):
            "--libs-pack", str(a.libs_pack), "--out", str(a.out), "--build", runtime,
            *(f"--exclude={g}" for g in excludes), "--app", str(build.bin_dir / "LibTestRunner.dll"),
            *(f"--app-file={f}" if f.parent == build.bin_dir else f"--app-file-in={f.parent.name}={f}" for f in files),
+           *(f"--app-link={n}={p}" for n, p in data_links(build, name).items()),
            *(f"--app-arg={x}" for x in runner_args(build.dlls[name])),
            "--timeout", str(a.timeout), *(f"--env={e}" for e in RUN_ENV),
+           # Suites with test data extract archives: their temporary files go on the RAM disk too.
+           *([f"--env=TMPDIR={GUEST_TMP}"] if build.data.get(name) else []),
            *(["--no-stage"] if staged else []), "--", *(["--interpreter"] if mode == "interp" else [])]
     r = run(cmd)
     text = r.stdout + r.stderr
@@ -713,6 +905,7 @@ def main():
     ap.add_argument("--build", action="append", help="runtime build folder under --out (repeatable)")
     ap.add_argument("--mode", action="append", choices=("jit", "interp"), help="default jit")
     ap.add_argument("--out", type=Path, default=Path("D:/qflat-runtime-build"))
+    ap.add_argument("--sdp", type=Path, help="QNX SDP root, for its mkqnx6fs (suites with test data on --host)")
     ap.add_argument("--build-only", action="store_true")
     ap.add_argument("--no-coreclr", action="store_true")
     ap.add_argument("--timeout", type=int, default=1800, help="seconds per suite")
@@ -734,6 +927,8 @@ def main():
     build = build_all(out, suites)
     bin_dir, dlls, build_errors, build_notes, compiler = build.bin_dir, build.dlls, build.errors, build.notes, \
         build.compiler
+    if a.host and build.data and not a.build_only:
+        guest_mkfs(a)  # before the reference runs, not after them
     print(f"built {len(dlls)} of {len(suites)} suites into {bin_dir}", flush=True)
     for n, e in build_errors.items():
         print(f"  no-build {n}:\n    " + "\n    ".join(e[:10]), flush=True)
@@ -749,7 +944,8 @@ def main():
     run_dir = next(p for i in range(100) if not (p := out / "libtests" / (stamp + (f"-{i}" if i else ""))).exists())
     run_dir.mkdir(parents=True)
     results = dict(build_errors=build_errors, build_notes=build_notes, coreclr={}, toolchain=dict(csc=str(compiler.csc),
-                                                                        ref_pack=str(compiler.refs[0].parent)))
+                                                                        ref_pack=str(compiler.refs[0].parent)),
+                   runtime_assets=pinned_commit(TESTDATA, ASSETS) if build.data else None)
     if not a.no_coreclr:
         for name, dll in dlls.items():
             results["coreclr"][name] = r = run_coreclr(build, name, a.timeout, run_dir)
@@ -758,7 +954,7 @@ def main():
     for d in ("coreclr-temp", "coreclr-app"):
         shutil.rmtree(run_dir / d, ignore_errors=True)
 
-    rows = []
+    rows, cleanup_failed = [], False
     if a.host:
         ssh = ["ssh", "-i", str(a.identity), "-o", f"UserKnownHostsFile={a.known_hosts.as_posix()}",
                "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", f"root@{a.host}"]
@@ -770,9 +966,21 @@ def main():
                   *sorted(bin_dir.glob("*.dll")), *sorted(bin_dir.glob("*/*.resources.dll"))]
         results.update(host=a.host, runtime_rev=rev, runtime_dirty=dirty, arcade=arcade_commit(),
                        hashes={str(p): mono_gcbench.sha256(p) for p in hashed if p.is_file()})
-        for b in builds:
+    try:
+        if a.host and build.data:
+            setup_guest_data(a, ssh, build)
+        elif a.host:  # only a RAM disk an interrupted run left, which these suites do not need: warn, and go on
+            try:
+                remove_guest_data(ssh)
+            except (SystemExit, subprocess.TimeoutExpired, OSError) as e:
+                print(f"WARNING: a test data RAM disk left on the guest could not be removed ({e})", flush=True)
+        for b in builds if a.host else []:
             for name, dll in dlls.items():
                 staged = False  # each suite stages its own files, once per build
+                if build.data.get(name):  # an empty TMPDIR for each suite's runs
+                    r = run([*ssh, f"rm -rf {GUEST_TMP} && mkdir {GUEST_TMP} && echo [tmp]"], timeout=120)
+                    if "[tmp]" not in r.stdout:
+                        mono_gcbench.fail(f"could not empty {GUEST_TMP} on the guest: {r.stdout}{r.stderr}")
                 for mode in modes:
                     text, code = run_qnx(a, b, mode, build, name, staged)
                     (run_dir / f"{b}-{mode}-{name}.txt").write_text(text, encoding="utf-8")
@@ -795,6 +1003,14 @@ def main():
                              if row.get("known") else ""), flush=True)
                 results["rows"] = rows
                 (run_dir / "run.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
+    finally:
+        if a.host and build.data:  # the guest as it was: its RAM back
+            try:
+                remove_guest_data(ssh)
+            except (SystemExit, subprocess.TimeoutExpired, OSError) as e:  # not in place of the run's own error
+                cleanup_failed = True
+                print(f"WARNING: the guest's test data RAM disk may still be there ({e}); the next run removes it",
+                      flush=True)
     if results.get("version_mismatch"):
         print(f"WARNING: the CoreCLR reference and Mono on QNX are different .NET versions "
               f"({' vs '.join(results['version_mismatch'])}); a behaviour fixed between them shows as shared or "
@@ -803,7 +1019,8 @@ def main():
     if bad_ref:
         print(f"WARNING: CoreCLR reference runs without a usable result: {bad_ref}", flush=True)
     print(f"results in {run_dir}")
-    sys.exit(1 if build_errors or bad_ref or any(r["result"] in ("qnx-only", "error") for r in rows) else 0)
+    sys.exit(1 if build_errors or bad_ref or cleanup_failed or any(r["result"] in ("qnx-only", "error") for r in rows)
+             else 0)
 
 
 if __name__ == "__main__":
