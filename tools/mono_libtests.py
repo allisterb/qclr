@@ -121,7 +121,7 @@ SUITES = {  # name: test project, relative to src/libraries
     "System.IO.Compression.ZipFile": "System.IO.Compression.ZipFile/tests/System.IO.Compression.ZipFile.Tests.csproj",
     "System.Formats.Tar": "System.Formats.Tar/tests/System.Formats.Tar.Tests.csproj",
     # Interop: Marshal, GCHandle, SafeHandle, NativeLibrary, NativeMemory, ComWrappers. No native test library (the
-    # LibraryImportGenerator suite needs NativeExports, a DNNE/NativeAOT-built one).
+    # LibraryImportGenerator suite needs NativeExports, a DNNE-built one that hosts CoreCLR).
     "System.Runtime.InteropServices":
         "System.Runtime.InteropServices/tests/System.Runtime.InteropServices.UnitTests/System.Runtime.InteropServices.Tests.csproj",
 }
