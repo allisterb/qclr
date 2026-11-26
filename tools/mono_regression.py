@@ -2,7 +2,7 @@
 mono-sgen --regression on a QNX target, for each runtime build (SGen, Boehm) and execution mode (JIT, interpreter).
 
 Usage: python -I tools/mono_regression.py --host HOST --known-hosts FILE --pack DIR --libs-pack DIR
-                                          [--build NAME ...] [--mode jit|interp|main ...] [--test NAME ...] [--label L]
+                                          [--libs-rid RID] [--arch x86_64|aarch64] [--build NAME ...] [--mode jit|interp|main ...] [--test NAME ...] [--label L]
 
 Modes jit and interp use --regression, which runs every static test_<expected>_<name>() method of an assembly and
 compares its result with <expected>: the JIT under each optimization combination, the interpreter under each of its
@@ -151,6 +151,9 @@ def main():
     ap.add_argument("--known-hosts", required=True, type=Path)
     ap.add_argument("--pack", required=True, type=Path)
     ap.add_argument("--libs-pack", required=True, type=Path)
+    ap.add_argument("--libs-rid", choices=("linux-x64", "linux-arm64"),
+                    help="the --libs-pack's RID (default: the target's; see mono_qnx_run.py)")
+    ap.add_argument("--arch", default="x86_64", choices=("x86_64", "aarch64"))
     ap.add_argument("--out", type=Path, default=Path("D:/qflat-runtime-build"))
     ap.add_argument("--build", action="append", help="runtime build folder under --out (repeatable)")
     ap.add_argument("--mode", action="append", choices=("jit", "interp", "main"),
@@ -161,11 +164,13 @@ def main():
     ap.add_argument("--verbose", action="store_true",
                     help="mono-sgen -v -v: with --regression, names each test as it runs (and logs JIT detail)")
     a = ap.parse_args()
-    builds = a.build or ["mono-qnx-x86_64-release", "mono-qnx-x86_64-boehm-release"]
+    builds = a.build or [f"mono-qnx-{a.arch}-release", f"mono-qnx-{a.arch}-boehm-release"]
     modes = a.mode or ["jit", "interp"]
     tests = a.test or DEFAULT_TESTS
     if any(not re.fullmatch(r"mono-qnx-[a-z0-9_-]+", b) for b in builds):
         mono_gcbench.fail("--build: a mono-qnx-... folder name")
+    if any(not re.match(rf"mono-qnx-{a.arch}(-|$)", b) for b in builds):
+        mono_gcbench.fail(f"--build: a mono-qnx-{a.arch}... folder (pass --arch for another architecture)")
     if any(not re.fullmatch(r"[a-z0-9-]+", t) or not (MINI / (f"{t}.il" if t in IL_TESTS else f"{t}.cs")).is_file()
            for t in tests):
         mono_gcbench.fail(f"--test: a test file in {MINI} (without .cs), or one of {IL_TESTS}")
@@ -211,12 +216,14 @@ def main():
     rev = subprocess.run(["git", "-C", str(mono_gcbench.REPO / "ext" / "runtime"), "rev-parse", "HEAD"],
                          capture_output=True, text=True).stdout.strip()
     files = [a.out / b / "out" / "bin" / "mono-sgen" for b in builds]
-    files.append(a.out / "native-qnx-x86_64" / "System.Native" / "libSystem.Native.so")
+    files.append(a.out / f"native-qnx-{a.arch}" / "System.Native" / "libSystem.Native.so")
+    rid = {"x86_64": "x64", "aarch64": "arm64"}[a.arch]
+    files.append(a.pack / "runtimes" / f"android-{rid}" / "native" / "System.Private.CoreLib.dll")
     dirty = subprocess.run(["git", "-C", str(mono_gcbench.REPO / "ext" / "runtime"), "status", "--porcelain"],
                            capture_output=True, text=True).stdout.strip() != ""
     files += list(dlls.values()) + helpers + ([ilasm] if ilasm else [])
-    meta = dict(host=a.host, builds=builds, modes=modes, tests=tests, runtime_rev=rev, runtime_dirty=dirty,
-                build_errors=build_errors,
+    meta = dict(host=a.host, arch=a.arch, libs_rid=a.libs_rid or f"linux-{rid}", builds=builds, modes=modes,
+                tests=tests, runtime_rev=rev, runtime_dirty=dirty, build_errors=build_errors,
                 hashes={str(p.relative_to(a.out) if a.out.resolve() in p.resolve().parents else p.name):
                         mono_gcbench.sha256(p) for p in files if p.is_file()})
 
@@ -229,6 +236,7 @@ def main():
             for t, dll in dlls.items():
                 cmd = [sys.executable, "-I", str(mono_gcbench.REPO / "tools" / "mono_qnx_run.py"), "--host", a.host,
                        "--known-hosts", str(a.known_hosts), "--pack", str(a.pack), "--libs-pack", str(a.libs_pack),
+                       *(["--libs-rid", a.libs_rid] if a.libs_rid else []), "--arch", a.arch,
                        "--out", str(a.out), "--build", b, *(f"--exclude={g}" for g in mono_eintr.EXCLUDE),
                        "--app", str(dll), *(f"--app-file={d}" for d in [*dlls.values(), *helpers] if d != dll),
                        "--timeout", str(a.timeout), *(f"--env={e}" for e in mono_eintr.RUN_ENV),

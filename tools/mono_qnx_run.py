@@ -3,7 +3,8 @@ the SDP's OpenSSL, Microsoft's Mono CoreLib and libraries) and run a managed app
 
 Usage: python -I tools/mono_qnx_run.py --host HOST --known-hosts FILE --pack DIR --app DLL [--app-file FILE ...]
                                        [--app-file-in DIR=FILE ...] [--app-link NAME=PATH ...] [--app-arg ARG ...]
-                                       [--arch x86_64] [--out DIR]
+                                       [--libs-pack DIR [--libs-rid RID]] [--exclude GLOB ...] [--build NAME]
+                                       [--no-stage] [--arch x86_64|aarch64] [--out DIR]
                                        [--identity KEY] [--timeout S] [--env NAME=VALUE ...] [-- <mono-sgen options>]
 
 --pack is the extracted Microsoft.NETCore.App.Runtime.Mono.<rid> package (its runtimes/<rid>/{native,lib/net10.0}).
@@ -45,6 +46,9 @@ def main():
     ap.add_argument("--pack", required=True, type=Path)
     ap.add_argument("--libs-pack", type=Path, help="take the class libraries (not CoreLib, which is runtime-specific) "
                     "from this extracted Microsoft.NETCore.App.Runtime.linux-<arch> package instead")
+    ap.add_argument("--libs-rid", choices=("linux-x64", "linux-arm64"),
+                    help="the --libs-pack's RID (default: the target's). Its libraries are IL plus ReadyToRun code "
+                    "that Mono ignores, so linux-x64's serve an aarch64 target too")
     ap.add_argument("--app", required=True, type=Path)
     ap.add_argument("--app-file", action="append", type=Path, default=[], help="extra files next to the app")
     ap.add_argument("--app-file-in", action="append", default=[], metavar="DIR=FILE",
@@ -65,6 +69,8 @@ def main():
     ap.add_argument("--timeout", type=int, default=120)
     ap.add_argument("--no-stage", action="store_true", help="reuse the copy already on the target")
     a = ap.parse_args(argv)
+    if a.libs_rid and not a.libs_pack:
+        ap.error("--libs-rid needs --libs-pack")
     if not re.fullmatch(r"[A-Za-z0-9.-]+", a.host):
         sys.exit("--host: a host name or address")
     bad = [e for e in a.env if not ENV.fullmatch(e)]
@@ -111,8 +117,8 @@ def main():
         (stage / "lib").mkdir(parents=True)
         shutil.copy2(mono, stage)
         shutil.copy2(pack / "native" / "System.Private.CoreLib.dll", stage / "lib")
-        libs = (a.libs_pack / "runtimes" / f"linux-{'x64' if a.arch == 'x86_64' else 'arm64'}" / "lib" / "net10.0"
-                if a.libs_pack else pack / "lib" / "net10.0")
+        libs_rid = a.libs_rid or f"linux-{'x64' if a.arch == 'x86_64' else 'arm64'}"
+        libs = a.libs_pack / "runtimes" / libs_rid / "lib" / "net10.0" if a.libs_pack else pack / "lib" / "net10.0"
         if not libs.is_dir():
             sys.exit(f"missing {libs}")
         for dll in libs.glob("*.dll"):
