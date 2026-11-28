@@ -3,7 +3,10 @@ several MONO_GC_PARAMS settings, to compare their pauses with nanoCLR's (tools/n
 
 Usage: python -I tools/mono_gcbench.py --host HOST --known-hosts FILE --pack DIR --libs-pack DIR [--build NAME]
                                       [--config NAME=PARAMS ...] [--shape MODE,KEYS,SAMPLES[,OPS,MS]] [--reps N]
-                                      [--mono-opt=OPT ...]
+                                      [--mono-opt=OPT ...] [--arch x86_64|aarch64 [--libs-rid RID]]
+
+--arch and --libs-rid are passed to mono_qnx_run.py with the other target options; --build and --pack must match
+--arch. linux-x64's class libraries serve aarch64 too (--libs-rid linux-x64).
 
 Each config runs twice per rep:
 - plain, for the Timer thread's wake-up lateness (the figure to compare);
@@ -146,9 +149,17 @@ def main():
     ap.add_argument("--shape", default="2,140000,300")
     ap.add_argument("--reps", type=int, default=1)
     ap.add_argument("--label", default="")
-    ap.add_argument("--build", default="mono-qnx-x86_64-release", help="runtime build folder under --out")
+    ap.add_argument("--build", help="runtime build folder under --out (default mono-qnx-<arch>-release)")
     ap.add_argument("--mono-opt", action="append", default=[], help="mono-sgen option, e.g. --mono-opt=--interpreter")
+    ap.add_argument("--arch", default="x86_64", choices=("x86_64", "aarch64"))
+    ap.add_argument("--libs-rid", choices=("linux-x64", "linux-arm64"),
+                    help="the --libs-pack's RID (see mono_qnx_run.py)")
     a = ap.parse_args()
+    a.build = a.build or f"mono-qnx-{a.arch}-release"
+    if not re.fullmatch(r"mono-qnx-[a-z0-9_-]+", a.build):
+        fail("--build: a mono-qnx-... folder name")
+    if not re.match(rf"mono-qnx-{a.arch}(-|$)", a.build):
+        fail(f"--build: a mono-qnx-{a.arch}... folder (pass --arch for another architecture)")
     m = re.fullmatch(r"([0-3]),([1-9][0-9]*),([1-9][0-9]*)(,[0-9]+,[0-9]+)?", a.shape)
     if not m:
         fail("--shape is MODE(0-3),KEYS,SAMPLES[,OPS,MS], with KEYS and SAMPLES positive")
@@ -170,17 +181,17 @@ def main():
     run_dir = a.out / "gcbench" / (datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + (f"-{a.label}" if a.label else ""))
     run_dir.mkdir(parents=True)
     samples = int(m.group(3))
-    if not re.fullmatch(r"mono-qnx-[a-z0-9_-]+", a.build):
-        fail("--build: a mono-qnx-... folder name")
     mono = a.out / a.build / "out" / "bin" / "mono-sgen"
     if not mono.is_file():
         fail(f"missing {mono}; build it with tools/mono_qnx_build.py")
-    native = a.out / "native-qnx-x86_64" / "System.Native" / "libSystem.Native.so"
+    native = a.out / f"native-qnx-{a.arch}" / "System.Native" / "libSystem.Native.so"
     rev = subprocess.run(["git", "-C", str(REPO / "ext" / "runtime"), "rev-parse", "HEAD"], capture_output=True,
                          text=True).stdout.strip()
-    meta = dict(host=a.host, shape=a.shape, reps=a.reps, configs=dict(configs), runtime_rev=rev, build=a.build,
-                mono_opts=a.mono_opt,
-                hashes={p.name: sha256(p) for p in (mono, native, app, SOURCE) if p.is_file()})
+    rid = "x64" if a.arch == "x86_64" else "arm64"
+    corelib = a.pack / "runtimes" / f"android-{rid}" / "native" / "System.Private.CoreLib.dll"
+    meta = dict(host=a.host, arch=a.arch, libs_rid=a.libs_rid or f"linux-{rid}", shape=a.shape, reps=a.reps,
+                configs=dict(configs), runtime_rev=rev, build=a.build, mono_opts=a.mono_opt,
+                hashes={p.name: sha256(p) for p in (mono, native, corelib, app, SOURCE) if p.is_file()})
     staged, failed, rows = False, 0, []
     for name, params in configs:
         for rep in range(a.reps):
@@ -190,7 +201,8 @@ def main():
                     env += ["MONO_LOG_LEVEL=debug", "MONO_LOG_MASK=gc"]
                 cmd = [sys.executable, "-I", str(REPO / "tools" / "mono_qnx_run.py"), "--host", a.host,
                        "--known-hosts", str(a.known_hosts), "--pack", str(a.pack), "--libs-pack", str(a.libs_pack),
-                       "--out", str(a.out), "--build", a.build, *(f"--exclude={g}" for g in EXCLUDE),
+                       "--out", str(a.out), "--build", a.build, "--arch", a.arch,
+                       *(["--libs-rid", a.libs_rid] if a.libs_rid else []), *(f"--exclude={g}" for g in EXCLUDE),
                        "--app", str(app), "--timeout", str(samples // 10 + 180), *(f"--env={e}" for e in env),
                        *(["--no-stage"] if staged else []), "--", *a.mono_opt]
                 r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
