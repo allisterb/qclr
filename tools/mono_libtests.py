@@ -3,7 +3,8 @@ reference.
 
 Usage: python -I tools/mono_libtests.py [--suite NAME ...] [--out DIR] [--build-only] [--no-coreclr]
                                          [--host HOST --known-hosts FILE --pack DIR --libs-pack DIR [--identity KEY]
-                                          [--sdp DIR] [--build NAME ...] [--mode jit|interp ...]] [--timeout S]
+                                          [--libs-rid RID] [--arch x86_64|aarch64] [--sdp DIR] [--build NAME ...]
+                                          [--mode jit|interp ...]] [--timeout S]
                                          [--label L]
 
 Runtime's own test build needs the Arcade SDK and four Microsoft.DotNet.* packages that are only on Microsoft's dnceng
@@ -42,7 +43,7 @@ test failing on QNX but passing on CoreCLR is "qnx-only", unless KNOWN explains 
 so a Unix-only test that P/Invokes libSystem.Native fails there and counts as shared, while one marked
 [PlatformSpecific(AnyUnix)] does not run there, so a failure of it on QNX counts as qnx-only. Test names compare with
 path separators made '/' and xunit's truncated arguments matched by prefix (Windows' escaped backslashes move the cut). The Mono CoreLib comes from the
-android-x64 pack, so on QNX
+android-x64 (or, with --arch aarch64, android-arm64) pack, so on QNX
 the tests see Android (RuntimeInformation, PlatformDetection, [PlatformSpecific]/[SkipOnPlatform]); the runner's
 [PLATFORM] line records what they saw.
 Builds go to <out>/libtests-build, results to <out>/libtests/<timestamp>/.
@@ -730,7 +731,7 @@ def data_links(build, name):
 def staging_excludes(a, bin_dir, files):
     """Class libraries to leave off the target: mono_eintr's list minus every library the runner and <files>
     reference, directly or transitively."""
-    libs = a.libs_pack / "runtimes" / "linux-x64" / "lib" / "net10.0"
+    libs = a.libs_pack / "runtimes" / a.libs_rid / "lib" / "net10.0"
     r = run(["dotnet", "LibTestRunner.dll", "--references", str(libs), "LibTestRunner.dll",
              # Not satellites: names are looked up in the bin folder, and they reference only System.Runtime.
              *(f.name for f in files if not is_satellite(f))],
@@ -762,7 +763,7 @@ def guest_mkfs(a):
     if not a.sdp:
         mono_gcbench.fail("--sdp (the QNX SDP root) is required for suites with test data: the guest's RAM disk is "
                           "formatted with its mkqnx6fs")
-    mkfs = a.sdp / "target" / "qnx" / "x86_64" / "sbin" / "mkqnx6fs"
+    mkfs = a.sdp / "target" / "qnx" / {"x86_64": "x86_64", "aarch64": "aarch64le"}[a.arch] / "sbin" / "mkqnx6fs"
     if not mkfs.is_file():
         mono_gcbench.fail(f"--sdp: no {mkfs}")
     return mkfs
@@ -825,7 +826,8 @@ def run_qnx(a, runtime, mode, build, name, staged):
     excludes = [] if staged else staging_excludes(a, build.bin_dir, files)
     cmd = [sys.executable, "-I", str(REPO / "tools" / "mono_qnx_run.py"), "--host", a.host,
            "--known-hosts", str(a.known_hosts), "--identity", str(a.identity), "--pack", str(a.pack),
-           "--libs-pack", str(a.libs_pack), "--out", str(a.out), "--build", runtime,
+           "--libs-pack", str(a.libs_pack), "--libs-rid", a.libs_rid, "--arch", a.arch, "--out", str(a.out),
+           "--build", runtime,
            *(f"--exclude={g}" for g in excludes), "--app", str(build.bin_dir / "LibTestRunner.dll"),
            *(f"--app-file={f}" if f.parent == build.bin_dir else f"--app-file-in={f.parent.name}={f}" for f in files),
            *(f"--app-link={n}={p}" for n, p in data_links(build, name).items()),
@@ -902,6 +904,10 @@ def main():
     ap.add_argument("--identity", type=Path, default=Path.home() / ".ssh" / "qflat_qnx_vm")
     ap.add_argument("--pack", type=Path)
     ap.add_argument("--libs-pack", type=Path)
+    ap.add_argument("--libs-rid", choices=("linux-x64", "linux-arm64"),
+                    help="the --libs-pack's RID (default: the target's; see mono_qnx_run.py)")
+    ap.add_argument("--arch", default="x86_64", choices=("x86_64", "aarch64"),
+                    help="the target's; --pack and the --build names must match it")
     ap.add_argument("--build", action="append", help="runtime build folder under --out (repeatable)")
     ap.add_argument("--mode", action="append", choices=("jit", "interp"), help="default jit")
     ap.add_argument("--out", type=Path, default=Path("D:/qflat-runtime-build"))
@@ -919,7 +925,12 @@ def main():
     if out == REPO or REPO in out.parents:
         mono_gcbench.fail(f"--out must be outside the repository ({out})")
     suites = a.suite or list(SUITES)
-    builds = a.build or ["mono-qnx-x86_64-release", "mono-qnx-x86_64-boehm-release"]
+    builds = a.build or [f"mono-qnx-{a.arch}-release", f"mono-qnx-{a.arch}-boehm-release"]
+    if any(not re.fullmatch(r"mono-qnx-[a-z0-9_-]+", b) or not re.match(rf"mono-qnx-{a.arch}(-|$)", b)
+           for b in builds):
+        mono_gcbench.fail(f"--build: a mono-qnx-{a.arch}... folder (pass --arch for another architecture)")
+    rid = {"x86_64": "x64", "aarch64": "arm64"}[a.arch]
+    a.libs_rid = a.libs_rid or f"linux-{rid}"
     modes = a.mode or ["jit"]
     if a.host and (not re.fullmatch(r"[A-Za-z0-9.-]+", a.host) or not (a.known_hosts and a.pack and a.libs_pack)):
         mono_gcbench.fail("--host needs a host name or address, --known-hosts, --pack and --libs-pack")
@@ -929,6 +940,8 @@ def main():
         build.compiler
     if a.host and build.data and not a.build_only:
         guest_mkfs(a)  # before the reference runs, not after them
+    if a.host and not a.build_only and not (libs := a.libs_pack / "runtimes" / a.libs_rid / "lib" / "net10.0").is_dir():
+        mono_gcbench.fail(f"--libs-pack: no {libs} (pass --libs-rid linux-x64 to use x64 class libraries on aarch64)")
     print(f"built {len(dlls)} of {len(suites)} suites into {bin_dir}", flush=True)
     for n, e in build_errors.items():
         print(f"  no-build {n}:\n    " + "\n    ".join(e[:10]), flush=True)
@@ -961,11 +974,11 @@ def main():
         rev = run(["git", "-C", str(RUNTIME), "rev-parse", "HEAD"]).stdout.strip()
         dirty = run(["git", "-C", str(RUNTIME), "status", "--porcelain"]).stdout.strip() != ""
         hashed = [*(out / b / "out" / "bin" / "mono-sgen" for b in builds),
-                  *mono_qnx_run.native_files(out, "x86_64"),
-                  a.pack / "runtimes" / "android-x64" / "native" / "System.Private.CoreLib.dll",
+                  *mono_qnx_run.native_files(out, a.arch),
+                  a.pack / "runtimes" / f"android-{rid}" / "native" / "System.Private.CoreLib.dll",
                   *sorted(bin_dir.glob("*.dll")), *sorted(bin_dir.glob("*/*.resources.dll"))]
-        results.update(host=a.host, runtime_rev=rev, runtime_dirty=dirty, arcade=arcade_commit(),
-                       hashes={str(p): mono_gcbench.sha256(p) for p in hashed if p.is_file()})
+        results.update(host=a.host, arch=a.arch, libs_rid=a.libs_rid, runtime_rev=rev, runtime_dirty=dirty,
+                       arcade=arcade_commit(), hashes={str(p): mono_gcbench.sha256(p) for p in hashed if p.is_file()})
     try:
         if a.host and build.data:
             setup_guest_data(a, ssh, build)
