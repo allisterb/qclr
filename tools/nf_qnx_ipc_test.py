@@ -1,0 +1,295 @@
+"""Build and run the QFlat.Qnx message-passing test (tests/qnxipc) on a QNX target (task 0005).
+
+Usage: python -I tools/nf_qnx_ipc_test.py --host HOST --known-hosts FILE --nanoclr BUILD [--arch x86_64|aarch64]
+                                          [--sdp DIR] [--corelib DIR] [--mdp DLL] [--work DIR] [--identity KEY]
+                                          [--heap-mib N] [--timeout S] [--preempt 0|1|both]
+                                          [--env NANOCLR_NAME=VALUE ...]
+
+Builds QFlat.Qnx (src/QFlat.Qnx) and the two test programs (tests/qnxipc/IpcTest.cs, the server; IpcPeer.cs, a C#
+client) against nanoFramework's mscorlib.dll with Roslyn, converts them with the .NET 10 MetadataProcessor, and checks
+that QFlat.Qnx's native contract hash matches the fork's (ext/nf-interpreter/src/QFlat.Qnx/QFlat_Qnx.cpp). Builds the
+C client and server (tools/qnx-ipc/qnx_ipc_client.c) with the SDP's qcc (--sdp, or QNX_HOST/QNX_TARGET). Copies a
+posix nanoCLR build (--nanoclr: a directory with bin/ and lib/, or a build name under ext/nf-interpreter/build), the
+.pe files and the client to /tmp/qflat-ipc on the target, and runs the scenario once per --preempt value (the
+NANOCLR_QNX_IPC_PREEMPT setting, M4): the C server, the test runtime, then the C clients (pulses, echo sends under
+each load, error cases, priorities), the C# peer and a C-to-C baseline. Saves each run's output under --work, prints
+the "[IPC]" check and measure lines, and exits 1 unless every check passed. --env defaults to
+NANOCLR_GC_PROFILE=lowlatency, for the allocation load.
+"""
+import argparse, os, platform, re, shlex, subprocess, sys, xml.etree.ElementTree as ET
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+FORK = REPO / "ext" / "nf-interpreter"
+BUILDS = FORK / "build"
+QNX_PROJ = REPO / "src" / "QFlat.Qnx" / "QFlat.Qnx.csproj"
+NATIVE_TABLE = FORK / "src" / "QFlat.Qnx" / "QFlat_Qnx.cpp"
+TESTS = REPO / "tests" / "qnxipc"
+CLIENT = REPO / "tools" / "qnx-ipc" / "qnx_ipc_client.c"
+DEFAULT_CORELIB = Path("D:/qflat-runtime-build/packages/corelibrary-2.0.0-preview.67/lib/netnano1.0")
+DEFAULT_MDP = (FORK.parent / "metadata-processor" / "MetadataProcessor.Console.Net" / "bin" / "Release" / "net10.0"
+               / "nanoFramework.Tools.MetadataProcessor.dll")
+QCC_TARGET = {"x86_64": "gcc_ntox86_64", "aarch64": "gcc_ntoaarch64le"}
+REMOTE = "/tmp/qflat-ipc"
+RUNNER = "nanoFramework.nanoCLR.test"
+ENV = re.compile(r"NANOCLR_[A-Z0-9_]+=[A-Za-z0-9_.,:-]*")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+LOADS = ("idle", "busy", "alloc")
+# Every check a complete run prints (IpcTest.cs, IpcPeer.cs and the C client): a missing one fails the run.
+ARGS_CHECKS = ("create_empty create_slash start_twice start_disposed dispose_twice open_null send_null "
+               "send_negative_length send_long_length pulse_code_negative pulse_code_128 pulse_priority_low "
+               "pulse_priority_high send_null_reply reply_status reply_negative_status reply_long_length error_zero "
+               "reply_valid reply_twice post_null post_count post_interval send_disposed pulse_disposed "
+               "connection_dispose_twice").split()
+EXPECTED = {*(f"bridge_{l}" for l in LOADS), "overflow", *(f"args_{n}" for n in ARGS_CHECKS),
+            *(f"echo_cs-c_{l}" for l in LOADS), "send_nonblocking", "open_missing", "echo_self_idle",
+            "echo_attach_idle", *(f"pulses_{l}" for l in LOADS), "pulse_priority", "priority_restored",
+            *(f"echo_c-cs_{l}" for l in LOADS), "msg_error", "handler_throws", "system_type", "unknown_type",
+            "oversize", "largest", "hold_reply", "unblock", "prio_high", "prio_low", "prio_fixed", "close_pending",
+            "echo_c-c_idle", "echo_cs-cs"}
+# No telemetry or first-run network calls from the dotnet CLI.
+CHILD_ENV = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="1",
+                 DOTNET_NOLOGO="1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1")
+
+
+def fail(msg):
+    sys.exit(f"nf_qnx_ipc_test: {msg}")
+
+
+def run_tool(args, cwd, env=None):
+    return subprocess.run([str(a) for a in args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", env=CHILD_ENV if env is None else env)
+
+
+def mdp(a, work, dll, pe, hints, extra=()):
+    args = ["dotnet", a.mdp]
+    for name, path in hints.items():
+        args += ["-loadHints", name, path]
+    r = run_tool([*args, "-parse", dll, "-compile", pe, "false", *extra], work)
+    if r.returncode or not pe.is_file():
+        fail(f"metadata-processor failed on {dll.name} (exit {r.returncode}): {(r.stdout + r.stderr).strip()[-400:]}")
+    return r.stdout
+
+
+def build_program(work, name, source, refs):
+    out = work / name
+    out.mkdir(parents=True, exist_ok=True)
+    proj = ET.Element("Project", Sdk="Microsoft.NET.Sdk")
+    props = dict(OutputType="Exe", TargetFramework="net10.0", AssemblyName=name, NoStdLib="true", NoConfig="true",
+                 DisableImplicitFrameworkReferences="true", GenerateAssemblyInfo="false",
+                 GenerateTargetFrameworkAttribute="false", RuntimeMetadataVersion="v4.0.30319",
+                 ImplicitUsings="disable", Nullable="disable", Optimize="true", UseAppHost="false",
+                 DefineConstants="DEBUG",  # Debug.WriteLine, which prints the [IPC] lines, is [Conditional("DEBUG")]
+                 GenerateRuntimeConfigurationFiles="false", EnableDefaultCompileItems="false", OutDir="bin/")
+    group = ET.SubElement(proj, "PropertyGroup")
+    for k, v in props.items():
+        ET.SubElement(group, k).text = v
+    items = ET.SubElement(proj, "ItemGroup")
+    ET.SubElement(items, "Compile", Include=str(source), Link=source.name)
+    for ref, path in refs.items():
+        ET.SubElement(ET.SubElement(items, "Reference", Include=ref), "HintPath").text = str(path)
+    ET.indent(proj)
+    (out / f"{name}.csproj").write_text(ET.tostring(proj, encoding="unicode") + "\n", encoding="utf-8")
+    # The generated project lives outside the repository: keep the repo's Directory.Build.* and lock policy out.
+    r = run_tool(["dotnet", "build", out / f"{name}.csproj", "-nologo", "-v", "q", "-c", "Release",
+                  "-p:ImportDirectoryBuildProps=false", "-p:ImportDirectoryBuildTargets=false",
+                  "-p:ImportDirectoryPackagesProps=false"], out)
+    if r.returncode:
+        fail(f"{source.name} did not compile: {r.stdout.strip()[-800:]}")
+    return out / "bin" / f"{name}.dll"
+
+
+def qnx_env(sdp):
+    env = dict(os.environ)
+    if sdp:
+        host_os = {"Windows": "win64", "Linux": "linux"}.get(platform.system())
+        if not host_os:
+            fail(f"no QNX SDP host tools for {platform.system()}")
+        env["QNX_HOST"] = (sdp / "host" / host_os / "x86_64").as_posix()
+        env["QNX_TARGET"] = (sdp / "target" / "qnx").as_posix()
+    elif not (env.get("QNX_HOST") and env.get("QNX_TARGET")):
+        fail("set QNX_HOST and QNX_TARGET (source qnxsdp-env) or pass --sdp <SDP root>")
+    host = Path(env["QNX_HOST"])
+    env["PATH"] = os.pathsep.join([str(host / "usr" / "bin"), env["PATH"]])
+    env.setdefault("QNX_CONFIGURATION", (Path.home() / ".qnx").as_posix())
+    env.setdefault("QNX_CONFIGURATION_EXCLUSIVE", env["QNX_CONFIGURATION"])
+    qcc = host / "usr" / "bin" / ("qcc.exe" if os.name == "nt" else "qcc")
+    if not qcc.is_file():
+        fail(f"not a QNX SDP: {qcc} is missing")
+    return env, qcc
+
+
+def build(a, work):
+    mscorlib = a.corelib / "mscorlib.dll"
+    for f in (mscorlib, a.corelib / "mscorlib.pe", a.mdp, QNX_PROJ, NATIVE_TABLE, CLIENT,
+              TESTS / "IpcTest.cs", TESTS / "IpcPeer.cs"):
+        if not f.is_file():
+            fail(f"missing {f}")
+
+    lib = work / "qnx"
+    r = run_tool(["dotnet", "build", QNX_PROJ, "-nologo", "-v", "q", "-c", "Release", f"-p:NfMscorlib={mscorlib}",
+                  "-o", lib], REPO)
+    if r.returncode:
+        fail(f"QFlat.Qnx did not compile: {r.stdout.strip()[-800:]}")
+    # The MetadataProcessor prints the native contract hash only when it writes the skeleton (core style here).
+    out = mdp(a, work, lib / "QFlat.Qnx.dll", lib / "QFlat.Qnx.pe", {"mscorlib": mscorlib},
+              ["-generateskeleton", lib / "stubs", "QFlat_Qnx", "QFlat.Qnx", "true"])
+    hash_pe = re.search(r"Native contract hash: (0x[0-9A-Fa-f]{8})", out)
+    hash_fork = re.search(r'"QFlat\.Qnx",\s*(0x[0-9A-Fa-f]{8})', NATIVE_TABLE.read_text(encoding="utf-8-sig"))
+    if not hash_pe or not hash_fork or hash_pe[1].upper() != hash_fork[1].upper():
+        fail(f"QFlat.Qnx contract hash {hash_pe and hash_pe[1]} does not match the fork's {hash_fork and hash_fork[1]};"
+             " regenerate the native stubs (-generateskeleton)")
+
+    refs = {"mscorlib": mscorlib, "QFlat.Qnx": lib / "QFlat.Qnx.dll"}
+    pes = [a.corelib / "mscorlib.pe", lib / "QFlat.Qnx.pe"]
+    for name, source in (("ipctest", TESTS / "IpcTest.cs"), ("ipcpeer", TESTS / "IpcPeer.cs")):
+        dll = build_program(work, name, source, refs)
+        pe = work / name / f"{name}.pe"
+        mdp(a, work, dll, pe, refs)
+        pes.append(pe)
+
+    env, qcc = qnx_env(a.sdp)
+    client = work / "qnx_ipc_client"
+    r = run_tool([qcc, f"-V{QCC_TARGET[a.arch]}", "-O2", "-Wall", "-o", client, CLIENT], work, env)
+    if r.returncode or not client.is_file():
+        fail(f"qcc failed: {(r.stdout + r.stderr).strip()[-800:]}")
+    return pes, client
+
+
+def scenario(env, timeout):
+    """The target-side script: C server, test runtime, then the clients against it."""
+    t = int(timeout)
+    loads = "\n".join(
+        f"c load qflat-ipc {i}\nc pulse qflat-ipc 2000 500 10\nc send qflat-ipc 1000 c-cs {name}"
+        for i, name in enumerate(LOADS))
+    return f"""cd {shlex.quote(REMOTE)} || exit 1
+export LD_LIBRARY_PATH=lib {env}
+R=./{RUNNER}
+C=./qnx_ipc_client
+chmod +x $R $C
+wait_name() {{
+    i=0
+    while [ ! -e /dev/name/local/$1 ]; do
+        i=$((i + 1))
+        if [ $i -gt {t} ]; then
+            echo "[IPC] check name=wait_$1 pass=0 timeout"
+            pidin -p {RUNNER} 2>&1
+            return 1
+        fi
+        sleep 1
+    done
+}}
+# A client that fails before printing its checks (no such name, say) still shows up as a failed check.
+c() {{
+    $C "$@" || echo "[IPC] check name=client_$1_$2 pass=0 exit=$?"
+}}
+$C server qflat-ipc-c > c-server.txt 2>&1 &
+CS=$!
+wait_name qflat-ipc-c
+timeout -s KILL {t * 2} $R mscorlib.pe QFlat.Qnx.pe ipctest.pe > server.txt 2>&1 &
+NF=$!
+if wait_name qflat-ipc; then
+{loads}
+c load qflat-ipc 0
+c checks qflat-ipc
+c prio qflat-ipc 40 inherit prio_high
+c prio qflat-ipc 5 inherit prio_low
+c prio qflat-ipc-fixed 40 fixed prio_fixed
+c pulseprio qflat-ipc 40
+c closecheck qflat-ipc-close 30
+timeout -s KILL {t} $R mscorlib.pe QFlat.Qnx.pe ipcpeer.pe > peer.txt 2>&1 || echo "[IPC] check name=peer_exit pass=0 exit=$?"
+c send qflat-ipc-c 1000 c-c idle
+c done qflat-ipc
+fi
+wait $NF
+echo "[exit $?]"
+$C done qflat-ipc-c
+wait $CS
+cat server.txt peer.txt c-server.txt
+"""
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", required=True)
+    ap.add_argument("--known-hosts", required=True, type=Path)
+    ap.add_argument("--identity", type=Path, default=Path.home() / ".ssh" / "qflat_qnx_vm")
+    ap.add_argument("--nanoclr", required=True)
+    ap.add_argument("--arch", default="x86_64", choices=tuple(QCC_TARGET))
+    ap.add_argument("--sdp", type=Path)
+    ap.add_argument("--corelib", type=Path, default=DEFAULT_CORELIB)
+    ap.add_argument("--mdp", type=Path, default=DEFAULT_MDP)
+    ap.add_argument("--work", type=Path, default=Path.home() / "AppData" / "Local" / "Temp" / "qflat-ipc")
+    ap.add_argument("--heap-mib", type=int, default=16)
+    ap.add_argument("--timeout", type=int, default=300)
+    ap.add_argument("--preempt", default="both", choices=("0", "1", "both"))
+    ap.add_argument("--env", action="append")
+    a = ap.parse_args()
+    a.env = a.env if a.env is not None else ["NANOCLR_GC_PROFILE=lowlatency"]
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", a.host):
+        fail("--host: a host name or address")
+    if bad := [e for e in a.env if not ENV.fullmatch(e)]:
+        fail(f"--env {bad[0]!r} is not NANOCLR_NAME=VALUE")
+    if not 1 <= a.heap_mib <= 1024:
+        fail("--heap-mib: 1-1024")
+    if not 30 <= a.timeout <= 3600:
+        fail("--timeout: 30-3600")
+    work = a.work.resolve()
+    if work == REPO or REPO in work.parents:
+        fail("--work must be outside the repository")
+    build_dir = BUILDS / a.nanoclr if NAME.fullmatch(a.nanoclr) else Path(a.nanoclr)
+    runner, lib = build_dir / "bin" / RUNNER, build_dir / "lib" / "nanoFramework.nanoCLR.so"
+    if not runner.is_file() or not lib.is_file():
+        fail(f"{build_dir} has no bin/{RUNNER} and lib/nanoFramework.nanoCLR.so")
+
+    pes, client = build(a, work)
+    print("built: " + ", ".join(f"{p.name} ({p.stat().st_size} bytes)" for p in [*pes, client]), flush=True)
+
+    ssh = ["-i", str(a.identity), "-o", f"UserKnownHostsFile={a.known_hosts.as_posix()}", "-o",
+           "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    target = "root" + "@" + a.host
+    remote = shlex.quote(REMOTE)
+    if subprocess.run(["ssh", *ssh, target, f"rm -rf {remote} && mkdir -p {remote}/lib"], timeout=60).returncode:
+        fail("cannot create the remote folder")
+    for files, dest in (([runner], REMOTE), ([lib], f"{REMOTE}/lib"), ([*pes, client], REMOTE)):
+        # Copied one folder at a time from each file's own folder: scp reads the "D:" of a Windows path as a host.
+        for f in files:
+            if subprocess.run(["scp", "-q", *ssh, f.name, f"{target}:{dest}/"], cwd=f.parent, timeout=300).returncode:
+                fail(f"scp of {f} failed")
+
+    ok = True
+    for preempt in (("0", "1") if a.preempt == "both" else (a.preempt,)):
+        env = " ".join([f"NANOCLR_HEAP_SIZE={a.heap_mib << 20}", f"NANOCLR_QNX_IPC_PREEMPT={preempt}", *a.env])
+        script = work / f"run-preempt{preempt}.sh"
+        script.write_bytes(scenario(env, a.timeout).encode("utf-8"))
+        if subprocess.run(["scp", "-q", *ssh, script.name, f"{target}:{REMOTE}/run.sh"], cwd=work,
+                          timeout=60).returncode:
+            fail("scp of the scenario failed")
+        print(f"+ preempt={preempt}: sh {REMOTE}/run.sh", flush=True)
+        try:
+            r = subprocess.run(["ssh", *ssh, target, f"sh {remote}/run.sh 2>&1"], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=a.timeout * 3 + 120)
+            text = r.stdout + r.stderr
+        except subprocess.TimeoutExpired as e:
+            # Keep what arrived, and stop the scenario's processes on the target.
+            text = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+            text += "\n[IPC] check name=ssh_timeout pass=0\n"
+            subprocess.run(["ssh", *ssh, target, f"slay -f -s KILL {RUNNER}; slay -f -s KILL qnx_ipc_client"],
+                           timeout=60)
+        (work / f"output-preempt{preempt}.txt").write_text(text, encoding="utf-8")
+        print("\n".join(l for l in text.splitlines() if l.startswith(("[IPC] check", "[IPC] measure", "[IPC] summary",
+                                                                       "[IPC] stats", "[exit"))))
+        checks = re.findall(r"^\[IPC\] check name=(\S+) pass=(\d)", text, re.M)
+        failed = [n for n, p in checks if p != "1"]
+        missing = sorted(EXPECTED - {n for n, _ in checks})
+        summary = re.search(r"^\[IPC\] summary pass=(\d+) fail=(\d+)", text, re.M)
+        run_ok = not failed and not missing and summary is not None and summary[2] == "0" and "[exit 0]" in text
+        print(f"preempt={preempt}: {len(checks)} checks, {len(failed)} failed{': ' + ' '.join(failed) if failed else ''}"
+              f"{', missing: ' + ' '.join(missing) if missing else ''}{'' if summary else ', no summary'}; "
+              f"output: {work / f'output-preempt{preempt}.txt'}", flush=True)
+        ok = ok and run_ok
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()
