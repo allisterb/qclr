@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- QFlat.RobotHat for the Mono tier: src/QFlat.RobotHat's sources over src/QFlat.Qnx.Mono, with the same assembly
+       name and API. tools/nf_qnx_dev_test.py builds it when given a Mono pack. -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>QFlat.RobotHat</AssemblyName>
+    <RootNamespace>QFlat.Devices</RootNamespace>
+    <DefineConstants>$(DefineConstants);QFLAT_MONO</DefineConstants>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>12</LangVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\QFlat.RobotHat\*.cs" />
+    <ProjectReference Include="..\QFlat.Qnx.Mono\QFlat.Qnx.Mono.csproj" />
+  </ItemGroup>
+
+</Project>

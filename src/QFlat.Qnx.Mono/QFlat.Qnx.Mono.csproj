@@ -20,8 +20,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Include="..\QFlat.Qnx\*.cs" Exclude="..\QFlat.Qnx\NativeIpc.cs" />
+    <Compile Include="..\QFlat.Qnx\*.cs" Exclude="..\QFlat.Qnx\NativeIpc.cs;..\QFlat.Qnx\NativeDevices.cs" />
     <Compile Include="NativeIpc.cs" />
+    <Compile Include="NativeDevices.cs" />
   </ItemGroup>
 
 </Project>
