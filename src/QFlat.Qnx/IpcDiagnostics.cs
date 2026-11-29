@@ -25,9 +25,11 @@ namespace QFlat.Qnx
         /// Starts a native thread that queues <paramref name="count"/> pulses on <paramref name="channel"/> directly,
         /// bypassing the kernel: code <paramref name="code"/>, values 0 to count - 1, every
         /// <paramref name="intervalMicroseconds"/> (0: as fast as it can). Each pulse's received time is its post time.
+        /// nanoCLR only.
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="channel"/> is null.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="count"/> or the interval is negative.</exception>
+        /// <exception cref="QnxException">On Mono, which has no native queue: errno ENOSYS.</exception>
         public static void PostTestPulses(Channel channel, int code, int count, int intervalMicroseconds)
         {
             if (channel == null)
@@ -55,7 +57,12 @@ namespace QFlat.Qnx
         #endregion
     }
 
-    /// <summary>A snapshot of the bridge's counters, since startup.</summary>
+    /// <summary>
+    /// A snapshot of the bridge's counters, since startup. Mono: Posted counts the pulses and messages received,
+    /// Delivered Posted less Dropped (including messages whose sender gave up, or that a disposed channel failed, before
+    /// a handler saw them), Dropped the pulses a channel dropped before Start, Boosts stays 0, and the priorities are the
+    /// calling thread's current and assigned ones.
+    /// </summary>
     public sealed class IpcStats
     {
         #region Constructors

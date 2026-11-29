@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- QFlat.Qnx for the Mono tier: the same assembly name and public API as src/QFlat.Qnx (whose sources it compiles,
+       with QFLAT_MONO defined), over libc P/Invokes (NativeIpc.cs here) instead of nanoCLR natives. A plain .NET 10
+       library for apps run by tools/mono_qnx_run.py; tools/nf_qnx_ipc_test.py builds it when given a Mono pack. -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>QFlat.Qnx</AssemblyName>
+    <RootNamespace>QFlat.Qnx</RootNamespace>
+    <DefineConstants>$(DefineConstants);QFLAT_MONO</DefineConstants>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- The shared sources are written for nanoFramework's mscorlib, which has no nullable annotations. -->
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <!-- As src/QFlat.Qnx.csproj: shared code must compile for both. -->
+    <LangVersion>12</LangVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\QFlat.Qnx\*.cs" Exclude="..\QFlat.Qnx\NativeIpc.cs" />
+    <Compile Include="NativeIpc.cs" />
+  </ItemGroup>
+
+</Project>

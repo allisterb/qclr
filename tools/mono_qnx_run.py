@@ -4,7 +4,7 @@ the SDP's OpenSSL, Microsoft's Mono CoreLib and libraries) and run a managed app
 Usage: python -I tools/mono_qnx_run.py --host HOST --known-hosts FILE --pack DIR --app DLL [--app-file FILE ...]
                                        [--app-file-in DIR=FILE ...] [--app-link NAME=PATH ...] [--app-arg ARG ...]
                                        [--libs-pack DIR [--libs-rid RID]] [--exclude GLOB ...] [--build NAME]
-                                       [--no-stage] [--arch x86_64|aarch64] [--out DIR]
+                                       [--no-stage | --stage-only] [--arch x86_64|aarch64] [--out DIR]
                                        [--identity KEY] [--timeout S] [--env NAME=VALUE ...] [-- <mono-sgen options>]
 
 --pack is the extracted Microsoft.NETCore.App.Runtime.Mono.<rid> package (its runtimes/<rid>/{native,lib/net10.0}).
@@ -68,9 +68,13 @@ def main():
     ap.add_argument("--env", action="append", default=[], help="extra NAME=VALUE for the run")
     ap.add_argument("--timeout", type=int, default=120)
     ap.add_argument("--no-stage", action="store_true", help="reuse the copy already on the target")
+    ap.add_argument("--stage-only", action="store_true", help="stage and copy, but do not run the app (for tools that "
+                    "run it themselves, e.g. nf_qnx_ipc_test.py)")
     a = ap.parse_args(argv)
     if a.libs_rid and not a.libs_pack:
         ap.error("--libs-rid needs --libs-pack")
+    if a.stage_only and (a.no_stage or a.app_link or a.app_arg or mono_opts):
+        ap.error("--stage-only takes no --no-stage, --app-link, --app-arg or mono-sgen options")
     if not re.fullmatch(r"[A-Za-z0-9.-]+", a.host):
         sys.exit("--host: a host name or address")
     bad = [e for e in a.env if not ENV.fullmatch(e)]
@@ -140,6 +144,9 @@ def main():
                            cwd=stage, timeout=600)
         if r.returncode:
             sys.exit(f"scp failed ({r.returncode})")
+        if a.stage_only:
+            print(f"staged {REMOTE} on {a.host}", flush=True)
+            return
 
     env = " ".join(["MONO_PATH=.", "LD_LIBRARY_PATH=.", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1", *a.env])
     # Made on every run, --no-stage too (rm -f replaces a link, and rm -rf at the next staging removes it, not what it

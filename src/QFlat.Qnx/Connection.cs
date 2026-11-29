@@ -4,9 +4,14 @@ namespace QFlat.Qnx
 {
     /// <summary>
     /// A connection to a channel, in this or another process. <see cref="Send(byte[], byte[])"/> blocks only the
-    /// calling managed thread: a native worker thread, at the runtime thread's priority, does the MsgSend. Sends on one
+    /// calling managed thread.
+    /// <para>nanoCLR: a native worker thread, at the runtime thread's priority, does the MsgSend, and sends on one
     /// connection run one at a time. <see cref="Open"/>, and <see cref="Dispose"/> of a connection that never sent,
-    /// wait for the server (name_open, name_close) on the runtime thread, stopping all managed threads meanwhile.
+    /// wait for the server (name_open, name_close) on the runtime thread, stopping all managed threads meanwhile.</para>
+    /// <para>Mono: the calling thread does the MsgSend, so the server inherits its priority; sends may overlap. On
+    /// Boehm builds, whose collections signal every thread, a collection during a Send can fail it with EINTR (the
+    /// server's handler then finds the sender gone), and Open and Dispose of a named connection likewise. SGen builds,
+    /// the default, are not affected.</para>
     /// </summary>
     public sealed class Connection : IDisposable
     {
@@ -71,10 +76,13 @@ namespace QFlat.Qnx
             return errno != 0 ? throw new QnxException("MsgSend", errno) : status[0];
         }
 
-        /// <summary>Sends a pulse at the runtime thread's priority; it does not block.</summary>
+        /// <summary>Sends a pulse at the runtime thread's (Mono: the calling thread's) priority; it does not block.</summary>
         public void SendPulse(int code, int value) => SendPulse(code, value, -1);
 
-        /// <summary>Sends a pulse at <paramref name="priority"/> (-1: the runtime thread's priority); it does not block.</summary>
+        /// <summary>
+        /// Sends a pulse at <paramref name="priority"/> (-1: the runtime thread's, Mono: the calling thread's, priority);
+        /// it does not block.
+        /// </summary>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="code"/> is outside 0-127, or <paramref name="priority"/>
         /// outside -1-255.</exception>
         /// <exception cref="ObjectDisposedException">The connection is closed.</exception>

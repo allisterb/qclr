@@ -32,10 +32,16 @@ namespace QFlat.Qnx
 
         public int SenderThreadId { get; }
 
-        /// <summary>The sender's priority, which the runtime thread runs at (at least) until the reply.</summary>
+        /// <summary>
+        /// The sender's priority. nanoCLR: the runtime thread runs at it (at least) until the reply. Mono: the channel's
+        /// thread runs at it until its next receive.
+        /// </summary>
         public int Priority { get; }
 
-        /// <summary>When the native receive thread queued it (CLOCK_MONOTONIC, <see cref="IpcDiagnostics.NowNanoseconds"/>).</summary>
+        /// <summary>
+        /// When it was received (CLOCK_MONOTONIC, <see cref="IpcDiagnostics.NowNanoseconds"/>); on nanoCLR, by the native
+        /// receive thread.
+        /// </summary>
         public long ReceivedNanoseconds { get; }
 
         public bool IsCompleted => _completed;

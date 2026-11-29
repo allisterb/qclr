@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <sched.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +44,27 @@ enum
     CodePriority = 4,
     MessageSize = 64,
 };
+
+/* The layouts and values QFlat.Qnx's Mono P/Invokes assume (src/QFlat.Qnx.Mono/NativeIpc.cs): a mismatch fails
+   this build, on each architecture the test runs on. */
+_Static_assert(sizeof(struct _msg_info) == 64 && offsetof(struct _msg_info, pid) == 8 &&
+                   offsetof(struct _msg_info, tid) == 12 && offsetof(struct _msg_info, priority) == 28 &&
+                   offsetof(struct _msg_info, msglen) == 32 && offsetof(struct _msg_info, srcmsglen) == 40,
+               "_msg_info");
+_Static_assert(sizeof(struct _pulse) == 24 && offsetof(struct _pulse, code) == 4 &&
+                   offsetof(struct _pulse, value) == 8 && offsetof(struct _pulse, scoid) == 16,
+               "_pulse");
+_Static_assert(offsetof(struct sched_param, sched_priority) == 0 &&
+                   offsetof(struct sched_param, sched_curpriority) == 4 && sizeof(struct sched_param) <= 64,
+               "sched_param");
+_Static_assert(sizeof(struct timespec) == 16 && sizeof(rcvid_t) == 8 && sizeof(pid_t) == 4 && sizeof(long) == 8,
+               "timespec, rcvid_t, long");
+_Static_assert(CLOCK_MONOTONIC == 2 && _NTO_CHF_FIXED_PRIORITY == 1 && _NTO_CHF_UNBLOCK == 2 &&
+                   _NTO_CHF_DISCONNECT == 8 && _NTO_SIDE_CHANNEL == 0x40000000 && NAME_FLAG_DETACH_SAVEDPP == 1 &&
+                   _PULSE_CODE_UNBLOCK == -32 && _PULSE_CODE_DISCONNECT == -33 && _IO_CONNECT == 0x100 &&
+                   _IO_MAX == 0x1FF && EMSGSIZE == 240 && ENOSYS == 89 && EINTR == 4 && EBADF == 9 && ESRCH == 3 &&
+                   ENOMEM == 12 && EIO == 5 && EINVAL == 22,
+               "constants");
 
 static uint64_t now_ns(void)
 {
@@ -213,19 +235,20 @@ static int do_checks(const char *name)
     return 0;
 }
 
-/* The server replies with its runtime priority while handling the message, and its base priority. inherit: the
-   runtime runs at max(sender, base); fixed (a FixedPriority channel): at its base. */
+/* The server replies with its handler's priority while handling the message, its base priority and its rule (fifth
+   byte). inherit: nanoCLR's runtime thread (rule 0) runs at max(sender, base), a Mono handler thread (rule 1) at the
+   sender's priority, as the kernel sets it; fixed (a FixedPriority channel): at its base. */
 static int do_prio(const char *name, int priority, const char *mode, const char *label)
 {
     const int coid = open_name(name);
     const int set = pthread_setschedprio(pthread_self(), priority);
-    uint8_t reply[4] = {0};
+    uint8_t reply[5] = {0};
     const long r = send_type(coid, TypePriority, 0, reply, sizeof(reply));
-    const int seen = reply[0] | (reply[1] << 8), base = reply[2] | (reply[3] << 8);
-    const int expect = strcmp(mode, "fixed") == 0 ? base : priority > base ? priority : base;
+    const int seen = reply[0] | (reply[1] << 8), base = reply[2] | (reply[3] << 8), exact = reply[4];
+    const int expect = strcmp(mode, "fixed") == 0 ? base : exact || priority > base ? priority : base;
     char text[160];
-    snprintf(text, sizeof(text), "set=%d sender=%d runtime=%d base=%d expect=%d result=%ld", set, priority, seen, base,
-             expect, r);
+    snprintf(text, sizeof(text), "set=%d sender=%d runtime=%d base=%d rule=%d expect=%d result=%ld", set, priority, seen,
+             base, exact, expect, r);
     check(label, set == 0 && r == 0 && base > 0 && seen == expect, text);
     name_close(coid);
     return 0;

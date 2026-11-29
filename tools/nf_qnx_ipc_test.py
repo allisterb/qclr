@@ -1,9 +1,11 @@
-"""Build and run the QFlat.Qnx message-passing test (tests/qnxipc) on a QNX target (task 0005).
+"""Build and run the QFlat.Qnx message-passing test (tests/qnxipc) on a QNX target (tasks 0005 and 0006).
 
 Usage: python -I tools/nf_qnx_ipc_test.py --host HOST --known-hosts FILE --nanoclr BUILD [--arch x86_64|aarch64]
                                           [--sdp DIR] [--corelib DIR] [--mdp DLL] [--work DIR] [--identity KEY]
                                           [--heap-mib N] [--timeout S] [--preempt 0|1|both]
-                                          [--env NANOCLR_NAME=VALUE ...]
+                                          [--env NANOCLR_NAME=VALUE ...] [--server nanoclr|mono]
+                                          [--mono-pack DIR [--mono-libs-pack DIR [--mono-libs-rid RID]]
+                                           [--mono-build NAME] [--mono-out DIR]]
 
 Builds QFlat.Qnx (src/QFlat.Qnx) and the two test programs (tests/qnxipc/IpcTest.cs, the server; IpcPeer.cs, a C#
 client) against nanoFramework's mscorlib.dll with Roslyn, converts them with the .NET 10 MetadataProcessor, and checks
@@ -15,14 +17,26 @@ NANOCLR_QNX_IPC_PREEMPT setting, M4): the C server, the test runtime, then the C
 each load, error cases, priorities), the C# peer and a C-to-C baseline. Saves each run's output under --work, prints
 the "[IPC]" check and measure lines, and exits 1 unless every check passed. --env defaults to
 NANOCLR_GC_PROFILE=lowlatency, for the allocation load.
+
+Mono (task 0006): with --mono-pack (the extracted Mono runtime pack, as for mono_qnx_run.py), also builds QFlat.Qnx for
+Mono (src/QFlat.Qnx.Mono) and both test programs with QFLAT_MONO, stages them with the QNX Mono runtime (--mono-build
+under --mono-out) to /tmp/qflat-mono through mono_qnx_run.py --stage-only, and runs the Mono peer after the nanoCLR one
+(echo_mono-cs). --server mono runs the test itself on Mono instead (no bridge, overflow or priority_restored checks,
+which need nanoCLR's native queue and runtime-thread boost), with both peers against it (echo_cs-mono,
+echo_mono-mono); --preempt then only affects the nanoCLR peer.
 """
 import argparse, os, platform, re, shlex, subprocess, sys, xml.etree.ElementTree as ET
 from pathlib import Path
+
+sys.dont_write_bytecode = True  # no tools/__pycache__ from the import below
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script's folder off sys.path
+import mono_eintr  # noqa: E402  (its class-library exclusions, which fit the QEMU guest's small /tmp)
 
 REPO = Path(__file__).resolve().parent.parent
 FORK = REPO / "ext" / "nf-interpreter"
 BUILDS = FORK / "build"
 QNX_PROJ = REPO / "src" / "QFlat.Qnx" / "QFlat.Qnx.csproj"
+MONO_PROJ = REPO / "src" / "QFlat.Qnx.Mono" / "QFlat.Qnx.Mono.csproj"
 NATIVE_TABLE = FORK / "src" / "QFlat.Qnx" / "QFlat_Qnx.cpp"
 TESTS = REPO / "tests" / "qnxipc"
 CLIENT = REPO / "tools" / "qnx-ipc" / "qnx_ipc_client.c"
@@ -43,13 +57,36 @@ ARGS_CHECKS = ("create_empty create_slash start_twice start_disposed dispose_twi
                "connection_dispose_twice").split()
 EXPECTED = {*(f"bridge_{l}" for l in LOADS), "overflow", *(f"args_{n}" for n in ARGS_CHECKS),
             *(f"echo_cs-c_{l}" for l in LOADS), "send_nonblocking", "open_missing", "echo_self_idle",
-            "echo_attach_idle", *(f"pulses_{l}" for l in LOADS), "pulse_priority", "priority_restored",
+            "echo_attach_idle", "early_message", "held_pulse_open", "held_order", "dispose_unstarted",
+            "disconnect_during_send", "concurrent_sends", *(f"pulses_{l}" for l in LOADS), "pulse_priority", "priority_restored",
             *(f"echo_c-cs_{l}" for l in LOADS), "msg_error", "handler_throws", "system_type", "unknown_type",
             "oversize", "largest", "hold_reply", "unblock", "prio_high", "prio_low", "prio_fixed", "close_pending",
-            "echo_c-c_idle", "echo_cs-cs"}
+            "echo_c-c_idle"}
+# IpcTest.cs skips these on Mono: they need nanoCLR's native pulse queue and runtime-thread boost.
+NANOCLR_ONLY = {*(f"bridge_{l}" for l in LOADS), "overflow", "priority_restored"}
 # No telemetry or first-run network calls from the dotnet CLI.
 CHILD_ENV = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="1",
                  DOTNET_NOLOGO="1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1")
+MONO_REMOTE = "/tmp/qflat-mono"  # mono_qnx_run.py's REMOTE
+MONO_ENV = "MONO_PATH=. LD_LIBRARY_PATH=. DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_SYSTEM_TIMEZONE_INVARIANT=1"
+MONO_PROPS = dict(OutputType="Exe", TargetFramework="net10.0", DefineConstants="QFLAT_MONO", Nullable="disable",
+                  ImplicitUsings="disable", InvariantGlobalization="true", UseAppHost="false", Optimize="true",
+                  EnableDefaultCompileItems="false", OutDir="bin/")
+# No package sources: the Mono test programs reference nothing but the SDK's own packs and QFlat.Qnx.
+NUGET_CONFIG = """<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+  </packageSources>
+</configuration>
+"""
+
+
+def expected(server, mono):
+    """The checks a complete run prints: the server's, and each peer's echo_<client>-<server>."""
+    tier = "cs" if server == "nanoclr" else "mono"
+    return ((EXPECTED - NANOCLR_ONLY) if server == "mono" else EXPECTED) | {f"echo_cs-{tier}"} | (
+        {f"echo_mono-{tier}"} if mono else set())
 
 
 def fail(msg):
@@ -71,16 +108,20 @@ def mdp(a, work, dll, pe, hints, extra=()):
     return r.stdout
 
 
-def build_program(work, name, source, refs):
-    out = work / name
+def build_program(work, name, source, refs, mono=False):
+    """A nanoFramework program (against refs' mscorlib), or with mono a .NET 10 one for Mono (QFLAT_MONO)."""
+    out = work / (f"mono-{name}" if mono else name)
     out.mkdir(parents=True, exist_ok=True)
     proj = ET.Element("Project", Sdk="Microsoft.NET.Sdk")
-    props = dict(OutputType="Exe", TargetFramework="net10.0", AssemblyName=name, NoStdLib="true", NoConfig="true",
-                 DisableImplicitFrameworkReferences="true", GenerateAssemblyInfo="false",
-                 GenerateTargetFrameworkAttribute="false", RuntimeMetadataVersion="v4.0.30319",
-                 ImplicitUsings="disable", Nullable="disable", Optimize="true", UseAppHost="false",
-                 DefineConstants="DEBUG",  # Debug.WriteLine, which prints the [IPC] lines, is [Conditional("DEBUG")]
-                 GenerateRuntimeConfigurationFiles="false", EnableDefaultCompileItems="false", OutDir="bin/")
+    props = dict(MONO_PROPS, AssemblyName=name) if mono else dict(
+        OutputType="Exe", TargetFramework="net10.0", AssemblyName=name, NoStdLib="true", NoConfig="true",
+        DisableImplicitFrameworkReferences="true", GenerateAssemblyInfo="false",
+        GenerateTargetFrameworkAttribute="false", RuntimeMetadataVersion="v4.0.30319",
+        ImplicitUsings="disable", Nullable="disable", Optimize="true", UseAppHost="false",
+        DefineConstants="DEBUG",  # Debug.WriteLine, which prints the [IPC] lines, is [Conditional("DEBUG")]
+        GenerateRuntimeConfigurationFiles="false", EnableDefaultCompileItems="false", OutDir="bin/")
+    if mono:
+        (out / "nuget.config").write_text(NUGET_CONFIG, encoding="utf-8")
     group = ET.SubElement(proj, "PropertyGroup")
     for k, v in props.items():
         ET.SubElement(group, k).text = v
@@ -148,6 +189,14 @@ def build(a, work):
         mdp(a, work, dll, pe, refs)
         pes.append(pe)
 
+    if a.mono_pack:
+        mono_lib = work / "qnx-mono"
+        r = run_tool(["dotnet", "build", MONO_PROJ, "-nologo", "-v", "q", "-c", "Release", "-o", mono_lib], REPO)
+        if r.returncode:
+            fail(f"QFlat.Qnx for Mono did not compile: {r.stdout.strip()[-800:]}")
+        a.mono_files = [build_program(work, n, TESTS / s, {"QFlat.Qnx": mono_lib / "QFlat.Qnx.dll"}, mono=True)
+                        for n, s in (("ipctest", "IpcTest.cs"), ("ipcpeer", "IpcPeer.cs"))] + [mono_lib / "QFlat.Qnx.dll"]
+
     env, qcc = qnx_env(a.sdp)
     client = work / "qnx_ipc_client"
     r = run_tool([qcc, f"-V{QCC_TARGET[a.arch]}", "-O2", "-Wall", "-o", client, CLIENT], work, env)
@@ -156,24 +205,38 @@ def build(a, work):
     return pes, client
 
 
-def scenario(env, timeout):
-    """The target-side script: C server, test runtime, then the clients against it."""
+def scenario(env, timeout, server, mono):
+    """The target-side script: C server, test runtime (nanoCLR or Mono), then the clients against it. mono: Mono is
+    staged, and its peer runs after nanoCLR's."""
     t = int(timeout)
     loads = "\n".join(
         f"c load qflat-ipc {i}\nc pulse qflat-ipc 2000 500 10\nc send qflat-ipc 1000 c-cs {name}"
         for i, name in enumerate(LOADS))
+
+    def nano(program, seconds):
+        return f"timeout -s KILL {seconds} $R mscorlib.pe QFlat.Qnx.pe {program}.pe"
+
+    def on_mono(program, seconds):
+        # A subshell, so the redirections after it stay relative to this folder.
+        return f"(cd {MONO_REMOTE}/lib && timeout -s KILL {seconds} env {MONO_ENV} ../mono-sgen {program}.dll)"
+
+    test = on_mono("ipctest", t * 2) if server == "mono" else nano("ipctest", t * 2)
+    process = "mono-sgen" if server == "mono" else RUNNER
+    mono_peer = (f'{on_mono("ipcpeer", t)} > mono-peer.txt 2>&1 || echo "[IPC] check name=mono_peer_exit pass=0 '
+                 f'exit=$?"') if mono else ""
     return f"""cd {shlex.quote(REMOTE)} || exit 1
 export LD_LIBRARY_PATH=lib {env}
 R=./{RUNNER}
 C=./qnx_ipc_client
-chmod +x $R $C
+chmod +x $R $C {f"{MONO_REMOTE}/mono-sgen" if mono else ""}
+rm -f mono-peer.txt
 wait_name() {{
     i=0
     while [ ! -e /dev/name/local/$1 ]; do
         i=$((i + 1))
         if [ $i -gt {t} ]; then
             echo "[IPC] check name=wait_$1 pass=0 timeout"
-            pidin -p {RUNNER} 2>&1
+            pidin -p {process} 2>&1
             return 1
         fi
         sleep 1
@@ -186,7 +249,7 @@ c() {{
 $C server qflat-ipc-c > c-server.txt 2>&1 &
 CS=$!
 wait_name qflat-ipc-c
-timeout -s KILL {t * 2} $R mscorlib.pe QFlat.Qnx.pe ipctest.pe > server.txt 2>&1 &
+{test} > server.txt 2>&1 &
 NF=$!
 if wait_name qflat-ipc; then
 {loads}
@@ -197,7 +260,8 @@ c prio qflat-ipc 5 inherit prio_low
 c prio qflat-ipc-fixed 40 fixed prio_fixed
 c pulseprio qflat-ipc 40
 c closecheck qflat-ipc-close 30
-timeout -s KILL {t} $R mscorlib.pe QFlat.Qnx.pe ipcpeer.pe > peer.txt 2>&1 || echo "[IPC] check name=peer_exit pass=0 exit=$?"
+{nano("ipcpeer", t)} > peer.txt 2>&1 || echo "[IPC] check name=peer_exit pass=0 exit=$?"
+{mono_peer}
 c send qflat-ipc-c 1000 c-c idle
 c done qflat-ipc
 fi
@@ -205,8 +269,21 @@ wait $NF
 echo "[exit $?]"
 $C done qflat-ipc-c
 wait $CS
-cat server.txt peer.txt c-server.txt
+cat server.txt peer.txt {"mono-peer.txt " if mono else ""}c-server.txt
 """
+
+
+def stage_mono(a):
+    """Stages the Mono runtime and the Mono test programs to MONO_REMOTE with mono_qnx_run.py --stage-only."""
+    test, *others = a.mono_files
+    cmd = [sys.executable, "-I", REPO / "tools" / "mono_qnx_run.py", "--host", a.host, "--known-hosts", a.known_hosts,
+           "--identity", a.identity, "--pack", a.mono_pack, "--arch", a.arch, "--out", a.mono_out,
+           "--build", a.mono_build or f"mono-qnx-{a.arch}-release", "--stage-only", "--app", test,
+           *(f"--app-file={f}" for f in others), *(f"--exclude={g}" for g in mono_eintr.EXCLUDE)]
+    if a.mono_libs_pack:
+        cmd += ["--libs-pack", a.mono_libs_pack, *(["--libs-rid", a.mono_libs_rid] if a.mono_libs_rid else [])]
+    if subprocess.run([str(c) for c in cmd], timeout=1200).returncode:
+        fail("staging Mono failed")
 
 
 def main():
@@ -224,8 +301,19 @@ def main():
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--preempt", default="both", choices=("0", "1", "both"))
     ap.add_argument("--env", action="append")
+    ap.add_argument("--server", default="nanoclr", choices=("nanoclr", "mono"), help="the runtime IpcTest runs on")
+    ap.add_argument("--mono-pack", type=Path, help="extracted Microsoft.NETCore.App.Runtime.Mono.android-<arch> pack: "
+                    "enables the Mono programs")
+    ap.add_argument("--mono-libs-pack", type=Path, help="mono_qnx_run.py --libs-pack")
+    ap.add_argument("--mono-libs-rid", choices=("linux-x64", "linux-arm64"), help="mono_qnx_run.py --libs-rid")
+    ap.add_argument("--mono-build", help="Mono build folder under --mono-out (default mono-qnx-<arch>-release)")
+    ap.add_argument("--mono-out", type=Path, default=Path("D:/qflat-runtime-build"))
     a = ap.parse_args()
     a.env = a.env if a.env is not None else ["NANOCLR_GC_PROFILE=lowlatency"]
+    if a.server == "mono" and not a.mono_pack:
+        fail("--server mono needs --mono-pack")
+    if (a.mono_libs_pack or a.mono_build) and not a.mono_pack:
+        fail("--mono-libs-pack and --mono-build need --mono-pack")
     if not re.fullmatch(r"[A-Za-z0-9.-]+", a.host):
         fail("--host: a host name or address")
     if bad := [e for e in a.env if not ENV.fullmatch(e)]:
@@ -242,8 +330,12 @@ def main():
     if not runner.is_file() or not lib.is_file():
         fail(f"{build_dir} has no bin/{RUNNER} and lib/nanoFramework.nanoCLR.so")
 
+    a.mono_files = []
     pes, client = build(a, work)
-    print("built: " + ", ".join(f"{p.name} ({p.stat().st_size} bytes)" for p in [*pes, client]), flush=True)
+    print("built: " + ", ".join(f"{p.name} ({p.stat().st_size} bytes)" for p in [*pes, client, *a.mono_files]),
+          flush=True)
+    if a.mono_pack:
+        stage_mono(a)
 
     ssh = ["-i", str(a.identity), "-o", f"UserKnownHostsFile={a.known_hosts.as_posix()}", "-o",
            "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
@@ -258,14 +350,16 @@ def main():
                 fail(f"scp of {f} failed")
 
     ok = True
+    want = expected(a.server, bool(a.mono_pack))
     for preempt in (("0", "1") if a.preempt == "both" else (a.preempt,)):
         env = " ".join([f"NANOCLR_HEAP_SIZE={a.heap_mib << 20}", f"NANOCLR_QNX_IPC_PREEMPT={preempt}", *a.env])
-        script = work / f"run-preempt{preempt}.sh"
-        script.write_bytes(scenario(env, a.timeout).encode("utf-8"))
+        run = f"{a.server}-preempt{preempt}"
+        script = work / f"run-{run}.sh"
+        script.write_bytes(scenario(env, a.timeout, a.server, bool(a.mono_pack)).encode("utf-8"))
         if subprocess.run(["scp", "-q", *ssh, script.name, f"{target}:{REMOTE}/run.sh"], cwd=work,
                           timeout=60).returncode:
             fail("scp of the scenario failed")
-        print(f"+ preempt={preempt}: sh {REMOTE}/run.sh", flush=True)
+        print(f"+ server={a.server} preempt={preempt}: sh {REMOTE}/run.sh", flush=True)
         try:
             r = subprocess.run(["ssh", *ssh, target, f"sh {remote}/run.sh 2>&1"], capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=a.timeout * 3 + 120)
@@ -274,19 +368,19 @@ def main():
             # Keep what arrived, and stop the scenario's processes on the target.
             text = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
             text += "\n[IPC] check name=ssh_timeout pass=0\n"
-            subprocess.run(["ssh", *ssh, target, f"slay -f -s KILL {RUNNER}; slay -f -s KILL qnx_ipc_client"],
-                           timeout=60)
-        (work / f"output-preempt{preempt}.txt").write_text(text, encoding="utf-8")
+            subprocess.run(["ssh", *ssh, target, f"slay -f -s KILL {RUNNER}; slay -f -s KILL qnx_ipc_client"
+                            + ("; slay -f -s KILL mono-sgen" if a.mono_pack else "")], timeout=60)
+        (work / f"output-{run}.txt").write_text(text, encoding="utf-8")
         print("\n".join(l for l in text.splitlines() if l.startswith(("[IPC] check", "[IPC] measure", "[IPC] summary",
                                                                        "[IPC] stats", "[exit"))))
         checks = re.findall(r"^\[IPC\] check name=(\S+) pass=(\d)", text, re.M)
         failed = [n for n, p in checks if p != "1"]
-        missing = sorted(EXPECTED - {n for n, _ in checks})
+        missing = sorted(want - {n for n, _ in checks})
         summary = re.search(r"^\[IPC\] summary pass=(\d+) fail=(\d+)", text, re.M)
         run_ok = not failed and not missing and summary is not None and summary[2] == "0" and "[exit 0]" in text
-        print(f"preempt={preempt}: {len(checks)} checks, {len(failed)} failed{': ' + ' '.join(failed) if failed else ''}"
+        print(f"{run}: {len(checks)} checks, {len(failed)} failed{': ' + ' '.join(failed) if failed else ''}"
               f"{', missing: ' + ' '.join(missing) if missing else ''}{'' if summary else ', no summary'}; "
-              f"output: {work / f'output-preempt{preempt}.txt'}", flush=True)
+              f"output: {work / f'output-{run}.txt'}", flush=True)
         ok = ok and run_ok
     sys.exit(0 if ok else 1)
 

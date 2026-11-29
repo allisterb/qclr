@@ -1,11 +1,13 @@
-// QFlat.Qnx message-passing test for nanoCLR on QNX (qflat docs/internal/agent/tasks/0005-qnx-message-passing-spike.md).
-// Runs under nanoCLR, built against nanoFramework's mscorlib and QFlat.Qnx by tools/nf_qnx_ipc_test.py, which also
-// runs the C client and server (tools/qnx-ipc/qnx_ipc_client.c) and the C# peer (IpcPeer.cs) against it, and reads:
+// QFlat.Qnx message-passing test for nanoCLR and Mono on QNX (qflat docs/internal/agent/tasks/0005 and 0006).
+// Runs under nanoCLR, built against nanoFramework's mscorlib and QFlat.Qnx, or (QFLAT_MONO) under Mono, built against
+// .NET 10 and src/QFlat.Qnx.Mono, by tools/nf_qnx_ipc_test.py. That tool also runs the C client and server
+// (tools/qnx-ipc/qnx_ipc_client.c) and the C# peers (IpcPeer.cs, on either runtime) against it, and reads:
 //   [IPC] check name=<check> pass=<0|1> <details>
 //   [IPC] measure name=<M1|M2|M3> load=<idle|busy|alloc> n=<n> median_us=<x> p99_us=<x> max_us=<x>
 //   [IPC] summary pass=<n> fail=<n>
-// Order: bridge (step 1, all loads), C# client to the C server (step 4), a self-send, then the named server channels
-// "qflat-ipc" and "qflat-ipc-fixed" serve the external clients (steps 2, 3, 5) until a DONE message.
+// Order: bridge (step 1, all loads), C# client to the C server (step 4), a self-send, the lifecycle checks (in-process
+// "qflat-ipc-x*" channels), then the named server channels "qflat-ipc" and "qflat-ipc-fixed" serve the external
+// clients (steps 2, 3, 5) until a DONE message.
 
 using System;
 using System.Diagnostics;
@@ -29,23 +31,45 @@ namespace QFlatIpcTest
         // CheckArguments only: the handler checks ReceivedMessage's argument checks.
         private const int TypeArgs = 0x1100;
 
+        // CheckLifecycle only: echoed from another managed thread, LateReplyMs after receipt.
+        private const int TypeLate = 0x1101;
+
         private const int CodeBridge = 1;
         private const int CodeStamped = 2;
         private const int CodeEnd = 3;
         private const int CodePriority = 4;
+        private const int CodeHeld = 5;
 
         private const int BridgeCount = 1000;
         private const int BridgeIntervalUs = 1000;
         private const int OverflowCount = 3000;
         private const int SendCount = 1000;
+        private const int LateReplyMs = 150;
+        private const int ConcurrentThreads = 4;
+        private const int ConcurrentRounds = 100;
 
         private static readonly string[] LoadNames = { "idle", "busy", "alloc" };
 
-        // nanoCLR runs every managed thread on one OS thread: plain fields.
+        // The rule the TypePriority reply reports: 0, nanoCLR's runtime thread runs at max(sender, base); 1, Mono's
+        // handler thread at the sender's priority.
+#if QFLAT_MONO
+        private const byte PriorityRule = 1;
+#else
+        private const byte PriorityRule = 0;
+#endif
+
+        // nanoCLR runs every managed thread on one OS thread: plain fields. Mono's threads are real: the flags that
+        // cross threads are volatile there, and Report locks.
         private static long _start;
+#if QFLAT_MONO
+        private static volatile int _load;
+        private static volatile bool _stop;
+#else
         private static int _load;
         private static bool _stop;
+#endif
         private static object _sink;
+        private static readonly object _reportLock = new object();
         private static int _pass;
         private static int _fail;
 
@@ -59,8 +83,13 @@ namespace QFlatIpcTest
         // Server pulses (M2).
         private static long[] _pulseLateness = new long[20000];
         private static int _pulses;
+#if QFLAT_MONO
+        private static volatile bool _done;
+        private static volatile bool _closeHeld;
+#else
         private static bool _done;
         private static bool _closeHeld;
+#endif
 
         // ReceivedMessage checks, recorded by OnArgsMessage on the channel's thread.
         private static string _replyNegativeStatus;
@@ -69,18 +98,44 @@ namespace QFlatIpcTest
         private static string _replyValid;
         private static string _replyTwice;
 
+        // CheckLifecycle: a helper thread's Send. _sending is read before the Join; the rest only after it.
+#if QFLAT_MONO
+        private static volatile bool _sending;
+
+        // The held_pulse_open check: written by the channel's and an opener's threads, polled here.
+        private static volatile int _heldPulse;
+        private static volatile bool _heldOpened;
+
+        // held_order: appended to by the channel's thread only.
+        private static volatile string _order;
+#else
+        private static bool _sending;
+        private static int _heldPulse;
+        private static bool _heldOpened;
+        private static string _order;
+#endif
+        private static int _helperStatus;
+        private static string _helperThrew;
+        private static int _helperErrno;
+        private static long _helperMs;
+        private static bool _helperEcho;
+        private static int[] _concurrentGood;
+        private static string[] _concurrentThrew;
+
         private delegate void Body();
 
         public static void Main()
         {
             _start = IpcDiagnostics.NowNanoseconds;
-            Debug.WriteLine("[IPC] start");
+            Print("[IPC] start");
             Thread load = new Thread(Load);
             load.Start();
 
             // This runtime prints nothing for an uncaught exception, and the load thread would keep the process alive.
             try
             {
+#if !QFLAT_MONO
+                // nanoCLR's native pulse queue (IpcDiagnostics.PostTestPulses); Mono has none.
                 for (int mode = 0; mode < LoadNames.Length; mode++)
                 {
                     SetLoad(mode);
@@ -89,9 +144,11 @@ namespace QFlatIpcTest
 
                 SetLoad(0);
                 CheckOverflow();
+#endif
                 CheckArguments();
                 CheckClient();
                 CheckSelfSend();
+                CheckLifecycle();
                 Serve();
             }
             catch (Exception e)
@@ -104,12 +161,15 @@ namespace QFlatIpcTest
             _stop = true;
             load.Join();
             IpcStats stats = IpcDiagnostics.GetStats();
+#if !QFLAT_MONO
+            // The runtime thread's boost; Mono's are per handler thread, set by the kernel.
             Report("priority_restored", stats.RuntimePriority == stats.BasePriority,
                 "runtime=" + stats.RuntimePriority.ToString() + " base=" + stats.BasePriority.ToString()
                 + " boosts=" + stats.Boosts.ToString());
-            Debug.WriteLine("[IPC] stats posted=" + stats.Posted.ToString() + " delivered=" + stats.Delivered.ToString()
+#endif
+            Print("[IPC] stats posted=" + stats.Posted.ToString() + " delivered=" + stats.Delivered.ToString()
                 + " dropped=" + stats.Dropped.ToString() + " messages=" + stats.Messages.ToString());
-            Debug.WriteLine("[IPC] summary pass=" + _pass.ToString() + " fail=" + _fail.ToString());
+            Print("[IPC] summary pass=" + _pass.ToString() + " fail=" + _fail.ToString());
         }
 
         // Step 1: the native test poster queues pulses directly; the handler measures post-to-handler lateness (M1).
@@ -397,6 +457,291 @@ namespace QFlatIpcTest
             Measure("M3 path=" + label, rtt, count);
         }
 
+        // Channel and connection lifecycles the two runtimes implement differently (nanoCLR: native receive and send
+        // threads; Mono: the channel's managed thread receives, the caller sends) but must expose identically.
+        private static void CheckLifecycle()
+        {
+            // A message sent before Start waits for it, then reaches the handler.
+            using (Channel channel = Channel.Create("qflat-ipc-x-early"))
+            using (Connection connection = Connection.Open("qflat-ipc-x-early"))
+            {
+                channel.MessageReceived += OnMessage;
+                Thread helper = SendFromHelper(connection, Message(TypeEcho, 32));
+                Thread.Sleep(100);
+                channel.Start();
+                bool joined = helper.Join(2000);
+                Report("early_message", joined && _helperThrew == "none" && _helperStatus == 0 && _helperEcho
+                    && _helperMs >= 90, HelperDetails(joined));
+            }
+
+            // A pulse held before Start must not stop the channel answering name_open (Mono's receive thread keeps
+            // receiving), and arrives once it starts.
+            using (Channel channel = Channel.Create("qflat-ipc-x-held"))
+            using (Connection first = Connection.Open("qflat-ipc-x-held"))
+            {
+                _heldPulse = -1;
+                _heldOpened = false;
+                channel.PulseReceived += OnHeldPulse;
+                first.SendPulse(CodeHeld, 4242);
+                Thread.Sleep(20);
+                Thread opener = new Thread(() =>
+                {
+                    try
+                    {
+                        Connection.Open("qflat-ipc-x-held").Dispose();
+                        _heldOpened = true;
+                    }
+                    catch (Exception)
+                    {
+                        // Reported as opened=0.
+                    }
+                });
+                opener.Start();
+                bool joined = opener.Join(2000);
+                channel.Start();
+                for (int waited = 0; _heldPulse == -1 && waited < 1000; waited += 10)
+                {
+                    Thread.Sleep(10);
+                }
+
+                Report("held_pulse_open", joined && _heldOpened && _heldPulse == 4242, "joined=" + (joined ? "1" : "0")
+                    + " opened=" + (_heldOpened ? "1" : "0") + " value=" + _heldPulse.ToString());
+                opener.Join(2000);
+            }
+
+            // Pulses and a message held before Start go out in arrival order after it, ahead of a later pulse.
+            using (Channel channel = Channel.Create("qflat-ipc-x-order"))
+            using (Connection connection = Connection.Open("qflat-ipc-x-order"))
+            {
+                _order = "";
+                channel.PulseReceived += OnOrderPulse;
+                channel.MessageReceived += OnOrderMessage;
+                connection.SendPulse(CodeHeld, 1);
+                Thread.Sleep(20);
+                Thread helper = SendFromHelper(connection, Message(TypeEcho, 16));
+                Thread.Sleep(20);
+                connection.SendPulse(CodeHeld, 2);
+                Thread.Sleep(20);
+                channel.Start();
+                bool joined = helper.Join(2000);
+                connection.SendPulse(CodeHeld, 3);
+                const string Expected = "p1,m,p2,p3,";
+                for (int waited = 0; _order.Length < Expected.Length && waited < 1000; waited += 10)
+                {
+                    Thread.Sleep(10);
+                }
+
+                Report("held_order", joined && _helperThrew == "none" && _helperEcho && _order == Expected,
+                    "order=" + _order + " " + HelperDetails(joined));
+            }
+
+            // Disposing a channel that never started fails the waiting sender with EBADF.
+            using (Channel channel = Channel.Create("qflat-ipc-x-unstarted"))
+            using (Connection connection = Connection.Open("qflat-ipc-x-unstarted"))
+            {
+                channel.MessageReceived += OnMessage;
+                Thread helper = SendFromHelper(connection, Message(TypeEcho, 32));
+                Thread.Sleep(100);
+                channel.Dispose();
+                bool joined = helper.Join(2000);
+                Report("dispose_unstarted", joined && _helperThrew == "QnxException" && _helperErrno == 9,
+                    HelperDetails(joined));
+            }
+
+            // Dispose returns at once; the send in progress still completes, and later sends fail.
+            using (Channel channel = Channel.Create("qflat-ipc-x-late"))
+            using (Connection connection = Connection.Open("qflat-ipc-x-late"))
+            {
+                channel.MessageReceived += OnLateMessage;
+                channel.Start();
+                byte[] message = Message(TypeLate, 32);
+                Thread helper = SendFromHelper(connection, message);
+                Thread.Sleep(50);
+                long start = IpcDiagnostics.NowNanoseconds;
+                connection.Dispose();
+                long disposeMs = (IpcDiagnostics.NowNanoseconds - start) / 1000000;
+                bool joined = helper.Join(2000);
+                string later = Throws(() => connection.Send(message, new byte[32]));
+                Report("disconnect_during_send", joined && disposeMs < 50 && _helperThrew == "none"
+                    && _helperStatus == 0 && _helperEcho && later == "ObjectDisposedException",
+                    HelperDetails(joined) + " dispose_ms=" + disposeMs.ToString() + " later=" + later);
+            }
+
+            // Overlapping sends on one connection each get their own reply.
+            using (Channel channel = Channel.Create("qflat-ipc-x-many"))
+            using (Connection connection = Connection.Open("qflat-ipc-x-many"))
+            {
+                channel.MessageReceived += OnMessage;
+                channel.Start();
+                _concurrentGood = new int[ConcurrentThreads];
+                _concurrentThrew = new string[ConcurrentThreads];
+                Thread[] senders = new Thread[ConcurrentThreads];
+                for (int t = 0; t < senders.Length; t++)
+                {
+                    int index = t;
+                    senders[t] = new Thread(() => ConcurrentSends(connection, index));
+                }
+
+                long start = IpcDiagnostics.NowNanoseconds;
+                for (int t = 0; t < senders.Length; t++)
+                {
+                    senders[t].Start();
+                }
+
+                bool joined = true;
+                for (int t = 0; t < senders.Length; t++)
+                {
+                    joined = senders[t].Join(5000) && joined;
+                }
+
+                long ms = (IpcDiagnostics.NowNanoseconds - start) / 1000000;
+                int good = 0;
+                string threw = "none";
+                for (int t = 0; t < senders.Length; t++)
+                {
+                    good += _concurrentGood[t];
+                    if (_concurrentThrew[t] != "none")
+                    {
+                        threw = _concurrentThrew[t];
+                    }
+                }
+
+                Report("concurrent_sends", joined && good == ConcurrentThreads * ConcurrentRounds && threw == "none",
+                    "good=" + good.ToString() + " of=" + (ConcurrentThreads * ConcurrentRounds).ToString() + " threw="
+                    + threw + " joined=" + (joined ? "1" : "0") + " ms=" + ms.ToString());
+            }
+        }
+
+        private static void OnOrderPulse(Channel channel, Pulse pulse)
+        {
+            if (pulse.Code == CodeHeld)
+            {
+                _order = _order + "p" + pulse.Value.ToString() + ",";
+            }
+        }
+
+        private static void OnOrderMessage(Channel channel, ReceivedMessage message)
+        {
+            _order = _order + "m,";
+            message.Reply(message.Data);
+        }
+
+        private static void OnHeldPulse(Channel channel, Pulse pulse)
+        {
+            if (pulse.Code == CodeHeld)
+            {
+                _heldPulse = pulse.Value;
+            }
+        }
+
+        // Sends message from a new thread into the _helper fields; returns once that thread is about to call Send.
+        private static Thread SendFromHelper(Connection connection, byte[] message)
+        {
+            _sending = false;
+            _helperStatus = -1;
+            _helperThrew = "none";
+            _helperErrno = 0;
+            _helperMs = -1;
+            _helperEcho = false;
+            Thread helper = new Thread(() =>
+            {
+                byte[] reply = new byte[message.Length];
+                _sending = true;
+                long start = IpcDiagnostics.NowNanoseconds;
+                try
+                {
+                    _helperStatus = connection.Send(message, reply);
+                    _helperEcho = Same(message, reply);
+                }
+                catch (Exception e)
+                {
+                    QnxException qnx = e as QnxException;
+                    _helperThrew = e.GetType().Name;
+                    _helperErrno = qnx == null ? 0 : qnx.Errno;
+                }
+
+                _helperMs = (IpcDiagnostics.NowNanoseconds - start) / 1000000;
+            });
+            helper.Start();
+            for (int waited = 0; !_sending && waited < 1000; waited++)
+            {
+                Thread.Sleep(1);
+            }
+
+            return helper;
+        }
+
+        private static string HelperDetails(bool joined) =>
+            "joined=" + (joined ? "1" : "0") + " status=" + _helperStatus.ToString() + " echo=" + (_helperEcho ? "1" : "0")
+            + " threw=" + _helperThrew + " errno=" + _helperErrno.ToString() + " ms=" + _helperMs.ToString();
+
+        // One of CheckLifecycle's concurrent senders: byte 2 marks the thread, byte 3 the round.
+        private static void ConcurrentSends(Connection connection, int index)
+        {
+            byte[] message = Message(TypeEcho, 32);
+            byte[] reply = new byte[32];
+            byte marker = (byte)(0xA0 + index);
+            message[2] = marker;
+            int good = 0;
+            try
+            {
+                for (int i = 0; i < ConcurrentRounds; i++)
+                {
+                    message[3] = (byte)i;
+                    reply[2] = 0;
+                    reply[3] = 0;
+                    int status = connection.Send(message, reply);
+                    if (status == 0 && reply[2] == marker && reply[3] == (byte)i && Same(message, reply))
+                    {
+                        good++;
+                    }
+                }
+
+                _concurrentThrew[index] = "none";
+            }
+            catch (Exception e)
+            {
+                _concurrentThrew[index] = e.GetType().Name;
+            }
+
+            _concurrentGood[index] = good;
+        }
+
+        // Echoes from another managed thread, LateReplyMs later.
+        private static void OnLateMessage(Channel channel, ReceivedMessage message)
+        {
+            new Thread(() =>
+            {
+                Thread.Sleep(LateReplyMs);
+                try
+                {
+                    message.Reply(message.Data);
+                }
+                catch (Exception e)
+                {
+                    Print("[IPC] late reply threw " + e.GetType().Name);
+                }
+            }).Start();
+        }
+
+        private static bool Same(byte[] a, byte[] b)
+        {
+            if (a.Length != b.Length)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (a[i] != b[i])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         // Steps 2, 3 and 5: the external clients drive these channels until a DONE message.
         private static void Serve()
         {
@@ -411,7 +756,7 @@ namespace QFlatIpcTest
                 closeChannel.Start();
                 fixedChannel.Start();
                 channel.Start();
-                Debug.WriteLine("[IPC] ready pid=" + channel.ProcessId.ToString() + " chid=" + channel.ChannelId.ToString());
+                Print("[IPC] ready pid=" + channel.ProcessId.ToString() + " chid=" + channel.ChannelId.ToString());
                 while (!_done)
                 {
                     if (_closeHeld)
@@ -479,10 +824,11 @@ namespace QFlatIpcTest
                     break;
 
                 case TypePriority:
-                    // The runtime thread's priority now, and its base: the client checks one against the other.
+                    // The priority now, the base and the rule: the client checks the first against the others. nanoCLR:
+                    // the runtime thread's; Mono: this handler thread's.
                     IpcStats stats = IpcDiagnostics.GetStats();
                     message.Reply(new byte[] { (byte)stats.RuntimePriority, (byte)(stats.RuntimePriority >> 8),
-                        (byte)stats.BasePriority, (byte)(stats.BasePriority >> 8) });
+                        (byte)stats.BasePriority, (byte)(stats.BasePriority >> 8), PriorityRule });
                     break;
 
                 case TypeLoad:
@@ -499,7 +845,7 @@ namespace QFlatIpcTest
                     {
                         Thread.Sleep(100);
                         bool delivered = message.Reply(data);
-                        Debug.WriteLine("[IPC] hold replied delivered=" + (delivered ? "1" : "0"));
+                        Print("[IPC] hold replied delivered=" + (delivered ? "1" : "0"));
                     }).Start();
                     break;
 
@@ -582,14 +928,14 @@ namespace QFlatIpcTest
             int n = count < values.Length ? count : values.Length;
             if (n == 0)
             {
-                Debug.WriteLine("[IPC] measure name=" + name + " load=" + LoadNames[_load] + " n=0");
+                Print("[IPC] measure name=" + name + " load=" + LoadNames[_load] + " n=0");
                 return;
             }
 
             long[] sorted = new long[n];
             Array.Copy(values, sorted, n);
             Sort(sorted);
-            Debug.WriteLine("[IPC] measure name=" + name + " load=" + LoadNames[_load] + " n=" + n.ToString()
+            Print("[IPC] measure name=" + name + " load=" + LoadNames[_load] + " n=" + n.ToString()
                 + " median_us=" + Micro(sorted[n / 2]) + " p99_us=" + Micro(sorted[(n * 99) / 100])
                 + " max_us=" + Micro(sorted[n - 1]));
         }
@@ -615,18 +961,31 @@ namespace QFlatIpcTest
             }
         }
 
+        // Debug.WriteLine prints nothing on Mono without a debugger.
+        private static void Print(string line)
+        {
+#if QFLAT_MONO
+            Console.WriteLine(line);
+#else
+            Debug.WriteLine(line);
+#endif
+        }
+
         internal static void Report(string name, bool pass, string details)
         {
-            if (pass)
+            lock (_reportLock)
             {
-                _pass++;
-            }
-            else
-            {
-                _fail++;
+                if (pass)
+                {
+                    _pass++;
+                }
+                else
+                {
+                    _fail++;
+                }
             }
 
-            Debug.WriteLine("[IPC] check name=" + name + " pass=" + (pass ? "1" : "0") + " " + details + " at_ms="
+            Print("[IPC] check name=" + name + " pass=" + (pass ? "1" : "0") + " " + details + " at_ms="
                 + ((IpcDiagnostics.NowNanoseconds - _start) / 1000000).ToString());
         }
     }

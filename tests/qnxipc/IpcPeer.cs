@@ -1,6 +1,7 @@
-// C# client for the QFlat.Qnx test (IpcTest.cs): a second nanoCLR process that sends echo messages to the test's
-// "qflat-ipc" channel (task 0005 step 4, C# to C#). Prints "[IPC] check" and "[IPC] measure name=M3 path=cs-cs" lines
-// in the format IpcTest.cs documents; tools/nf_qnx_ipc_test.py runs it.
+// C# client for the QFlat.Qnx test (IpcTest.cs): a second process, on nanoCLR or (QFLAT_MONO) Mono, that sends echo
+// messages to the test's "qflat-ipc" channel (tasks 0005 and 0006, C# to C# within and across the two runtimes).
+// Prints "[IPC] check name=echo_<client>-<server>" and "[IPC] measure name=M3 path=<client>-<server>" lines in the
+// format IpcTest.cs documents, where each runtime is cs (nanoCLR) or mono; tools/nf_qnx_ipc_test.py runs it.
 
 using System;
 using System.Diagnostics;
@@ -11,22 +12,34 @@ namespace QFlatIpcPeer
     public static class Program
     {
         private const int TypeEcho = 0x1000;
+        private const int TypePriority = 0x1002;
         private const int Count = 1000;
+#if QFLAT_MONO
+        private const string Client = "mono";
+#else
+        private const string Client = "cs";
+#endif
 
         public static void Main()
         {
             long[] rtt = new long[Count];
             byte[] message = new byte[64];
             byte[] reply = new byte[64];
-            message[0] = TypeEcho & 0xFF;
-            message[1] = TypeEcho >> 8;
             int good = 0;
+            string path = Client + "-unknown";
 
-            // This runtime prints nothing for an uncaught exception: report it as a failed check.
+            // nanoCLR prints nothing for an uncaught exception: report it as a failed check.
             try
             {
                 using (Connection connection = Connection.Open("qflat-ipc"))
                 {
+                    // The server's priority reply names its rule, 1 on Mono (IpcTest.PriorityRule).
+                    message[0] = TypePriority & 0xFF;
+                    message[1] = TypePriority >> 8;
+                    connection.Send(message, reply);
+                    path = Client + (reply[4] == 1 ? "-mono" : "-cs");
+                    message[0] = TypeEcho & 0xFF;
+                    message[1] = TypeEcho >> 8;
                     for (int i = 0; i < Count; i++)
                     {
                         message[2] = (byte)i;
@@ -43,14 +56,24 @@ namespace QFlatIpcPeer
             }
             catch (Exception e)
             {
-                Debug.WriteLine("[IPC] check name=echo_cs-cs pass=0 " + e.GetType().Name + " " + e.Message);
+                Print("[IPC] check name=echo_" + path + " pass=0 " + e.GetType().Name + " " + e.Message);
                 return;
             }
 
-            Debug.WriteLine("[IPC] check name=echo_cs-cs pass=" + (good == Count ? "1" : "0") + " good=" + good.ToString());
+            Print("[IPC] check name=echo_" + path + " pass=" + (good == Count ? "1" : "0") + " good=" + good.ToString());
             Sort(rtt);
-            Debug.WriteLine("[IPC] measure name=M3 path=cs-cs load=idle n=" + Count.ToString() + " median_us="
+            Print("[IPC] measure name=M3 path=" + path + " load=idle n=" + Count.ToString() + " median_us="
                 + Micro(rtt[Count / 2]) + " p99_us=" + Micro(rtt[(Count * 99) / 100]) + " max_us=" + Micro(rtt[Count - 1]));
+        }
+
+        // Debug.WriteLine prints nothing on Mono without a debugger.
+        private static void Print(string line)
+        {
+#if QFLAT_MONO
+            Console.WriteLine(line);
+#else
+            Debug.WriteLine(line);
+#endif
         }
 
         private static string Micro(long ns) => (ns / 1000).ToString() + "." + ((ns % 1000) / 100).ToString();
