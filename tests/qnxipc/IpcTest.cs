@@ -1,20 +1,20 @@
-// QFlat.Qnx message-passing test for nanoCLR and Mono on QNX (qflat docs/internal/agent/tasks/0005 and 0006).
-// Runs under nanoCLR, built against nanoFramework's mscorlib and QFlat.Qnx, or (QFLAT_MONO) under Mono, built against
-// .NET 10 and src/QFlat.Qnx.Mono, by tools/nf_qnx_ipc_test.py. That tool also runs the C client and server
+// QClr.Qnx message-passing test for nanoCLR and Mono on QNX (QCLR docs/internal/agent/tasks/0005 and 0006).
+// Runs under nanoCLR, built against nanoFramework's mscorlib and QClr.Qnx, or (QCLR_MONO) under Mono, built against
+// .NET 10 and src/QClr.Qnx.Mono, by tools/nf_qnx_ipc_test.py. That tool also runs the C client and server
 // (tools/qnx-ipc/qnx_ipc_client.c) and the C# peers (IpcPeer.cs, on either runtime) against it, and reads:
 //   [IPC] check name=<check> pass=<0|1> <details>
 //   [IPC] measure name=<M1|M2|M3> load=<idle|busy|alloc> n=<n> median_us=<x> p99_us=<x> max_us=<x>
 //   [IPC] summary pass=<n> fail=<n>
 // Order: bridge (step 1, all loads), C# client to the C server (step 4), a self-send, the lifecycle checks (in-process
-// "qflat-ipc-x*" channels), then the named server channels "qflat-ipc" and "qflat-ipc-fixed" serve the external
+// "qclr-ipc-x*" channels), then the named server channels "qclr-ipc" and "qclr-ipc-fixed" serve the external
 // clients (steps 2, 3, 5) until a DONE message.
 
 using System;
 using System.Diagnostics;
 using System.Threading;
-using QFlat.Qnx;
+using QClr.Qnx;
 
-namespace QFlatIpcTest
+namespace QClrIpcTest
 {
     public static class Program
     {
@@ -52,7 +52,7 @@ namespace QFlatIpcTest
 
         // The rule the TypePriority reply reports: 0, nanoCLR's runtime thread runs at max(sender, base); 1, Mono's
         // handler thread at the sender's priority.
-#if QFLAT_MONO
+#if QCLR_MONO
         private const byte PriorityRule = 1;
 #else
         private const byte PriorityRule = 0;
@@ -61,7 +61,7 @@ namespace QFlatIpcTest
         // nanoCLR runs every managed thread on one OS thread: plain fields. Mono's threads are real: the flags that
         // cross threads are volatile there, and Report locks.
         private static long _start;
-#if QFLAT_MONO
+#if QCLR_MONO
         private static volatile int _load;
         private static volatile bool _stop;
 #else
@@ -83,7 +83,7 @@ namespace QFlatIpcTest
         // Server pulses (M2).
         private static long[] _pulseLateness = new long[20000];
         private static int _pulses;
-#if QFLAT_MONO
+#if QCLR_MONO
         private static volatile bool _done;
         private static volatile bool _closeHeld;
 #else
@@ -99,7 +99,7 @@ namespace QFlatIpcTest
         private static string _replyTwice;
 
         // CheckLifecycle: a helper thread's Send. _sending is read before the Join; the rest only after it.
-#if QFLAT_MONO
+#if QCLR_MONO
         private static volatile bool _sending;
 
         // The held_pulse_open check: written by the channel's and an opener's threads, polled here.
@@ -134,7 +134,7 @@ namespace QFlatIpcTest
             // This runtime prints nothing for an uncaught exception, and the load thread would keep the process alive.
             try
             {
-#if !QFLAT_MONO
+#if !QCLR_MONO
                 // nanoCLR's native pulse queue (IpcDiagnostics.PostTestPulses); Mono has none.
                 for (int mode = 0; mode < LoadNames.Length; mode++)
                 {
@@ -161,7 +161,7 @@ namespace QFlatIpcTest
             _stop = true;
             load.Join();
             IpcStats stats = IpcDiagnostics.GetStats();
-#if !QFLAT_MONO
+#if !QCLR_MONO
             // The runtime thread's boost; Mono's are per handler thread, set by the kernel.
             Report("priority_restored", stats.RuntimePriority == stats.BasePriority,
                 "runtime=" + stats.RuntimePriority.ToString() + " base=" + stats.BasePriority.ToString()
@@ -274,8 +274,8 @@ namespace QFlatIpcTest
 
             Expect("args_open_null", Throws(() => Connection.Open(null)), "ArgumentNullException");
 
-            using (Channel channel = Channel.Create("qflat-ipc-args"))
-            using (Connection connection = Connection.Open("qflat-ipc-args"))
+            using (Channel channel = Channel.Create("qclr-ipc-args"))
+            using (Connection connection = Connection.Open("qclr-ipc-args"))
             {
                 channel.MessageReceived += OnArgsMessage;
                 channel.Start();
@@ -368,7 +368,7 @@ namespace QFlatIpcTest
         // not stop other managed threads; a missing name fails with ENOENT.
         private static void CheckClient()
         {
-            using (Connection connection = Connection.Open("qflat-ipc-c"))
+            using (Connection connection = Connection.Open("qclr-ipc-c"))
             {
                 for (int mode = 0; mode < LoadNames.Length; mode++)
                 {
@@ -405,7 +405,7 @@ namespace QFlatIpcTest
             int errno = 0;
             try
             {
-                Connection.Open("qflat-ipc-missing").Dispose();
+                Connection.Open("qclr-ipc-missing").Dispose();
             }
             catch (QnxException e)
             {
@@ -419,8 +419,8 @@ namespace QFlatIpcTest
         // replies.
         private static void CheckSelfSend()
         {
-            using (Channel channel = Channel.Create("qflat-ipc-self"))
-            using (Connection connection = Connection.Open("qflat-ipc-self"))
+            using (Channel channel = Channel.Create("qclr-ipc-self"))
+            using (Connection connection = Connection.Open("qclr-ipc-self"))
             {
                 channel.MessageReceived += OnMessage;
                 channel.Start();
@@ -462,8 +462,8 @@ namespace QFlatIpcTest
         private static void CheckLifecycle()
         {
             // A message sent before Start waits for it, then reaches the handler.
-            using (Channel channel = Channel.Create("qflat-ipc-x-early"))
-            using (Connection connection = Connection.Open("qflat-ipc-x-early"))
+            using (Channel channel = Channel.Create("qclr-ipc-x-early"))
+            using (Connection connection = Connection.Open("qclr-ipc-x-early"))
             {
                 channel.MessageReceived += OnMessage;
                 Thread helper = SendFromHelper(connection, Message(TypeEcho, 32));
@@ -476,8 +476,8 @@ namespace QFlatIpcTest
 
             // A pulse held before Start must not stop the channel answering name_open (Mono's receive thread keeps
             // receiving), and arrives once it starts.
-            using (Channel channel = Channel.Create("qflat-ipc-x-held"))
-            using (Connection first = Connection.Open("qflat-ipc-x-held"))
+            using (Channel channel = Channel.Create("qclr-ipc-x-held"))
+            using (Connection first = Connection.Open("qclr-ipc-x-held"))
             {
                 _heldPulse = -1;
                 _heldOpened = false;
@@ -488,7 +488,7 @@ namespace QFlatIpcTest
                 {
                     try
                     {
-                        Connection.Open("qflat-ipc-x-held").Dispose();
+                        Connection.Open("qclr-ipc-x-held").Dispose();
                         _heldOpened = true;
                     }
                     catch (Exception)
@@ -510,8 +510,8 @@ namespace QFlatIpcTest
             }
 
             // Pulses and a message held before Start go out in arrival order after it, ahead of a later pulse.
-            using (Channel channel = Channel.Create("qflat-ipc-x-order"))
-            using (Connection connection = Connection.Open("qflat-ipc-x-order"))
+            using (Channel channel = Channel.Create("qclr-ipc-x-order"))
+            using (Connection connection = Connection.Open("qclr-ipc-x-order"))
             {
                 _order = "";
                 channel.PulseReceived += OnOrderPulse;
@@ -536,8 +536,8 @@ namespace QFlatIpcTest
             }
 
             // Disposing a channel that never started fails the waiting sender with EBADF.
-            using (Channel channel = Channel.Create("qflat-ipc-x-unstarted"))
-            using (Connection connection = Connection.Open("qflat-ipc-x-unstarted"))
+            using (Channel channel = Channel.Create("qclr-ipc-x-unstarted"))
+            using (Connection connection = Connection.Open("qclr-ipc-x-unstarted"))
             {
                 channel.MessageReceived += OnMessage;
                 Thread helper = SendFromHelper(connection, Message(TypeEcho, 32));
@@ -549,8 +549,8 @@ namespace QFlatIpcTest
             }
 
             // Dispose returns at once; the send in progress still completes, and later sends fail.
-            using (Channel channel = Channel.Create("qflat-ipc-x-late"))
-            using (Connection connection = Connection.Open("qflat-ipc-x-late"))
+            using (Channel channel = Channel.Create("qclr-ipc-x-late"))
+            using (Connection connection = Connection.Open("qclr-ipc-x-late"))
             {
                 channel.MessageReceived += OnLateMessage;
                 channel.Start();
@@ -568,8 +568,8 @@ namespace QFlatIpcTest
             }
 
             // Overlapping sends on one connection each get their own reply.
-            using (Channel channel = Channel.Create("qflat-ipc-x-many"))
-            using (Connection connection = Connection.Open("qflat-ipc-x-many"))
+            using (Channel channel = Channel.Create("qclr-ipc-x-many"))
+            using (Connection connection = Connection.Open("qclr-ipc-x-many"))
             {
                 channel.MessageReceived += OnMessage;
                 channel.Start();
@@ -745,9 +745,9 @@ namespace QFlatIpcTest
         // Steps 2, 3 and 5: the external clients drive these channels until a DONE message.
         private static void Serve()
         {
-            using (Channel closeChannel = Channel.Create("qflat-ipc-close"))
-            using (Channel fixedChannel = Channel.Create("qflat-ipc-fixed", ChannelOptions.FixedPriority))
-            using (Channel channel = Channel.Create("qflat-ipc"))
+            using (Channel closeChannel = Channel.Create("qclr-ipc-close"))
+            using (Channel fixedChannel = Channel.Create("qclr-ipc-fixed", ChannelOptions.FixedPriority))
+            using (Channel channel = Channel.Create("qclr-ipc"))
             {
                 closeChannel.MessageReceived += OnCloseMessage;
                 fixedChannel.MessageReceived += OnMessage;
@@ -964,7 +964,7 @@ namespace QFlatIpcTest
         // Debug.WriteLine prints nothing on Mono without a debugger.
         private static void Print(string line)
         {
-#if QFLAT_MONO
+#if QCLR_MONO
             Console.WriteLine(line);
 #else
             Debug.WriteLine(line);

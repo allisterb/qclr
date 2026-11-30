@@ -6,10 +6,10 @@
 //   idle socket): a wait that times out is never early, nor more than LateLimitMs late (a wait that keeps restarting);
 // - pipe, socket: a writer streams a known byte pattern with pauses, the reader must read it intact;
 // - apipe, asocket: the same with async I/O, four streams at once, reconnecting every 250 ms; this exercises .NET's
-//   socket engine and its native event port (qflat's ionotify port on QNX), and any async step that stalls fails;
+//   socket engine and its native event port (QCLR's ionotify port on QNX), and any async step that stalls fails;
 // - aping, apipeping: async ping-pong over sockets and pipe pairs, where any lost wakeup stalls;
 // - process: /bin/sh -c "exit 3" must report exit code 3.
-// Configured by QFLAT_EINTR=SECONDS[,CHECKS] (default 20, all checks; CHECKS is a :-separated subset). Prints one
+// Configured by QCLR_EINTR=SECONDS[,CHECKS] (default 20, all checks; CHECKS is a :-separated subset). Prints one
 // [EINTR] line per check and exits 1 if any failed, or if the GC ran fewer than SECONDS times. Built and run by
 // tools/mono_eintr.py.
 using System;
@@ -23,7 +23,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace QFlatEintrProbe
+namespace QClrEintrProbe
 {
     public static class Program
     {
@@ -63,7 +63,7 @@ namespace QFlatEintrProbe
 
         public static int Main()
         {
-            var cfg = (Environment.GetEnvironmentVariable("QFLAT_EINTR") ?? "20").Split(',');
+            var cfg = (Environment.GetEnvironmentVariable("QCLR_EINTR") ?? "20").Split(',');
             int seconds = int.Parse(cfg[0]);
             var all = new Dictionary<string, Action<Result>>
             {
@@ -252,7 +252,7 @@ namespace QFlatEintrProbe
             w.Join();
         }
 
-        // Async I/O goes through .NET's socket engine (SocketAsyncEngine and the native event port; on QNX qflat's
+        // Async I/O goes through .NET's socket engine (SocketAsyncEngine and the native event port; on QNX QCLR's
         // ionotify port). Several streams run at once and each reconnects every SessionMs, so registrations of reused
         // fds are covered too. Any step that stalls for Stall fails the check: the engine lost a wakeup.
         private const int AsyncStreamCount = 4, SessionMs = 250;

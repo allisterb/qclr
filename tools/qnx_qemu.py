@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a qflat QNX 8 test image under QEMU on a Linux host, headless, bridged onto the LAN.
+"""Run a QCLR QNX 8 test image under QEMU on a Linux host, headless, bridged onto the LAN.
 
 Usage: python3 -I qnx_qemu.py {start|stop|status} [--dir DIR] [--bridge br0] [--ram 2G] [--cpus 2]
 

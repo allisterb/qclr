@@ -1,4 +1,4 @@
-namespace QFlat.Qnx
+namespace QClr.Qnx
 {
     /// <summary>Channel creation options.</summary>
     public enum ChannelOptions

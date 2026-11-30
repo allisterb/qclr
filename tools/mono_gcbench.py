@@ -11,14 +11,14 @@ Usage: python -I tools/mono_gcbench.py --host HOST --known-hosts FILE --pack DIR
 Each config runs twice per rep:
 - plain, for the Timer thread's wake-up lateness (the figure to compare);
 - with the GC log (MONO_LOG_MASK=gc), for the stop-the-world time of every pause: SGen's "stw" field, or the
-  GC_BOEHM_STW lines qflat's Boehm glue logs. Its lateness is perturbed by the logging.
+  GC_BOEHM_STW lines QCLR's Boehm glue logs. Its lateness is perturbed by the logging.
 PARAMS is a MONO_GC_PARAMS value, or "-" for none. On a Boehm build (--build name containing "boehm") only "-" and
 incremental[=<budget us>] are accepted, and an incremental run must print the glue's [MONO_BOEHM] confirmation. A run
 fails if SGen warns about MONO_GC_PARAMS (it would silently use a default) or the probe's integrity check fails.
 Results, with run.json, go to <out>/gcbench/<timestamp>/. Default shape 2,140000,300 is nf_gcbench's probe40
 (linked, 140,000 keys, 300 samples of 100 ms).
 
-Thread priorities: qflat's Mono maps ThreadPriority around the process's priority on QNX (Normal = that priority,
+Thread priorities: QCLR's Mono maps ThreadPriority around the process's priority on QNX (Normal = that priority,
 normally 10; Highest = +2), so the Timer (Highest) runs at 12 and the Hammer (Normal) and Mono's own threads at 10.
 Results from before 2026-11-17 used upstream's mapping (Timer 253, Hammer 127; see ADR 0001). On SGen, gen1 and gen2 both count major collections. Under Boehm, GC signals cut
 Thread.Sleep short on QNX (no SA_RESTART), so lateness can be negative and only p99 and max are meaningful.
@@ -29,12 +29,12 @@ from xml.sax.saxutils import escape
 
 REPO = Path(__file__).resolve().parent.parent
 SOURCE = REPO / "tests" / "monogc" / "MonoGcStress.cs"
-MARKER = "<!-- written by qflat tools/mono_gcbench.py -->"
+MARKER = "<!-- written by QCLR tools/mono_gcbench.py -->"
 DEFAULT_CONFIGS = ["default=-", "serial=major=marksweep", "conc=major=marksweep-conc",
                    "conc-par=major=marksweep-conc-par", "balanced=mode=balanced", "pause5=mode=pause:5"]
 DEFAULT_BOEHM_CONFIGS = ["stw=-", "inc500=incremental=500"]
 BOEHM_PARAMS = re.compile(r"-|incremental(=[1-9][0-9]*)?")
-# qflat's Boehm glue: one line per stop-the-world pause, suspend to restart (comparable to SGen's "stw").
+# QCLR's Boehm glue: one line per stop-the-world pause, suspend to restart (comparable to SGen's "stw").
 BOEHM_STW = re.compile(r"GC_BOEHM_STW: \((stw|incremental)-mode\) stw ([0-9.]+)ms")
 INTEGRITY_OK = "[STRESS] integrity ok"
 # Large class libraries the probe does not use: the QEMU guest's /tmp (61 MB) cannot hold the whole set.
@@ -77,6 +77,12 @@ def fail(msg):
     sys.exit(f"mono_gcbench: {msg}")
 
 
+def written_by(path, marker):
+    """Whether path carries marker, or its form from before the rename (task 0009), when it said qflat."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return marker in text or marker.replace("QCLR", "qflat") in text
+
+
 def msbuild_path(p):
     return escape(str(p)).replace("%", "%25").replace(";", "%3B").replace("$", "%24").replace("@", "%40")
 
@@ -95,7 +101,7 @@ def build(work, source=SOURCE, name="gcstress"):
     for file, text in ((f"{name}.csproj", CSPROJ.format(marker=MARKER, source=msbuild_path(source), name=name)),
                        ("nuget.config", NUGET_CONFIG)):
         f = work / file
-        if f.exists() and MARKER not in f.read_text(encoding="utf-8", errors="replace"):
+        if f.exists() and not written_by(f, MARKER):
             fail(f"{f} exists and was not written by this tool")
         f.write_text(text, encoding="utf-8")
     r = subprocess.run(["dotnet", "build", "-c", "Release", "-o", str(work / "out"), "-nologo", "-v", "q",
@@ -196,7 +202,7 @@ def main():
     for name, params in configs:
         for rep in range(a.reps):
             for logged in (False, True):
-                env = [f"QFLAT_PROBE={a.shape}"] + ([f"MONO_GC_PARAMS={params}"] if params != "-" else [])
+                env = [f"QCLR_PROBE={a.shape}"] + ([f"MONO_GC_PARAMS={params}"] if params != "-" else [])
                 if logged:
                     env += ["MONO_LOG_LEVEL=debug", "MONO_LOG_MASK=gc"]
                 cmd = [sys.executable, "-I", str(REPO / "tools" / "mono_qnx_run.py"), "--host", a.host,

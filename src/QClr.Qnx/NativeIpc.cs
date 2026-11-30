@@ -1,9 +1,9 @@
 using System.Runtime.CompilerServices;
 
-namespace QFlat.Qnx
+namespace QClr.Qnx
 {
     /// <summary>
-    /// The natives (ext/nf-interpreter/src/QFlat.Qnx). Handles are positive; errors come back as QNX errno values,
+    /// The natives (ext/nf-interpreter/src/QClr.Qnx). Handles are positive; errors come back as QNX errno values,
     /// negated where the result is otherwise a handle.
     /// </summary>
     internal static class NativeIpc

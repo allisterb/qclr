@@ -1,4 +1,4 @@
-// qflat: stands in for the Microsoft.Diagnostics.NETCore.Client and Microsoft.Diagnostics.Runtime (ClrMD) packages when
+// qclr: stands in for the Microsoft.Diagnostics.NETCore.Client and Microsoft.Diagnostics.Runtime (ClrMD) packages when
 // tools/mono_libtests.py compiles arcade's Microsoft.DotNet.RemoteExecutor from source. RemoteExecutor uses them only to
 // collect a dump and thread stacks from a timed-out child process, inside try/catch; these throw, so that collection
 // is skipped. Only the members RemoteInvokeHandle.cs uses exist.
@@ -11,7 +11,7 @@ namespace Microsoft.Diagnostics.NETCore.Client
 
     public sealed class DiagnosticsClient
     {
-        public DiagnosticsClient(int processId) => throw new NotSupportedException("no diagnostics client in qflat's test build");
+        public DiagnosticsClient(int processId) => throw new NotSupportedException("no diagnostics client in QCLR's test build");
 
         public void WriteDump(DumpType dumpType, string dumpPath, bool logDumpGeneration = false) => throw new NotSupportedException();
     }
@@ -33,7 +33,7 @@ namespace Microsoft.Diagnostics.Runtime
     {
         DataTarget() { }
 
-        public static DataTarget CreateSnapshotAndAttach(int processId) => throw new NotSupportedException("no ClrMD in qflat's test build");
+        public static DataTarget CreateSnapshotAndAttach(int processId) => throw new NotSupportedException("no ClrMD in QCLR's test build");
 
         public IEnumerable<ClrInfo> ClrVersions => throw new NotSupportedException();
 

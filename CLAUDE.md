@@ -1,13 +1,15 @@
-# qflat
+# QCLR
 
 ## About this project
-qflat is a C# compiler and runtime library for QNX that allows developers to use C# to write applications for the QNX realtime operating system. 
+QCLR is a C# compiler and runtime library for QNX that allows developers to use C# to write applications for the QNX realtime operating system. 
 It is inspired by the [bflat](https://github.com/bflattened/bflat) compiler, and uses .NET's Roslyn and NativeAOT compilers and the nanoFramework interpreter to allow developers to create native
 QNX programs using C# and IDEs like Visual Studio.
 
-qflat is MIT-licensed. bflat's source (including zerolib) is AGPL-3.0 and is kept under `reference/` for study only: never copy its code into `src/`, `ext/` or `tools/`.
+QCLR was called qflat until 2026-11-29; the repo folder and some host paths (`D:/qflat-*`, `~/.ssh/qflat_qnx_vm`) keep the old name.
 
-qflat is an entry into the QNX Global Hackathon: https://qnx.devpost.com/.
+QCLR is MIT-licensed. bflat's source (including zerolib) is AGPL-3.0 and is kept under `reference/` for study only: never copy its code into `src/`, `ext/` or `tools/`.
+
+QCLR is an entry into the QNX Global Hackathon: https://qnx.devpost.com/.
 
 ## Project guardrails
 - **Use Python or PowerShell or Perl for scripting instead of Bash to avoid issues with escaping and quoting which can cause accidental deletions**
@@ -61,9 +63,9 @@ qflat is an entry into the QNX Global Hackathon: https://qnx.devpost.com/.
 
 ## Repository layout
 - `src/`
-  - `src/qflat.Runtime` — base library: common functionality and abstractions such as logging.
+  - `src/QClr.Runtime` — base library: common functionality and abstractions such as logging.
 - `ext/` — external library code.
-    - `ext/nf-interpreter`, `ext/metadata-processor` - our nanoFramework forks (branch `qflat`)
+    - `ext/nf-interpreter`, `ext/metadata-processor` - our nanoFramework forks (branch `qclr`)
     - `ext/CoreLibrary` - upstream nanoFramework class library and tests (pinned)
 - `tests/` — unit and integration test projects.
 - `tools/` — standard-library Python helper scripts (codepoint scan, NuGet vetting, nanoCLR QNX build, MetadataProcessor parity); see `tools/README.md`.
@@ -85,7 +87,7 @@ Delegation rules:
 
 ## Architect workflow
 
-You are the lead architect and developer for qflat.
+You are the lead architect and developer for QCLR.
 1. **Understand.** Read the relevant code, `CLAUDE.md`, and any pertinent
    `reference/` material. State assumptions and proceed rather than over-asking.
 2. **Integrate & verify.** Ensure `test-engineer` covered new non-UI behavior,

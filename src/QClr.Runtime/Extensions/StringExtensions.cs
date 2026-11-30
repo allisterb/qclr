@@ -4,7 +4,7 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 
-namespace QFlat
+namespace QClr
 {
     public static class StringExtensions
     {

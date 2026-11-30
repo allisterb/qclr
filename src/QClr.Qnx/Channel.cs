@@ -1,7 +1,7 @@
 using System;
 using System.Threading;
 
-namespace QFlat.Qnx
+namespace QClr.Qnx
 {
     /// <summary>
     /// A QNX channel that receives pulses and messages. After <see cref="Start"/>, a managed thread (priority Highest)
@@ -75,7 +75,7 @@ namespace QFlat.Qnx
             }
 
             Channel channel = new Channel(result, name, options, ids[0], ids[1]);
-#if QFLAT_MONO
+#if QCLR_MONO
             channel.thread = new Thread(channel.Run) { IsBackground = true, Priority = ThreadPriority.Highest };
             channel.thread.Start();
 #endif
@@ -88,7 +88,7 @@ namespace QFlat.Qnx
         {
             lock (sync)
             {
-#if QFLAT_MONO
+#if QCLR_MONO
                 if (started || disposed)
                 {
                     throw new InvalidOperationException();
@@ -106,7 +106,7 @@ namespace QFlat.Qnx
                 thread.Start();
 #endif
             }
-#if QFLAT_MONO
+#if QCLR_MONO
 
             // The receive thread delivers what it holds once it returns from its current receive.
             NativeIpc.Wake(_handle);
@@ -139,7 +139,7 @@ namespace QFlat.Qnx
                 {
                     return;
                 }
-#if QFLAT_MONO
+#if QCLR_MONO
 
                 // Before Start, keep receiving (system messages, unblocks) and hold the application's items; after it,
                 // deliver the held ones first. Dispose fails held messages with EBADF.
@@ -188,7 +188,7 @@ namespace QFlat.Qnx
             }
         }
 
-#if QFLAT_MONO
+#if QCLR_MONO
         // A copy of the header, with the kind after it. Beyond MaxHeldPulses, the oldest held pulse is dropped and
         // counted, as nanoCLR's native queue does.
         private void Hold(int kind, long[] header)
@@ -277,8 +277,8 @@ namespace QFlat.Qnx
         private readonly object sync = new object();
         private Thread thread;
         private bool disposed;
-#if QFLAT_MONO
-        // nanoCLR's field layout is part of its native contract hash: Mono-only fields go last, under QFLAT_MONO.
+#if QCLR_MONO
+        // nanoCLR's field layout is part of its native contract hash: Mono-only fields go last, under QCLR_MONO.
         private const int MaxHeldPulses = 1024;
         private volatile bool started;
 

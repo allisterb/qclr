@@ -1,4 +1,4 @@
-"""Build qflat's GC latency probe (tests/gcstress/GcStress.cs) and run it on a QNX target over SSH, comparing GC
+"""Build QCLR's GC latency probe (tests/gcstress/GcStress.cs) and run it on a QNX target over SSH, comparing GC
 configurations of posix nanoCLR builds in alternating repetitions, and summarise the GC lines the runs print.
 
 Usage:
@@ -14,7 +14,7 @@ run: generates the probe's Config class, compiles the probe with the .NET SDK's 
   Directory.Build.* file is imported and nothing is restored from NuGet.
   Each --config is a label, a posix nanoCLR build directory with bin/ and lib/ (a plain name resolves under
   ext/nf-interpreter/build/), and NANOCLR_* settings. Every repetition runs each config in turn, so drift on the
-  target spreads over all of them. A run is copied to /tmp/qflat-gcbench on the target (SSH key --identity, host keys
+  target spreads over all of them. A run is copied to /tmp/qclr-gcbench on the target (SSH key --identity, host keys
   pinned by --known-hosts), started detached at priority 9 (below sshd) under `timeout -s KILL` (the tool refuses
   to start one while another nanoCLR runner is running there), polled until it
   exits, and saved as <config>-<rep>.txt in a new folder under <work>/runs. run.json there records the settings, the
@@ -52,9 +52,9 @@ FORK = REPO / "ext" / "nf-interpreter"
 BUILDS = FORK / "build"
 DEFAULT_MDP = (REPO / "ext" / "metadata-processor" / "MetadataProcessor.Console.Net" / "bin" / "Release" / "net10.0"
                / "nanoFramework.Tools.MetadataProcessor.dll")
-DEFAULT_WORK = Path(tempfile.gettempdir()) / "qflat-gcbench"
-REMOTE = "/tmp/qflat-gcbench"
-WORK_MARKER = "<!-- written by qflat tools/nf_gcbench.py -->"
+DEFAULT_WORK = Path(tempfile.gettempdir()) / "qclr-gcbench"
+REMOTE = "/tmp/qclr-gcbench"
+WORK_MARKER = "<!-- written by QCLR tools/nf_gcbench.py -->"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")
 RUNNER = "nanoFramework.nanoCLR.test"
@@ -117,7 +117,9 @@ def check_work(work):
     if work == REPO or REPO in work.parents:
         fail(f"--work must be outside the repository ({work})")
     config = work / "nuget.config"
-    if config.exists() and WORK_MARKER not in config.read_text(encoding="utf-8", errors="replace"):
+    text = config.read_text(encoding="utf-8", errors="replace") if config.exists() else None
+    # Before the rename (task 0009) the marker said qflat.
+    if text is not None and not any(m in text for m in (WORK_MARKER, WORK_MARKER.replace("QCLR", "qflat"))):
         fail(f"{config} exists and was not written by this tool")
     return work
 
@@ -156,7 +158,7 @@ def build_probe(a, work):
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     config = out / "Config.cs"
-    config.write_text("namespace QFlatGcStress\n{\n    internal static class Config\n    {\n"
+    config.write_text("namespace QClrGcStress\n{\n    internal static class Config\n    {\n"
                       f"        internal const int Mode = {MODES[a.mode]};\n"
                       f"        internal const int KeySpace = {a.key_space};\n"
                       f"        internal const int Samples = {a.samples};\n"

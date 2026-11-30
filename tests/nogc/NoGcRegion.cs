@@ -1,6 +1,6 @@
-// GcPolicy test for nanoCLR on QNX: no-GC regions, statistics and run-time profiles (qflat
+// GcPolicy test for nanoCLR on QNX: no-GC regions, statistics and run-time profiles (QCLR
 // docs/internal/agent/tasks/0003-no-gc-region.md and 0004-gc-stats-and-policy-api.md). Runs under nanoCLR,
-// built against nanoFramework's mscorlib and QFlat.Device by tools/nf_nogc_test.py, which reads the "[NOGC]" lines:
+// built against nanoFramework's mscorlib and QClr.Device by tools/nf_nogc_test.py, which reads the "[NOGC]" lines:
 //   [NOGC] check name=<check> pass=<0|1> <details>
 //   [NOGC] summary pass=<n> fail=<n>
 // A churn thread allocates throughout, so outside a region GC work runs every few milliseconds. Region checks print
@@ -9,9 +9,9 @@
 using System;
 using System.Diagnostics;
 using System.Threading;
-using QFlat.Device;
+using QClr.Device;
 
-namespace QFlatNoGcTest
+namespace QClrNoGcTest
 {
     public static class Program
     {

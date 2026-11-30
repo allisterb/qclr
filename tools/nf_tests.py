@@ -16,7 +16,7 @@ build: reads each .nfproj under ext/CoreLibrary/Tests (pinned submodule) and com
   and nothing is restored from NuGet. Compiled as Debug with DEBUG;TRACE and C# 13 where a project names no
   version (or names default/latest), matching CoreLibrary's own language version.
 run: copies the runner (--nanoclr: a posix nanoCLR build dir with bin/ and lib/) and the .pe files to
-  /tmp/qflat-nftests on the target (SSH key --identity, default ~/.ssh/qflat_qnx_vm; host keys pinned by
+  /tmp/qclr-nftests on the target (SSH key --identity, default ~/.ssh/qflat_qnx_vm; host keys pinned by
   --known-hosts), runs each suite as mscorlib + TestFramework + suite + launcher, killed after --timeout
   seconds (--heap and --env set NANOCLR_* environment variables for the runner), and parses the launcher's "Test passed|failed|skipped,<name>,<detail>" lines. Per-suite logs and
   results.json go to <work>/results, with the run's runner, --heap and --env in run.json beside it; with
@@ -37,7 +37,7 @@ TESTS = REPO / "ext" / "CoreLibrary" / "Tests"
 DEFAULT_MDP = (REPO / "ext" / "metadata-processor" / "MetadataProcessor.Console.Net" / "bin" / "Release" / "net10.0"
                / "nanoFramework.Tools.MetadataProcessor.dll")
 DEFAULT_NANOCLR = REPO / "ext" / "nf-interpreter" / "build" / "posix-qnx-x86_64"
-DEFAULT_WORK = Path(tempfile.gettempdir()) / "qflat-nftests"
+DEFAULT_WORK = Path(tempfile.gettempdir()) / "qclr-nftests"
 NS = "{http://schemas.microsoft.com/developer/msbuild/2003}"
 FRAMEWORK = ("TestFramework", "UnitTestLauncher")  # built first, in this order
 ALLOWED_ITEMS = {"Compile", "ProjectReference", "ProjectCapability", "None"}
@@ -52,8 +52,8 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")  # suite folders, assembly name
 LANG = re.compile(r"\d+(\.\d+)?")
 LANG_VERSION = "13.0"
 RESULT = re.compile(r"^Test (passed|failed|skipped),([^,]*),(.*)$")
-REMOTE = "/tmp/qflat-nftests"
-WORK_MARKER = "<!-- written by qflat tools/nf_tests.py -->"
+REMOTE = "/tmp/qclr-nftests"
+WORK_MARKER = "<!-- written by QCLR tools/nf_tests.py -->"
 STATUS_RANK = {"ran": 0, "no-results": 1, "incomplete": 2, "timeout": 3, "ssh-error": 4, None: 5}
 CHILD_ENV = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="1",
                  DOTNET_NOLOGO="1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1")
@@ -184,7 +184,9 @@ def check_work(work):
     if work == REPO or REPO in work.parents:
         fail(f"--work must be outside the repository ({work})")
     config = work / "nuget.config"
-    if config.exists() and WORK_MARKER not in config.read_text(encoding="utf-8", errors="replace"):
+    text = config.read_text(encoding="utf-8", errors="replace") if config.exists() else None
+    # Before the rename (task 0009) the marker said qflat.
+    if text is not None and not any(m in text for m in (WORK_MARKER, WORK_MARKER.replace("QCLR", "qflat"))):
         fail(f"{config} exists and was not written by this tool")
     return work
 

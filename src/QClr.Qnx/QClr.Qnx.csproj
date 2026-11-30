@@ -1,14 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- QFlat.Qnx: QNX message passing (channels, pulses, messages, connections) for nanoCLR on QNX. A nanoFramework
+  <!-- QClr.Qnx: QNX message passing (channels, pulses, messages, connections) for nanoCLR on QNX. A nanoFramework
        assembly: compiled by Roslyn against nanoFramework's mscorlib.dll (pass -p:NfMscorlib=<path to mscorlib.dll>),
        then converted to a .pe by the MetadataProcessor, which also generates the native stubs
-       (ext/nf-interpreter/src/QFlat.Qnx). tools/nf_qnx_ipc_test.py builds it. -->
+       (ext/nf-interpreter/src/QClr.Qnx). tools/nf_qnx_ipc_test.py builds it. -->
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <TargetFramework>net10.0</TargetFramework>
-    <AssemblyName>QFlat.Qnx</AssemblyName>
-    <RootNamespace>QFlat.Qnx</RootNamespace>
+    <AssemblyName>QClr.Qnx</AssemblyName>
+    <RootNamespace>QClr.Qnx</RootNamespace>
     <NoStdLib>true</NoStdLib>
     <NoConfig>true</NoConfig>
     <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
@@ -30,7 +30,7 @@
     </Reference>
   </ItemGroup>
 
-  <Target Name="QFlatRequireMscorlib" BeforeTargets="ResolveAssemblyReferences">
+  <Target Name="QClrRequireMscorlib" BeforeTargets="ResolveAssemblyReferences">
     <Error Condition="'$(NfMscorlib)' == '' or !Exists('$(NfMscorlib)')"
            Text="Pass -p:NfMscorlib=&lt;path to nanoFramework mscorlib.dll&gt;." />
   </Target>

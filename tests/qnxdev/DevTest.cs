@@ -2,21 +2,21 @@
 //   [DEV] check name=<name> pass=<0|1> <details>
 //   [DEV] measure name=<name> n=<n> median_us=<x> p99_us=<x> max_us=<x>
 //   [DEV] summary pass=<n> fail=<n>
-// Against tools/qnx-i2c/fake_i2c.c at /dev/qflat-i2c-fake: I2cDevice and the Robot HAT driver. With a GPIO driver at
+// Against tools/qnx-i2c/fake_i2c.c at /dev/qclr-i2c-fake: I2cDevice and the Robot HAT driver. With a GPIO driver at
 // /dev/io-gpio0 (the Pi): GpioPin on the ACT LED (GPIO 42, an output) and GPIO 18 (a free input), and a Motor whose
 // direction pin is the LED. With /dev/i2c1: the real bus, read-only (a NACK at 0x14, or the fitted HAT's ADC).
 
 using System;
 using System.Diagnostics;
 using System.Threading;
-using QFlat.Devices;
-using QFlat.Qnx;
+using QClr.Devices;
+using QClr.Qnx;
 
-namespace QFlatDevTest
+namespace QClrDevTest
 {
     public static class Program
     {
-        private const string FakePath = "/dev/qflat-i2c-fake";
+        private const string FakePath = "/dev/qclr-i2c-fake";
         private const string BusPath = "/dev/i2c1";
         private const int Hat = 0x14;
         private const int LedPin = 42;
@@ -65,7 +65,7 @@ namespace QFlatDevTest
 
         private static void CheckI2c()
         {
-            Report("i2c_open_missing", ErrnoOf(() => I2cDevice.Open("/dev/qflat-no-such-i2c", Hat)) == ENOENT, "");
+            Report("i2c_open_missing", ErrnoOf(() => I2cDevice.Open("/dev/qclr-no-such-i2c", Hat)) == ENOENT, "");
             string message = MessageOf(() => I2cDevice.Open(9, Hat));
             Report("i2c_open_bus_number", ErrnoOf(() => I2cDevice.Open(9, Hat)) == ENOENT
                 && message.IndexOf("/dev/i2c9") >= 0, "message=" + message);
@@ -410,7 +410,7 @@ namespace QFlatDevTest
                 return;
             }
 
-            Report("gpio_open_missing", ErrnoOf(() => GpioPin.Open("/dev/qflat-no-gpio", 0, LedPin, GpioPinMode.Input))
+            Report("gpio_open_missing", ErrnoOf(() => GpioPin.Open("/dev/qclr-no-gpio", 0, LedPin, GpioPinMode.Input))
                 == ENOENT, "");
             Expect("gpio_args_path", Throws(() => GpioPin.Open(null, 0, 1, GpioPinMode.Input)), "ArgumentNullException");
             Expect("gpio_args_pin", Throws(() => GpioPin.Open(-1, GpioPinMode.Input)), "ArgumentOutOfRangeException");
@@ -694,7 +694,7 @@ namespace QFlatDevTest
         // Debug.WriteLine prints nothing on Mono without a debugger.
         private static void Print(string line)
         {
-#if QFLAT_MONO
+#if QCLR_MONO
             Console.WriteLine(line);
 #else
             Debug.WriteLine(line);

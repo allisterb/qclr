@@ -1,4 +1,4 @@
-﻿namespace QFlat.Tests;
+﻿namespace QClr.Tests;
 
 using Microsoft.Extensions.Configuration;
 using System;
@@ -11,7 +11,7 @@ public class TestsRuntime : Runtime
 {
     static TestsRuntime()
     {
-        Runtime.WithFileAndConsoleLogging("QFlat", "Tests", true);
+        Runtime.WithFileAndConsoleLogging("QClr", "Tests", true);
         config = LoadConfigFile(Path.Combine(AssemblyLocation, "testappsettings.json"));
     }
 

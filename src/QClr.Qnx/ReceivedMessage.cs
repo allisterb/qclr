@@ -1,6 +1,6 @@
 using System;
 
-namespace QFlat.Qnx
+namespace QClr.Qnx
 {
     /// <summary>
     /// A message received on a channel. Its sender stays blocked until <see cref="Reply(byte[])"/> or

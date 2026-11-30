@@ -1,4 +1,4 @@
-// qflat's GC latency probe for nanoCLR, modelled on PTC's GCStress as described in the Perc white paper (rev. 1.2):
+// QCLR's GC latency probe for nanoCLR, modelled on PTC's GCStress as described in the Perc white paper (rev. 1.2):
 // a highest-priority Timer thread sleeps 100 ms per sample and records how late it wakes, while a normal-priority
 // Hammer thread churns a cache of random keys to byte arrays of 0-255 bytes. Written from the paper's prose; no PTC
 // code. Built and run by tools/nf_gcbench.py, which generates the Config class below for each probe shape:
@@ -15,7 +15,7 @@ using System.Threading;
 
 [assembly: AssemblyVersion("1.0.0.0")]
 
-namespace QFlatGcStress
+namespace QClrGcStress
 {
     public sealed class Entry
     {

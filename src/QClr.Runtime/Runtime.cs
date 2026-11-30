@@ -1,4 +1,4 @@
-namespace QFlat;
+namespace QClr;
 
 using System;
 using System.Diagnostics;
@@ -44,7 +44,7 @@ public abstract class Runtime
 
     public static string PathSeparator { get; } = Environment.OSVersion.Platform == PlatformID.Win32NT ? "\\" : "/";
 
-    public static string ToolName { get; set; } = "QFlat";
+    public static string ToolName { get; set; } = "QCLR";
         
     public static string LogName { get; set; } = "BASE";
     
@@ -52,7 +52,7 @@ public abstract class Runtime
 
     public static string AppDataDir => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
-    public static string CamelDir => Path.Combine(AppDataDir, "QFlat");
+    public static string CamelDir => Path.Combine(AppDataDir, "QClr");
 
     // Random.Shared is thread-safe; a plain 'new Random()' instance is not, and this is shared statically
     // across all environments/toolkits which may execute concurrently.

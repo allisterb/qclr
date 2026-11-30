@@ -19,7 +19,7 @@ feeds, so this tool builds the tests itself, from nuget.org packages and source:
     them, fetched the same way into <out>/runtime-assets-src: every file is checked against its git blob, and the files
     taken are the package's content files. A CoreCLR run gets a copy in its app folder. On QNX they go on a RAM disk
     for the run (a qnx6 file system, made with the SDP's mkqnx6fs, hence --sdp, on a /dev/shmem file served by
-    devb-loopback, mounted at /qflat-testdata), linked into the app folder; those suites' TMPDIR is on it too;
+    devb-loopback, mounted at /qclr-testdata), linked into the app folder; those suites' TMPDIR is on it too;
   - TestUtilities and each test suite are runtime's own projects: `dotnet msbuild -getItem` evaluates them with
     tests/monolibtests/LibTests.Eval.props standing in for runtime's Directory.Build.props, and the SDK's csc compiles
     the evaluated sources against the .NET 10 reference pack (with its source generators). A project that targets
@@ -76,8 +76,8 @@ ASSETS = "https://github.com/dotnet/runtime-assets"
 TESTDATA = ("System.IO.Compression.TestData", "System.Formats.Tar.TestData")
 # On the QNX guest the data lives on a RAM disk (its /tmp partition is too small): a /dev/shmem file served by
 # devb-loopback as /dev/<GUEST_DEV>0, formatted qnx6 with the SDP's mkqnx6fs, mounted at GUEST_DATA for the run.
-GUEST_DATA, GUEST_IMAGE, GUEST_DEV = "/qflat-testdata", "/dev/shmem/qflat-testdata.img", "qflattd"
-GUEST_MKFS = "/tmp/qflat-mkqnx6fs"  # /dev/shmem cannot execute
+GUEST_DATA, GUEST_IMAGE, GUEST_DEV = "/qclr-testdata", "/dev/shmem/qclr-testdata.img", "qclrtd"
+GUEST_MKFS = "/tmp/qclr-mkqnx6fs"  # /dev/shmem cannot execute
 GUEST_TMP = f"{GUEST_DATA}/tmp"  # TMPDIR for suites with data, which extract archives
 SUITES = {  # name: test project, relative to src/libraries
     "System.Linq": "System.Linq/tests/System.Linq.Tests.csproj",

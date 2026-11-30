@@ -46,7 +46,7 @@ IL_TESTS = ["iltests"]
 IL_REWRITES = {"iltests": [(r"\((Tests/R1_class\b)", r"(class \1", 2),
                            (r"\bclass (FLSharedKeys\b)", r"valuetype \1", 3),
                            (r"(\bint32 return_1_noinline \(\)[^{]*\{\s*)\.maxstack 0\b", r"\1.maxstack 1", 1)]}
-MARKER = "<!-- written by qflat tools/mono_regression.py -->"
+MARKER = "<!-- written by QCLR tools/mono_regression.py -->"
 CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
   {marker}
   <PropertyGroup>
@@ -132,7 +132,7 @@ def build(work, name, kind="Exe", sources=None, references=()):
     for file, text in ((f"{name}.csproj", CSPROJ.format(marker=MARKER, name=name, items=items, kind=kind)),
                        ("nuget.config", NUGET_CONFIG)):
         f = work / file
-        if f.exists() and MARKER not in f.read_text(encoding="utf-8", errors="replace"):
+        if f.exists() and not mono_gcbench.written_by(f, MARKER):
             mono_gcbench.fail(f"{f} exists and was not written by this tool")
         f.write_text(text, encoding="utf-8")
     r = subprocess.run(["dotnet", "build", "-c", "Debug", "-o", str(work / "out"), "-nologo", "-v", "q",

@@ -1,7 +1,7 @@
 // The GcStress latency probe (tests/gcstress/GcStress.cs) for full .NET runtimes (Mono/SGen on QNX), so that their
 // GC can be compared with nanoCLR's: a highest-priority Timer thread sleeps 100 ms per sample and records how late it
 // wakes, while a Hammer thread (default priority) churns a cache of random keys to byte arrays of 0-255 bytes.
-// Configured by QFLAT_PROBE=MODE,KEY_SPACE,SAMPLES[,BURST_OPS,BURST_MS] (modes as in GcStress.cs: 0 spin, 1 flat,
+// Configured by QCLR_PROBE=MODE,KEY_SPACE,SAMPLES[,BURST_OPS,BURST_MS] (modes as in GcStress.cs: 0 spin, 1 flat,
 // 2 linked, 3 timer only). At the end it checks the cache's integrity, to catch a GC freeing live objects. Built and
 // run by tools/mono_gcbench.py.
 using System;
@@ -9,7 +9,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 
-namespace QFlatGcStress
+namespace QClrGcStress
 {
     public sealed class Entry
     {
@@ -35,7 +35,7 @@ namespace QFlatGcStress
 
         public static int Main()
         {
-            var cfg = (Environment.GetEnvironmentVariable("QFLAT_PROBE") ?? "2,140000,300").Split(',');
+            var cfg = (Environment.GetEnvironmentVariable("QCLR_PROBE") ?? "2,140000,300").Split(',');
             int Arg(int i, int dflt) => i < cfg.Length ? int.Parse(cfg[i]) : dflt;
             (mode, keySpace, samples, burstOps, burstMs) = (Arg(0, 2), Arg(1, 140000), Arg(2, 300), Arg(3, 0), Arg(4, 0));
             lateTicks = new long[samples];

@@ -1,7 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 
-namespace QFlat.Device
+namespace QClr.Device
 {
     /// <summary>
     /// Garbage-collector policy for nanoCLR on QNX. A no-GC region suspends all GC work, on every managed thread,

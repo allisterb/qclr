@@ -1,14 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- QFlat.RobotHat: a SunFounder Robot HAT V4 driver (PWM servos and motors, ADC) over QFlat.Qnx's I2cDevice and
-       GpioPin, for nanoCLR. A nanoFramework assembly, like src/QFlat.Qnx: pass -p:NfMscorlib=<mscorlib.dll> and
-       -p:QFlatQnx=<QFlat.Qnx.dll built for nanoFramework>; the MetadataProcessor converts it to a .pe. It has no
-       natives. tools/nf_qnx_dev_test.py builds it; src/QFlat.RobotHat.Mono is the Mono build. -->
+  <!-- QClr.RobotHat: a SunFounder Robot HAT V4 driver (PWM servos and motors, ADC) over QClr.Qnx's I2cDevice and
+       GpioPin, for nanoCLR. A nanoFramework assembly, like src/QClr.Qnx: pass -p:NfMscorlib=<mscorlib.dll> and
+       -p:QClrQnx=<QClr.Qnx.dll built for nanoFramework>; the MetadataProcessor converts it to a .pe. It has no
+       natives. tools/nf_qnx_dev_test.py builds it; src/QClr.RobotHat.Mono is the Mono build. -->
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <TargetFramework>net10.0</TargetFramework>
-    <AssemblyName>QFlat.RobotHat</AssemblyName>
-    <RootNamespace>QFlat.Devices</RootNamespace>
+    <AssemblyName>QClr.RobotHat</AssemblyName>
+    <RootNamespace>QClr.Devices</RootNamespace>
     <NoStdLib>true</NoStdLib>
     <NoConfig>true</NoConfig>
     <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
@@ -28,16 +28,16 @@
     <Reference Include="mscorlib">
       <HintPath>$(NfMscorlib)</HintPath>
     </Reference>
-    <Reference Include="QFlat.Qnx">
-      <HintPath>$(QFlatQnx)</HintPath>
+    <Reference Include="QClr.Qnx">
+      <HintPath>$(QClrQnx)</HintPath>
     </Reference>
   </ItemGroup>
 
-  <Target Name="QFlatRequireReferences" BeforeTargets="ResolveAssemblyReferences">
+  <Target Name="QClrRequireReferences" BeforeTargets="ResolveAssemblyReferences">
     <Error Condition="'$(NfMscorlib)' == '' or !Exists('$(NfMscorlib)')"
            Text="Pass -p:NfMscorlib=&lt;path to nanoFramework mscorlib.dll&gt;." />
-    <Error Condition="'$(QFlatQnx)' == '' or !Exists('$(QFlatQnx)')"
-           Text="Pass -p:QFlatQnx=&lt;path to QFlat.Qnx.dll built from src/QFlat.Qnx&gt;." />
+    <Error Condition="'$(QClrQnx)' == '' or !Exists('$(QClrQnx)')"
+           Text="Pass -p:QClrQnx=&lt;path to QClr.Qnx.dll built from src/QClr.Qnx&gt;." />
   </Target>
 
 </Project>

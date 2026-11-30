@@ -1,14 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- QFlat.Device: device-side API for nanoCLR on QNX (GC policy). A nanoFramework assembly: compiled by Roslyn
+  <!-- QClr.Device: device-side API for nanoCLR on QNX (GC policy). A nanoFramework assembly: compiled by Roslyn
        against nanoFramework's mscorlib.dll (pass -p:NfMscorlib=<path to mscorlib.dll>), then converted to a .pe by
-       the MetadataProcessor, which also generates the native stubs (ext/nf-interpreter/src/QFlat.Device).
+       the MetadataProcessor, which also generates the native stubs (ext/nf-interpreter/src/QClr.Device).
        tools/nf_nogc_test.py builds it. -->
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <TargetFramework>net10.0</TargetFramework>
-    <AssemblyName>QFlat.Device</AssemblyName>
-    <RootNamespace>QFlat.Device</RootNamespace>
+    <AssemblyName>QClr.Device</AssemblyName>
+    <RootNamespace>QClr.Device</RootNamespace>
     <NoStdLib>true</NoStdLib>
     <NoConfig>true</NoConfig>
     <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
@@ -30,7 +30,7 @@
     </Reference>
   </ItemGroup>
 
-  <Target Name="QFlatRequireMscorlib" BeforeTargets="ResolveAssemblyReferences">
+  <Target Name="QClrRequireMscorlib" BeforeTargets="ResolveAssemblyReferences">
     <Error Condition="'$(NfMscorlib)' == '' or !Exists('$(NfMscorlib)')"
            Text="Pass -p:NfMscorlib=&lt;path to nanoFramework mscorlib.dll&gt;." />
   </Target>

@@ -1,4 +1,4 @@
-﻿namespace QFlat;
+﻿namespace QClr;
 
 using System;
 

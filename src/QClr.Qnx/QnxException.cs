@@ -1,6 +1,6 @@
 using System;
 
-namespace QFlat.Qnx
+namespace QClr.Qnx
 {
     /// <summary>A QNX kernel or library call failed.</summary>
     public class QnxException : Exception

@@ -1,10 +1,10 @@
 using System;
 using System.Runtime.InteropServices;
 
-namespace QFlat.Qnx
+namespace QClr.Qnx
 {
     /// <summary>
-    /// Mono's device natives: the internal surface of src/QFlat.Qnx/NativeDevices.cs over libc (open, devctl) and
+    /// Mono's device natives: the internal surface of src/QClr.Qnx/NativeDevices.cs over libc (open, devctl) and
     /// libgpio.so.1. Struct layouts and DCMD values are pinned by tools/qnx-i2c/fake_i2c.c's static asserts.
     /// </summary>
     internal static unsafe class NativeDevices

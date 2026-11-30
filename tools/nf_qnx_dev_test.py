@@ -6,11 +6,11 @@ Usage: python -I tools/nf_qnx_dev_test.py --host HOST --known-hosts FILE --nanoc
                                           [--mono-pack DIR [--mono-libs-pack DIR [--mono-libs-rid RID]]
                                            [--mono-build NAME] [--mono-out DIR]]
 
-Builds QFlat.Qnx (src/QFlat.Qnx, checking its native contract hash against the fork's), QFlat.RobotHat
-(src/QFlat.RobotHat) and tests/qnxdev/DevTest.cs for nanoCLR as nf_qnx_ipc_test.py does, and the fake Robot HAT
+Builds QClr.Qnx (src/QClr.Qnx, checking its native contract hash against the fork's), QClr.RobotHat
+(src/QClr.RobotHat) and tests/qnxdev/DevTest.cs for nanoCLR as nf_qnx_ipc_test.py does, and the fake Robot HAT
 (tools/qnx-i2c/fake_i2c.c) with the SDP's qcc. Copies them, the nanoCLR build and the SDP's libgpio.so.1 to
-/tmp/qflat-dev on the target, starts the fake at /dev/qflat-i2c-fake, and runs DevTest on nanoCLR; with --mono-pack
-also on Mono (src/QFlat.Qnx.Mono, src/QFlat.RobotHat.Mono, staged through mono_qnx_run.py --stage-only). Saves each
+/tmp/qclr-dev on the target, starts the fake at /dev/qclr-i2c-fake, and runs DevTest on nanoCLR; with --mono-pack
+also on Mono (src/QClr.Qnx.Mono, src/QClr.RobotHat.Mono, staged through mono_qnx_run.py --stage-only). Saves each
 run's output under --work, prints the "[DEV]" lines, and exits 1 unless every expected check passed.
 
 What the target has decides the expected checks:
@@ -28,11 +28,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script
 import nf_qnx_ipc_test as ipc  # noqa: E402  (its build, MetadataProcessor and staging helpers)
 
 REPO = ipc.REPO
-HAT_PROJ = REPO / "src" / "QFlat.RobotHat" / "QFlat.RobotHat.csproj"
-HAT_MONO_PROJ = REPO / "src" / "QFlat.RobotHat.Mono" / "QFlat.RobotHat.Mono.csproj"
+HAT_PROJ = REPO / "src" / "QClr.RobotHat" / "QClr.RobotHat.csproj"
+HAT_MONO_PROJ = REPO / "src" / "QClr.RobotHat.Mono" / "QClr.RobotHat.Mono.csproj"
 TEST = REPO / "tests" / "qnxdev" / "DevTest.cs"
 FAKE = REPO / "tools" / "qnx-i2c" / "fake_i2c.c"
-REMOTE = "/tmp/qflat-dev"
+REMOTE = "/tmp/qclr-dev"
 SDP_LIB = {"x86_64": "x86_64", "aarch64": "aarch64le"}
 PATH_ARG = re.compile(r"/[A-Za-z0-9._/-]+")
 
@@ -72,35 +72,35 @@ def build(a, work):
     r = ipc.run_tool(["dotnet", "build", ipc.QNX_PROJ, "-nologo", "-v", "q", "-c", "Release",
                       f"-p:NfMscorlib={mscorlib}", "-o", lib], REPO)
     if r.returncode:
-        fail(f"QFlat.Qnx did not compile: {r.stdout.strip()[-800:]}")
-    out = ipc.mdp(a, work, lib / "QFlat.Qnx.dll", lib / "QFlat.Qnx.pe", {"mscorlib": mscorlib},
-                  ["-generateskeleton", lib / "stubs", "QFlat_Qnx", "QFlat.Qnx", "true"])
+        fail(f"QClr.Qnx did not compile: {r.stdout.strip()[-800:]}")
+    out = ipc.mdp(a, work, lib / "QClr.Qnx.dll", lib / "QClr.Qnx.pe", {"mscorlib": mscorlib},
+                  ["-generateskeleton", lib / "stubs", "QClr_Qnx", "QClr.Qnx", "true"])
     hash_pe = re.search(r"Native contract hash: (0x[0-9A-Fa-f]{8})", out)
-    hash_fork = re.search(r'"QFlat\.Qnx",\s*(0x[0-9A-Fa-f]{8})', ipc.NATIVE_TABLE.read_text(encoding="utf-8-sig"))
+    hash_fork = re.search(r'"QClr\.Qnx",\s*(0x[0-9A-Fa-f]{8})', ipc.NATIVE_TABLE.read_text(encoding="utf-8-sig"))
     if not hash_pe or not hash_fork or hash_pe[1].upper() != hash_fork[1].upper():
-        fail(f"QFlat.Qnx contract hash {hash_pe and hash_pe[1]} does not match the fork's "
+        fail(f"QClr.Qnx contract hash {hash_pe and hash_pe[1]} does not match the fork's "
                  f"{hash_fork and hash_fork[1]}; regenerate the native stubs (-generateskeleton)")
 
     hat = work / "robothat"
     r = ipc.run_tool(["dotnet", "build", HAT_PROJ, "-nologo", "-v", "q", "-c", "Release", f"-p:NfMscorlib={mscorlib}",
-                      f"-p:QFlatQnx={lib / 'QFlat.Qnx.dll'}", "-o", hat], REPO)
+                      f"-p:QClrQnx={lib / 'QClr.Qnx.dll'}", "-o", hat], REPO)
     if r.returncode:
-        fail(f"QFlat.RobotHat did not compile: {r.stdout.strip()[-800:]}")
-    refs = {"mscorlib": mscorlib, "QFlat.Qnx": lib / "QFlat.Qnx.dll"}
-    ipc.mdp(a, work, hat / "QFlat.RobotHat.dll", hat / "QFlat.RobotHat.pe", refs)
-    refs["QFlat.RobotHat"] = hat / "QFlat.RobotHat.dll"
+        fail(f"QClr.RobotHat did not compile: {r.stdout.strip()[-800:]}")
+    refs = {"mscorlib": mscorlib, "QClr.Qnx": lib / "QClr.Qnx.dll"}
+    ipc.mdp(a, work, hat / "QClr.RobotHat.dll", hat / "QClr.RobotHat.pe", refs)
+    refs["QClr.RobotHat"] = hat / "QClr.RobotHat.dll"
     dll = ipc.build_program(work, "devtest", TEST, refs)
     pe = work / "devtest" / "devtest.pe"
     ipc.mdp(a, work, dll, pe, refs)
-    pes = [a.corelib / "mscorlib.pe", lib / "QFlat.Qnx.pe", hat / "QFlat.RobotHat.pe", pe]
+    pes = [a.corelib / "mscorlib.pe", lib / "QClr.Qnx.pe", hat / "QClr.RobotHat.pe", pe]
 
     if a.mono_pack:
         mono_lib = work / "robothat-mono"
         r = ipc.run_tool(["dotnet", "build", HAT_MONO_PROJ, "-nologo", "-v", "q", "-c", "Release", "-o", mono_lib],
                          REPO)
         if r.returncode:
-            fail(f"QFlat.RobotHat for Mono did not compile: {r.stdout.strip()[-800:]}")
-        libs = [mono_lib / "QFlat.Qnx.dll", mono_lib / "QFlat.RobotHat.dll"]
+            fail(f"QClr.RobotHat for Mono did not compile: {r.stdout.strip()[-800:]}")
+        libs = [mono_lib / "QClr.Qnx.dll", mono_lib / "QClr.RobotHat.dll"]
         a.mono_files = [ipc.build_program(work, "devtest", TEST, {p.stem: p for p in libs}, mono=True), *libs]
 
     env, qcc = ipc.qnx_env(a.sdp)
@@ -132,14 +132,14 @@ i=0; while [ ! -e /dev/i2c1 -o ! -e /dev/io-gpio0 ] && [ $i -lt 10 ]; do sleep 1
         run = f"(cd {ipc.MONO_REMOTE}/lib && timeout -s KILL {t} env {env} ../mono-sgen devtest.dll)"
     else:
         run = (f"timeout -s KILL {t} env LD_LIBRARY_PATH=lib NANOCLR_HEAP_SIZE={16 << 20} ./{ipc.RUNNER} "
-               "mscorlib.pe QFlat.Qnx.pe QFlat.RobotHat.pe devtest.pe")
+               "mscorlib.pe QClr.Qnx.pe QClr.RobotHat.pe devtest.pe")
     return f"""cd {shlex.quote(REMOTE)} || exit 1
 chmod +x ./{ipc.RUNNER} ./fake_i2c {f"{ipc.MONO_REMOTE}/mono-sgen" if runtime == "mono" else ""}
 {drivers}slay -f -s KILL fake_i2c > /dev/null 2>&1
 ./fake_i2c > fake.txt 2>&1 &
 FAKE=$!
-i=0; while [ ! -e /dev/qflat-i2c-fake ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
-[ -e /dev/qflat-i2c-fake ] || echo "[DEV] check name=fake_started pass=0"
+i=0; while [ ! -e /dev/qclr-i2c-fake ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+[ -e /dev/qclr-i2c-fake ] || echo "[DEV] check name=fake_started pass=0"
 {run} > test.txt 2>&1
 echo "[exit $?]"
 kill $FAKE
@@ -157,7 +157,7 @@ def main():
     ap.add_argument("--sdp", type=Path)
     ap.add_argument("--corelib", type=Path, default=ipc.DEFAULT_CORELIB)
     ap.add_argument("--mdp", type=Path, default=ipc.DEFAULT_MDP)
-    ap.add_argument("--work", type=Path, default=Path.home() / "AppData" / "Local" / "Temp" / "qflat-dev")
+    ap.add_argument("--work", type=Path, default=Path.home() / "AppData" / "Local" / "Temp" / "qclr-dev")
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--gpio", action="store_true", help="the target has a GPIO driver at /dev/io-gpio0")
     ap.add_argument("--bus", choices=tuple(BUS), help="what /dev/i2c1 has (default: absent on x86_64, nack on aarch64)")

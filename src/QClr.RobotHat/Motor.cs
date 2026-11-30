@@ -1,7 +1,7 @@
 using System;
-using QFlat.Qnx;
+using QClr.Qnx;
 
-namespace QFlat.Devices
+namespace QClr.Devices
 {
     /// <summary>
     /// A DC motor on the Robot HAT's driver: speed from a PWM channel (about 1.76 kHz), direction from a GPIO pin, high

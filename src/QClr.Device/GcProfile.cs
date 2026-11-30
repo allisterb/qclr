@@ -1,4 +1,4 @@
-namespace QFlat.Device
+namespace QClr.Device
 {
     /// <summary>
     /// GC presets, chosen at startup (<c>NANOCLR_GC_PROFILE</c>) or with <see cref="GcPolicy.Profile"/>.

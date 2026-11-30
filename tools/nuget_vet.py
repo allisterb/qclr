@@ -33,7 +33,7 @@ def get_json(url, cache):
     path = cache / (hashlib.sha256(url.encode()).hexdigest()[:24] + ".json")
     if not path.exists():
         time.sleep(max(0.0, 1.0 - (time.monotonic() - _last_fetch[0])))
-        req = urllib.request.Request(url, headers={"User-Agent": "qflat-nuget-vet", "Accept-Encoding": "gzip"})
+        req = urllib.request.Request(url, headers={"User-Agent": "qclr-nuget-vet", "Accept-Encoding": "gzip"})
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
                 raw = r.read()

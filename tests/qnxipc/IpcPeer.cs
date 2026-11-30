@@ -1,20 +1,20 @@
-// C# client for the QFlat.Qnx test (IpcTest.cs): a second process, on nanoCLR or (QFLAT_MONO) Mono, that sends echo
-// messages to the test's "qflat-ipc" channel (tasks 0005 and 0006, C# to C# within and across the two runtimes).
+// C# client for the QClr.Qnx test (IpcTest.cs): a second process, on nanoCLR or (QCLR_MONO) Mono, that sends echo
+// messages to the test's "qclr-ipc" channel (tasks 0005 and 0006, C# to C# within and across the two runtimes).
 // Prints "[IPC] check name=echo_<client>-<server>" and "[IPC] measure name=M3 path=<client>-<server>" lines in the
 // format IpcTest.cs documents, where each runtime is cs (nanoCLR) or mono; tools/nf_qnx_ipc_test.py runs it.
 
 using System;
 using System.Diagnostics;
-using QFlat.Qnx;
+using QClr.Qnx;
 
-namespace QFlatIpcPeer
+namespace QClrIpcPeer
 {
     public static class Program
     {
         private const int TypeEcho = 0x1000;
         private const int TypePriority = 0x1002;
         private const int Count = 1000;
-#if QFLAT_MONO
+#if QCLR_MONO
         private const string Client = "mono";
 #else
         private const string Client = "cs";
@@ -31,7 +31,7 @@ namespace QFlatIpcPeer
             // nanoCLR prints nothing for an uncaught exception: report it as a failed check.
             try
             {
-                using (Connection connection = Connection.Open("qflat-ipc"))
+                using (Connection connection = Connection.Open("qclr-ipc"))
                 {
                     // The server's priority reply names its rule, 1 on Mono (IpcTest.PriorityRule).
                     message[0] = TypePriority & 0xFF;
@@ -69,7 +69,7 @@ namespace QFlatIpcPeer
         // Debug.WriteLine prints nothing on Mono without a debugger.
         private static void Print(string line)
         {
-#if QFLAT_MONO
+#if QCLR_MONO
             Console.WriteLine(line);
 #else
             Debug.WriteLine(line);

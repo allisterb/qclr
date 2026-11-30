@@ -5,7 +5,7 @@ by itself; SGen builds use cooperative suspend and serve as the control.
 Usage: python -I tools/mono_eintr.py --host HOST --known-hosts FILE --pack DIR --libs-pack DIR [--build NAME ...]
                                      [--seconds N] [--checks a:b:...] [--params MONO_GC_PARAMS] [--mono-opt=OPT ...]
 
---checks defaults to all of them; the socket checks (poll, pipe, socket, apipe, asocket, aping, apipeping) need qflat's QNX socket event
+--checks defaults to all of them; the socket checks (poll, pipe, socket, apipe, asocket, aping, apipeping) need QCLR's QNX socket event
 port in libSystem.Native. Runs the probe once per --build (default: mono-qnx-x86_64-release and
 mono-qnx-x86_64-boehm-release), prints its [EINTR] lines and saves the output, with a run.json (settings, ext/runtime
 revision, hashes of each mono-sgen and of libSystem.Native.so), under <out>/eintr/<timestamp>/. --params is checked
@@ -23,7 +23,7 @@ SOURCE = mono_gcbench.REPO / "tests" / "monogc" / "MonoEintrProbe.cs"
 CHECKS = ("sleep", "event", "monitor", "join", "tryenter", "process", "poll", "pipe", "socket", "apipe", "asocket",
           "aping", "apipeping")
 SOCKET_CHECKS = ("poll", "pipe", "socket", "apipe", "asocket", "aping", "apipeping")
-# The socket checks need the QNX socket event port in libSystem.Native (QNX has neither epoll nor kqueue; qflat's port
+# The socket checks need the QNX socket event port in libSystem.Native (QNX has neither epoll nor kqueue; QCLR's port
 # uses ionotify). apipe and asocket use async I/O, which is what goes through it.
 DEFAULT_CHECKS = ":".join(CHECKS)
 # mono_gcbench's list plus more unused libraries: the QEMU guest's /tmp barely holds the rest.
@@ -88,7 +88,7 @@ def main():
                         for p in files if p.is_file()})
     failed, results = 0, {}
     for b in builds:
-        env = RUN_ENV + [f"QFLAT_EINTR={a.seconds},{a.checks}"] + ([f"MONO_GC_PARAMS={a.params}"] if a.params else [])
+        env = RUN_ENV + [f"QCLR_EINTR={a.seconds},{a.checks}"] + ([f"MONO_GC_PARAMS={a.params}"] if a.params else [])
         cmd = [sys.executable, "-I", str(mono_gcbench.REPO / "tools" / "mono_qnx_run.py"), "--host", a.host,
                "--known-hosts", str(a.known_hosts), "--pack", str(a.pack), "--libs-pack", str(a.libs_pack),
                "--out", str(a.out), "--build", b, *(f"--exclude={g}" for g in exclude), "--app", str(app),

@@ -1,8 +1,8 @@
 using System;
 using System.Threading;
-using QFlat.Qnx;
+using QClr.Qnx;
 
-namespace QFlat.Devices
+namespace QClr.Devices
 {
     /// <summary>
     /// A SunFounder Robot HAT V4: its MCU at I2C 0x14 drives 20 PWM channels on 7 timers (72 MHz clock) and an 8-channel,

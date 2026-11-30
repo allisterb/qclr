@@ -1,6 +1,6 @@
 using System;
 
-namespace QFlat.Qnx
+namespace QClr.Qnx
 {
     /// <summary>Clock, counters and a test hook for measuring the message-passing bridge.</summary>
     public static class IpcDiagnostics

@@ -1,9 +1,9 @@
 using System.Runtime.CompilerServices;
 
-namespace QFlat.Qnx
+namespace QClr.Qnx
 {
     /// <summary>
-    /// The device natives (ext/nf-interpreter/src/QFlat.Qnx/QFlat_Qnx_QFlat_Qnx_NativeDevices.cpp): I2C over
+    /// The device natives (ext/nf-interpreter/src/QClr.Qnx/QClr_Qnx_QClr_Qnx_NativeDevices.cpp): I2C over
     /// devctl(DCMD_I2C_*), GPIO over libgpio. They run inline on the calling thread. Descriptors are positive; errors
     /// are QNX errno values, negated where the result is otherwise a descriptor or a level. Callers validate arguments:
     /// on bad ones nanoCLR throws, Mono returns EINVAL. Modes are GpioPinMode values.

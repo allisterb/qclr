@@ -45,7 +45,7 @@ SNIFF = 64 << 10
 BOMS = [(codecs.BOM_UTF32_LE, "utf-32-le"), (codecs.BOM_UTF32_BE, "utf-32-be"), (codecs.BOM_UTF8, "utf-8"),
         (codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be")]
 # An undecodable UTF-16/32 unit becomes U+DCFF, the same marker surrogateescape uses for UTF-8, so it is a finding.
-codecs.register_error("qflat-mark", lambda e: ("\udcff", e.end))
+codecs.register_error("qclr-mark", lambda e: ("\udcff", e.end))
 INVISIBLE = {0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x034F, 0x17B4, 0x17B5, 0x2028, 0x2029, 0x180E}
 # Every character except printable ASCII, tab, LF and FF, plus a CR not followed by LF.
 INTERESTING = re.compile(r"[^\t\n\f\r\x20-\x7e]|\r(?!\n)")
@@ -192,11 +192,11 @@ def decode(raw):
     """(text, or None for binary; encoding)."""
     for bom, enc in BOMS:
         if raw.startswith(bom):
-            return raw[len(bom):].decode(enc, "surrogateescape" if enc == "utf-8" else "qflat-mark"), enc
+            return raw[len(bom):].decode(enc, "surrogateescape" if enc == "utf-8" else "qclr-mark"), enc
     head = raw[:4096]
     even, odd = (head[0::2].count(0) / len(head[0::2]), head[1::2].count(0) / len(head[1::2])) if len(head) >= 4 else (0, 0)
     enc = "utf-16-le" if odd > 0.4 and even < 0.05 else "utf-16-be" if even > 0.4 and odd < 0.05 else "utf-8"
-    text = raw.decode(enc, "surrogateescape" if enc == "utf-8" else "qflat-mark")
+    text = raw.decode(enc, "surrogateescape" if enc == "utf-8" else "qclr-mark")
     bad = len(BAD.findall(text, 0, SNIFF))
     return (None if bad > 16 and bad > min(len(text), SNIFF) / 10 else text), enc
 

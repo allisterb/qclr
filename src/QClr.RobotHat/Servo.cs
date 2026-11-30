@@ -1,6 +1,6 @@
 using System;
 
-namespace QFlat.Devices
+namespace QClr.Devices
 {
     /// <summary>
     /// A hobby servo on a Robot HAT PWM channel: 50 Hz, 500-2500 µs for -90° to +90°. Creating one sets its channel's
@@ -11,7 +11,7 @@ namespace QFlat.Devices
         #region Constructors
 
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="channel"/> is outside 0-19.</exception>
-        /// <exception cref="QFlat.Qnx.QnxException">The I2C write failed.</exception>
+        /// <exception cref="QClr.Qnx.QnxException">The I2C write failed.</exception>
         public Servo(RobotHat hat, int channel)
         {
             this.hat = hat ?? throw new ArgumentNullException(nameof(hat));

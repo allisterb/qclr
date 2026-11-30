@@ -17,8 +17,8 @@ plain file names.
 The usr/lib files are unpacked, and the NEEDED closure of libonnxruntime.so.1.24.4 (read with the SDP's readelf) is
 copied into --stage (default <apks>/../stage-<arch>), with links.json listing the soname links and the system
 libraries it needs. With --host, the system libraries the target lacks (e.g. libcatalog.so.1 on our Pi image) are
-added from the SDP's target folder, the stage goes to <remote>/lib (default /data/qflat-ort; a folder this tool made,
-marked by .qflat-ort-stage), the links and libonnxruntime.so are made there, and --model (a folder of .onnx and test
+added from the SDP's target folder, the stage goes to <remote>/lib (default /data/qclr-ort; a folder this tool made,
+marked by .qclr-ort-stage), the links and libonnxruntime.so are made there, and --model (a folder of .onnx and test
 data) goes to <remote>/model/<name>. Nothing is downloaded.
 """
 import argparse, base64, hashlib, io, json, platform, re, shlex, shutil, subprocess, sys, tarfile, tempfile, zlib
@@ -28,7 +28,7 @@ ROOT_LIB = "libonnxruntime.so.1.24.4"
 SIGN_NAME = ".SIGN.RSA.qnxosd.rsa.pub"
 # SHA-256 of the key's DER SubjectPublicKeyInfo (repo.oss.qnx.com/keys/qnxosd.rsa.pub, 2025-12-09; 4096-bit).
 KEY_SHA256 = "24ffd383fc055ac93094adf163b3b1894db2a5fe9338370e5929284691b6a5f7"
-STAGE_MARK = ".qflat-ort-stage"
+STAGE_MARK = ".qclr-ort-stage"
 SHA1_DIGEST_INFO = bytes.fromhex("3021300906052b0e03021a05000414")
 TARGET_LIB_DIRS = ("/proc/boot", "/lib", "/usr/lib")
 PLAIN = re.compile(r"[A-Za-z0-9_+][A-Za-z0-9_+.-]*(?<!\.)")
@@ -217,7 +217,7 @@ def main():
     ap.add_argument("--known-hosts", type=Path)
     ap.add_argument("--identity", type=Path, default=Path.home() / ".ssh" / "qflat_qnx_vm")
     ap.add_argument("--model", type=Path, help="a model folder to copy to <remote>/model/<its name>")
-    ap.add_argument("--remote", default="/data/qflat-ort")
+    ap.add_argument("--remote", default="/data/qclr-ort")
     a = ap.parse_args()
     if a.host and not (re.fullmatch(r"[A-Za-z0-9.-]+", a.host) and a.known_hosts):
         fail("--host: a host name or address, with --known-hosts")

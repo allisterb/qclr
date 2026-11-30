@@ -1,6 +1,6 @@
 using System;
 
-namespace QFlat.Qnx
+namespace QClr.Qnx
 {
     public enum GpioPinMode
     {

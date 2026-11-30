@@ -1,4 +1,4 @@
-"""Build and run the QFlat.Qnx message-passing test (tests/qnxipc) on a QNX target (tasks 0005 and 0006).
+"""Build and run the QClr.Qnx message-passing test (tests/qnxipc) on a QNX target (tasks 0005 and 0006).
 
 Usage: python -I tools/nf_qnx_ipc_test.py --host HOST --known-hosts FILE --nanoclr BUILD [--arch x86_64|aarch64]
                                           [--sdp DIR] [--corelib DIR] [--mdp DLL] [--work DIR] [--identity KEY]
@@ -7,20 +7,20 @@ Usage: python -I tools/nf_qnx_ipc_test.py --host HOST --known-hosts FILE --nanoc
                                           [--mono-pack DIR [--mono-libs-pack DIR [--mono-libs-rid RID]]
                                            [--mono-build NAME] [--mono-out DIR]]
 
-Builds QFlat.Qnx (src/QFlat.Qnx) and the two test programs (tests/qnxipc/IpcTest.cs, the server; IpcPeer.cs, a C#
+Builds QClr.Qnx (src/QClr.Qnx) and the two test programs (tests/qnxipc/IpcTest.cs, the server; IpcPeer.cs, a C#
 client) against nanoFramework's mscorlib.dll with Roslyn, converts them with the .NET 10 MetadataProcessor, and checks
-that QFlat.Qnx's native contract hash matches the fork's (ext/nf-interpreter/src/QFlat.Qnx/QFlat_Qnx.cpp). Builds the
+that QClr.Qnx's native contract hash matches the fork's (ext/nf-interpreter/src/QClr.Qnx/QClr_Qnx.cpp). Builds the
 C client and server (tools/qnx-ipc/qnx_ipc_client.c) with the SDP's qcc (--sdp, or QNX_HOST/QNX_TARGET). Copies a
 posix nanoCLR build (--nanoclr: a directory with bin/ and lib/, or a build name under ext/nf-interpreter/build), the
-.pe files and the client to /tmp/qflat-ipc on the target, and runs the scenario once per --preempt value (the
+.pe files and the client to /tmp/qclr-ipc on the target, and runs the scenario once per --preempt value (the
 NANOCLR_QNX_IPC_PREEMPT setting, M4): the C server, the test runtime, then the C clients (pulses, echo sends under
 each load, error cases, priorities), the C# peer and a C-to-C baseline. Saves each run's output under --work, prints
 the "[IPC]" check and measure lines, and exits 1 unless every check passed. --env defaults to
 NANOCLR_GC_PROFILE=lowlatency, for the allocation load.
 
-Mono (task 0006): with --mono-pack (the extracted Mono runtime pack, as for mono_qnx_run.py), also builds QFlat.Qnx for
-Mono (src/QFlat.Qnx.Mono) and both test programs with QFLAT_MONO, stages them with the QNX Mono runtime (--mono-build
-under --mono-out) to /tmp/qflat-mono through mono_qnx_run.py --stage-only, and runs the Mono peer after the nanoCLR one
+Mono (task 0006): with --mono-pack (the extracted Mono runtime pack, as for mono_qnx_run.py), also builds QClr.Qnx for
+Mono (src/QClr.Qnx.Mono) and both test programs with QCLR_MONO, stages them with the QNX Mono runtime (--mono-build
+under --mono-out) to /tmp/qclr-mono through mono_qnx_run.py --stage-only, and runs the Mono peer after the nanoCLR one
 (echo_mono-cs). --server mono runs the test itself on Mono instead (no bridge, overflow or priority_restored checks,
 which need nanoCLR's native queue and runtime-thread boost), with both peers against it (echo_cs-mono,
 echo_mono-mono); --preempt then only affects the nanoCLR peer.
@@ -35,16 +35,16 @@ import mono_eintr  # noqa: E402  (its class-library exclusions, which fit the QE
 REPO = Path(__file__).resolve().parent.parent
 FORK = REPO / "ext" / "nf-interpreter"
 BUILDS = FORK / "build"
-QNX_PROJ = REPO / "src" / "QFlat.Qnx" / "QFlat.Qnx.csproj"
-MONO_PROJ = REPO / "src" / "QFlat.Qnx.Mono" / "QFlat.Qnx.Mono.csproj"
-NATIVE_TABLE = FORK / "src" / "QFlat.Qnx" / "QFlat_Qnx.cpp"
+QNX_PROJ = REPO / "src" / "QClr.Qnx" / "QClr.Qnx.csproj"
+MONO_PROJ = REPO / "src" / "QClr.Qnx.Mono" / "QClr.Qnx.Mono.csproj"
+NATIVE_TABLE = FORK / "src" / "QClr.Qnx" / "QClr_Qnx.cpp"
 TESTS = REPO / "tests" / "qnxipc"
 CLIENT = REPO / "tools" / "qnx-ipc" / "qnx_ipc_client.c"
 DEFAULT_CORELIB = Path("D:/qflat-runtime-build/packages/corelibrary-2.0.0-preview.67/lib/netnano1.0")
 DEFAULT_MDP = (FORK.parent / "metadata-processor" / "MetadataProcessor.Console.Net" / "bin" / "Release" / "net10.0"
                / "nanoFramework.Tools.MetadataProcessor.dll")
 QCC_TARGET = {"x86_64": "gcc_ntox86_64", "aarch64": "gcc_ntoaarch64le"}
-REMOTE = "/tmp/qflat-ipc"
+REMOTE = "/tmp/qclr-ipc"
 RUNNER = "nanoFramework.nanoCLR.test"
 ENV = re.compile(r"NANOCLR_[A-Z0-9_]+=[A-Za-z0-9_.,:-]*")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -67,12 +67,12 @@ NANOCLR_ONLY = {*(f"bridge_{l}" for l in LOADS), "overflow", "priority_restored"
 # No telemetry or first-run network calls from the dotnet CLI.
 CHILD_ENV = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="1",
                  DOTNET_NOLOGO="1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1")
-MONO_REMOTE = "/tmp/qflat-mono"  # mono_qnx_run.py's REMOTE
+MONO_REMOTE = "/tmp/qclr-mono"  # mono_qnx_run.py's REMOTE
 MONO_ENV = "MONO_PATH=. LD_LIBRARY_PATH=. DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_SYSTEM_TIMEZONE_INVARIANT=1"
-MONO_PROPS = dict(OutputType="Exe", TargetFramework="net10.0", DefineConstants="QFLAT_MONO", Nullable="disable",
+MONO_PROPS = dict(OutputType="Exe", TargetFramework="net10.0", DefineConstants="QCLR_MONO", Nullable="disable",
                   ImplicitUsings="disable", InvariantGlobalization="true", UseAppHost="false", Optimize="true",
                   EnableDefaultCompileItems="false", OutDir="bin/")
-# No package sources: the Mono test programs reference nothing but the SDK's own packs and QFlat.Qnx.
+# No package sources: the Mono test programs reference nothing but the SDK's own packs and QClr.Qnx.
 NUGET_CONFIG = """<?xml version="1.0" encoding="utf-8"?>
 <configuration>
   <packageSources>
@@ -109,7 +109,7 @@ def mdp(a, work, dll, pe, hints, extra=()):
 
 
 def build_program(work, name, source, refs, mono=False):
-    """A nanoFramework program (against refs' mscorlib), or with mono a .NET 10 one for Mono (QFLAT_MONO)."""
+    """A nanoFramework program (against refs' mscorlib), or with mono a .NET 10 one for Mono (QCLR_MONO)."""
     out = work / (f"mono-{name}" if mono else name)
     out.mkdir(parents=True, exist_ok=True)
     proj = ET.Element("Project", Sdk="Microsoft.NET.Sdk")
@@ -171,18 +171,18 @@ def build(a, work):
     r = run_tool(["dotnet", "build", QNX_PROJ, "-nologo", "-v", "q", "-c", "Release", f"-p:NfMscorlib={mscorlib}",
                   "-o", lib], REPO)
     if r.returncode:
-        fail(f"QFlat.Qnx did not compile: {r.stdout.strip()[-800:]}")
+        fail(f"QClr.Qnx did not compile: {r.stdout.strip()[-800:]}")
     # The MetadataProcessor prints the native contract hash only when it writes the skeleton (core style here).
-    out = mdp(a, work, lib / "QFlat.Qnx.dll", lib / "QFlat.Qnx.pe", {"mscorlib": mscorlib},
-              ["-generateskeleton", lib / "stubs", "QFlat_Qnx", "QFlat.Qnx", "true"])
+    out = mdp(a, work, lib / "QClr.Qnx.dll", lib / "QClr.Qnx.pe", {"mscorlib": mscorlib},
+              ["-generateskeleton", lib / "stubs", "QClr_Qnx", "QClr.Qnx", "true"])
     hash_pe = re.search(r"Native contract hash: (0x[0-9A-Fa-f]{8})", out)
-    hash_fork = re.search(r'"QFlat\.Qnx",\s*(0x[0-9A-Fa-f]{8})', NATIVE_TABLE.read_text(encoding="utf-8-sig"))
+    hash_fork = re.search(r'"QClr\.Qnx",\s*(0x[0-9A-Fa-f]{8})', NATIVE_TABLE.read_text(encoding="utf-8-sig"))
     if not hash_pe or not hash_fork or hash_pe[1].upper() != hash_fork[1].upper():
-        fail(f"QFlat.Qnx contract hash {hash_pe and hash_pe[1]} does not match the fork's {hash_fork and hash_fork[1]};"
+        fail(f"QClr.Qnx contract hash {hash_pe and hash_pe[1]} does not match the fork's {hash_fork and hash_fork[1]};"
              " regenerate the native stubs (-generateskeleton)")
 
-    refs = {"mscorlib": mscorlib, "QFlat.Qnx": lib / "QFlat.Qnx.dll"}
-    pes = [a.corelib / "mscorlib.pe", lib / "QFlat.Qnx.pe"]
+    refs = {"mscorlib": mscorlib, "QClr.Qnx": lib / "QClr.Qnx.dll"}
+    pes = [a.corelib / "mscorlib.pe", lib / "QClr.Qnx.pe"]
     for name, source in (("ipctest", TESTS / "IpcTest.cs"), ("ipcpeer", TESTS / "IpcPeer.cs")):
         dll = build_program(work, name, source, refs)
         pe = work / name / f"{name}.pe"
@@ -193,9 +193,9 @@ def build(a, work):
         mono_lib = work / "qnx-mono"
         r = run_tool(["dotnet", "build", MONO_PROJ, "-nologo", "-v", "q", "-c", "Release", "-o", mono_lib], REPO)
         if r.returncode:
-            fail(f"QFlat.Qnx for Mono did not compile: {r.stdout.strip()[-800:]}")
-        a.mono_files = [build_program(work, n, TESTS / s, {"QFlat.Qnx": mono_lib / "QFlat.Qnx.dll"}, mono=True)
-                        for n, s in (("ipctest", "IpcTest.cs"), ("ipcpeer", "IpcPeer.cs"))] + [mono_lib / "QFlat.Qnx.dll"]
+            fail(f"QClr.Qnx for Mono did not compile: {r.stdout.strip()[-800:]}")
+        a.mono_files = [build_program(work, n, TESTS / s, {"QClr.Qnx": mono_lib / "QClr.Qnx.dll"}, mono=True)
+                        for n, s in (("ipctest", "IpcTest.cs"), ("ipcpeer", "IpcPeer.cs"))] + [mono_lib / "QClr.Qnx.dll"]
 
     env, qcc = qnx_env(a.sdp)
     client = work / "qnx_ipc_client"
@@ -210,11 +210,11 @@ def scenario(env, timeout, server, mono):
     staged, and its peer runs after nanoCLR's."""
     t = int(timeout)
     loads = "\n".join(
-        f"c load qflat-ipc {i}\nc pulse qflat-ipc 2000 500 10\nc send qflat-ipc 1000 c-cs {name}"
+        f"c load qclr-ipc {i}\nc pulse qclr-ipc 2000 500 10\nc send qclr-ipc 1000 c-cs {name}"
         for i, name in enumerate(LOADS))
 
     def nano(program, seconds):
-        return f"timeout -s KILL {seconds} $R mscorlib.pe QFlat.Qnx.pe {program}.pe"
+        return f"timeout -s KILL {seconds} $R mscorlib.pe QClr.Qnx.pe {program}.pe"
 
     def on_mono(program, seconds):
         # A subshell, so the redirections after it stay relative to this folder.
@@ -246,28 +246,28 @@ wait_name() {{
 c() {{
     $C "$@" || echo "[IPC] check name=client_$1_$2 pass=0 exit=$?"
 }}
-$C server qflat-ipc-c > c-server.txt 2>&1 &
+$C server qclr-ipc-c > c-server.txt 2>&1 &
 CS=$!
-wait_name qflat-ipc-c
+wait_name qclr-ipc-c
 {test} > server.txt 2>&1 &
 NF=$!
-if wait_name qflat-ipc; then
+if wait_name qclr-ipc; then
 {loads}
-c load qflat-ipc 0
-c checks qflat-ipc
-c prio qflat-ipc 40 inherit prio_high
-c prio qflat-ipc 5 inherit prio_low
-c prio qflat-ipc-fixed 40 fixed prio_fixed
-c pulseprio qflat-ipc 40
-c closecheck qflat-ipc-close 30
+c load qclr-ipc 0
+c checks qclr-ipc
+c prio qclr-ipc 40 inherit prio_high
+c prio qclr-ipc 5 inherit prio_low
+c prio qclr-ipc-fixed 40 fixed prio_fixed
+c pulseprio qclr-ipc 40
+c closecheck qclr-ipc-close 30
 {nano("ipcpeer", t)} > peer.txt 2>&1 || echo "[IPC] check name=peer_exit pass=0 exit=$?"
 {mono_peer}
-c send qflat-ipc-c 1000 c-c idle
-c done qflat-ipc
+c send qclr-ipc-c 1000 c-c idle
+c done qclr-ipc
 fi
 wait $NF
 echo "[exit $?]"
-$C done qflat-ipc-c
+$C done qclr-ipc-c
 wait $CS
 cat server.txt peer.txt {"mono-peer.txt " if mono else ""}c-server.txt
 """
@@ -296,7 +296,7 @@ def main():
     ap.add_argument("--sdp", type=Path)
     ap.add_argument("--corelib", type=Path, default=DEFAULT_CORELIB)
     ap.add_argument("--mdp", type=Path, default=DEFAULT_MDP)
-    ap.add_argument("--work", type=Path, default=Path.home() / "AppData" / "Local" / "Temp" / "qflat-ipc")
+    ap.add_argument("--work", type=Path, default=Path.home() / "AppData" / "Local" / "Temp" / "qclr-ipc")
     ap.add_argument("--heap-mib", type=int, default=16)
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--preempt", default="both", choices=("0", "1", "both"))

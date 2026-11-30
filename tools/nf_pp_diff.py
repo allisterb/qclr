@@ -15,7 +15,7 @@ preprocesses as on <rev>. Not covered: the compile flags, the list of translatio
 all come from the working tree's CMake configuration, so a changed CMakeLists.txt needs reviewing on its own.
 Exit 1 lists the translation units that differ, with the first differing lines.
 
---work (default %TEMP%\\qflat-ppdiff) must be outside the repository. The tool deletes it only if it is absent,
+--work (default %TEMP%\\qclr-ppdiff) must be outside the repository. The tool deletes it only if it is absent,
 empty, or carries the marker file an earlier run of this tool left there.
 """
 import argparse
@@ -96,7 +96,7 @@ def preprocess(entry, out, base_root=None):
     return None
 
 
-MARKER = ".qflat-ppdiff"
+MARKER = ".qclr-ppdiff"
 LINEMARKER = re.compile(r'^#\s*\d+\s+"')  # qcc keeps these despite -P; they carry the (different) source paths
 
 
@@ -112,7 +112,7 @@ def main():
     ap.add_argument("--arch", default="x86_64", choices=("x86_64", "aarch64"))
     ap.add_argument("--sdp", type=Path)
     ap.add_argument("--ninja", default=shutil.which("ninja"))
-    ap.add_argument("--work", type=Path, default=Path(tempfile.gettempdir()) / "qflat-ppdiff")
+    ap.add_argument("--work", type=Path, default=Path(tempfile.gettempdir()) / "qclr-ppdiff")
     ap.add_argument("--keep", action="store_true", help="keep the work folder")
     ap.add_argument("files", nargs="*", help="limit to these source files")
     a = ap.parse_args()

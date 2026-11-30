@@ -63,7 +63,7 @@
 
   <!-- Single source of version truth. The SDK infers AssemblyVersion from $(Version) and FileVersion
        from AssemblyVersion in its GenerateAssemblyInfo targets, so setting this one property restamps
-       every project and no project needs to map anything: QFlat.Runtime declares no version property
+       every project and no project needs to map anything: QClr.Runtime declares no version property
        and its generated AssemblyInfo already carries 0.1.0.0. A project that genuinely needs to
        diverge sets AssemblyVersion or FileVersion explicitly, which the SDK then leaves alone. -->
   <PropertyGroup Label="Versioning" Condition="'$(IsExternalProject)' != 'true'">

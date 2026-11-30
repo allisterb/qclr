@@ -1,4 +1,4 @@
-namespace QFlat.Device
+namespace QClr.Device
 {
     /// <summary>
     /// A snapshot of GC statistics (<see cref="GcPolicy.GetStats"/>). Counts and allocation are since startup; pauses

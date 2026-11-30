@@ -1,11 +1,11 @@
 [submodule "ext/nf-interpreter"]
 	path = ext/nf-interpreter
 	url = https://github.com/allisterb/nf-interpreter.git
-	branch = qflat
+	branch = qclr
 [submodule "ext/metadata-processor"]
 	path = ext/metadata-processor
 	url = https://github.com/allisterb/metadata-processor.git
-	branch = qflat
+	branch = qclr
 [submodule "ext/CoreLibrary"]
 	path = ext/CoreLibrary
 	url = https://github.com/nanoframework/CoreLibrary.git
@@ -13,7 +13,7 @@
 [submodule "ext/runtime"]
 	path = ext/runtime
 	url = https://github.com/allisterb/runtime.git
-	branch = qflat
+	branch = qclr
 [submodule "ext/bdwgc"]
 	path = ext/bdwgc
 	url = https://github.com/allisterb/bdwgc.git

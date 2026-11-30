@@ -1,6 +1,6 @@
 using System;
 
-namespace QFlat.Qnx
+namespace QClr.Qnx
 {
     /// <summary>
     /// A device at a 7-bit address on an I2C bus run by a QNX I2C driver (/dev/i2c<i>N</i>, libi2c-master), through

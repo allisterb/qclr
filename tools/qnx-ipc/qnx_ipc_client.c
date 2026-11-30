@@ -1,5 +1,5 @@
 /*
- * QNX message-passing test client and server for qflat's QFlat.Qnx test (tests/qnxipc/IpcTest.cs, task 0005).
+ * QNX message-passing test client and server for QCLR's QClr.Qnx test (tests/qnxipc/IpcTest.cs, task 0005).
  * Built with qcc by tools/nf_qnx_ipc_test.py and run on the QNX target. Prints lines in the test's format:
  *   [IPC] check name=<check> pass=<0|1> <details>
  *   [IPC] measure name=<M2|M3> ... n=<n> median_us=<x> p99_us=<x> max_us=<x>
@@ -45,7 +45,7 @@ enum
     MessageSize = 64,
 };
 
-/* The layouts and values QFlat.Qnx's Mono P/Invokes assume (src/QFlat.Qnx.Mono/NativeIpc.cs): a mismatch fails
+/* The layouts and values QClr.Qnx's Mono P/Invokes assume (src/QClr.Qnx.Mono/NativeIpc.cs): a mismatch fails
    this build, on each architecture the test runs on. */
 _Static_assert(sizeof(struct _msg_info) == 64 && offsetof(struct _msg_info, pid) == 8 &&
                    offsetof(struct _msg_info, tid) == 12 && offsetof(struct _msg_info, priority) == 28 &&

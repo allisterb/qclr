@@ -3,10 +3,10 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-namespace QFlat.Qnx
+namespace QClr.Qnx
 {
     /// <summary>
-    /// The Mono tier's natives: the nanoCLR natives' surface (src/QFlat.Qnx/NativeIpc.cs) over libc P/Invokes.
+    /// The Mono tier's natives: the nanoCLR natives' surface (src/QClr.Qnx/NativeIpc.cs) over libc P/Invokes.
     /// Handles are positive; errors come back as QNX errno values, negated where the result is otherwise a handle.
     /// A channel's managed thread is its receive thread: <see cref="Receive"/> calls MsgReceive on it, so the kernel's
     /// priority inheritance applies to the handlers. Struct offsets are checked by tools/qnx-ipc/qnx_ipc_client.c.
@@ -640,9 +640,9 @@ namespace QFlat.Qnx
         private const int PulseCodeUnblock = -32;
         private const int PulseCodeDisconnect = -33;
         // Wakes the receive thread on the self connection: to stop, acted on only once the channel is closing; for Wake,
-        // with WakeValue ("QFLATWAK"), only while a Wake is pending. Otherwise a user pulse.
+        // with WakeValue ("QCLRWAKE"), only while a Wake is pending. Otherwise a user pulse.
         private const int CodeStop = 127;
-        private const long WakeValue = 0x5146_4C41_5457_414B;
+        private const long WakeValue = 0x5143_4C52_5741_4B45;
         private const int IoConnect = 0x100;
         private const int IoMax = 0x1FF;
         private const int ClockMonotonic = 2;

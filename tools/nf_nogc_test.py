@@ -4,11 +4,11 @@ Usage: python -I tools/nf_nogc_test.py --host HOST --known-hosts FILE --nanoclr 
                                        [--work DIR] [--identity KEY] [--heap-mib N] [--timeout S]
                                        [--env NANOCLR_NAME=VALUE ...]
 
-Builds QFlat.Device (src/QFlat.Device) and the test against nanoFramework's mscorlib.dll (--corelib: a
+Builds QClr.Device (src/QClr.Device) and the test against nanoFramework's mscorlib.dll (--corelib: a
 nanoFramework.CoreLibrary package's lib/netnano1.0 folder) with Roslyn, converts both with the .NET 10
-MetadataProcessor, and checks that QFlat.Device's native contract hash matches the one compiled into the fork
-(ext/nf-interpreter/src/QFlat.Device/QFlat_Device.cpp). Then copies a posix nanoCLR build (--nanoclr: a directory
-with bin/ and lib/, or a build name under ext/nf-interpreter/build) and the .pe files to /tmp/qflat-nogc on the
+MetadataProcessor, and checks that QClr.Device's native contract hash matches the one compiled into the fork
+(ext/nf-interpreter/src/QClr.Device/QClr_Device.cpp). Then copies a posix nanoCLR build (--nanoclr: a directory
+with bin/ and lib/, or a build name under ext/nf-interpreter/build) and the .pe files to /tmp/qclr-nogc on the
 target, runs the test there, saves its output under --work, prints the "[NOGC]" check lines, and exits 1 unless
 every check passed.
 """
@@ -18,13 +18,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 FORK = REPO / "ext" / "nf-interpreter"
 BUILDS = FORK / "build"
-DEVICE_PROJ = REPO / "src" / "QFlat.Device" / "QFlat.Device.csproj"
-NATIVE_TABLE = FORK / "src" / "QFlat.Device" / "QFlat_Device.cpp"
+DEVICE_PROJ = REPO / "src" / "QClr.Device" / "QClr.Device.csproj"
+NATIVE_TABLE = FORK / "src" / "QClr.Device" / "QClr_Device.cpp"
 TEST = REPO / "tests" / "nogc" / "NoGcRegion.cs"
 DEFAULT_CORELIB = Path("D:/qflat-runtime-build/packages/corelibrary-2.0.0-preview.67/lib/netnano1.0")
 DEFAULT_MDP = (FORK.parent / "metadata-processor" / "MetadataProcessor.Console.Net" / "bin" / "Release" / "net10.0"
                / "nanoFramework.Tools.MetadataProcessor.dll")
-REMOTE = "/tmp/qflat-nogc"
+REMOTE = "/tmp/qclr-nogc"
 RUNNER = "nanoFramework.nanoCLR.test"
 ENV = re.compile(r"NANOCLR_[A-Z0-9_]+=[A-Za-z0-9_.,:-]*")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -59,14 +59,14 @@ def build(a, work):
     r = run_tool(["dotnet", "build", DEVICE_PROJ, "-nologo", "-v", "q", "-c", "Release", f"-p:NfMscorlib={mscorlib}",
                   "-o", device], REPO)
     if r.returncode:
-        fail(f"QFlat.Device did not compile: {r.stdout.strip()[-600:]}")
+        fail(f"QClr.Device did not compile: {r.stdout.strip()[-600:]}")
     # The MetadataProcessor prints the native contract hash only when it writes the skeleton (core style here).
-    out = mdp(a, work, device / "QFlat.Device.dll", device / "QFlat.Device.pe", {"mscorlib": mscorlib},
-              ["-generateskeleton", device / "stubs", "QFlat_Device", "QFlat.Device", "true"])
+    out = mdp(a, work, device / "QClr.Device.dll", device / "QClr.Device.pe", {"mscorlib": mscorlib},
+              ["-generateskeleton", device / "stubs", "QClr_Device", "QClr.Device", "true"])
     hash_pe = re.search(r"Native contract hash: (0x[0-9A-Fa-f]{8})", out)
-    hash_fork = re.search(r'"QFlat\.Device",\s*(0x[0-9A-Fa-f]{8})', NATIVE_TABLE.read_text(encoding="utf-8-sig"))
+    hash_fork = re.search(r'"QClr\.Device",\s*(0x[0-9A-Fa-f]{8})', NATIVE_TABLE.read_text(encoding="utf-8-sig"))
     if not hash_pe or not hash_fork or hash_pe[1].upper() != hash_fork[1].upper():
-        fail(f"QFlat.Device contract hash {hash_pe and hash_pe[1]} does not match the fork's {hash_fork and hash_fork[1]};"
+        fail(f"QClr.Device contract hash {hash_pe and hash_pe[1]} does not match the fork's {hash_fork and hash_fork[1]};"
              " regenerate the native stubs (-generateskeleton)")
 
     test = work / "test"
@@ -83,7 +83,7 @@ def build(a, work):
         ET.SubElement(group, k).text = v
     items = ET.SubElement(proj, "ItemGroup")
     ET.SubElement(items, "Compile", Include=str(TEST), Link=TEST.name)
-    for name, path in (("mscorlib", mscorlib), ("QFlat.Device", device / "QFlat.Device.dll")):
+    for name, path in (("mscorlib", mscorlib), ("QClr.Device", device / "QClr.Device.dll")):
         ET.SubElement(ET.SubElement(items, "Reference", Include=name), "HintPath").text = str(path)
     ET.indent(proj)
     (test / "nogc.csproj").write_text(ET.tostring(proj, encoding="unicode") + "\n", encoding="utf-8")
@@ -94,8 +94,8 @@ def build(a, work):
     if r.returncode:
         fail(f"test did not compile: {r.stdout.strip()[-600:]}")
     mdp(a, work, test / "bin" / "nogc.dll", test / "nogc.pe",
-        {"mscorlib": mscorlib, "QFlat.Device": device / "QFlat.Device.dll"})
-    return [a.corelib / "mscorlib.pe", device / "QFlat.Device.pe", test / "nogc.pe"]
+        {"mscorlib": mscorlib, "QClr.Device": device / "QClr.Device.dll"})
+    return [a.corelib / "mscorlib.pe", device / "QClr.Device.pe", test / "nogc.pe"]
 
 
 def main():
@@ -106,7 +106,7 @@ def main():
     ap.add_argument("--nanoclr", required=True)
     ap.add_argument("--corelib", type=Path, default=DEFAULT_CORELIB)
     ap.add_argument("--mdp", type=Path, default=DEFAULT_MDP)
-    ap.add_argument("--work", type=Path, default=Path.home() / "AppData" / "Local" / "Temp" / "qflat-nogc")
+    ap.add_argument("--work", type=Path, default=Path.home() / "AppData" / "Local" / "Temp" / "qclr-nogc")
     ap.add_argument("--heap-mib", type=int, default=10)
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--env", action="append", default=[])
@@ -142,7 +142,7 @@ def main():
 
     env = " ".join([f"NANOCLR_HEAP_SIZE={a.heap_mib << 20}", "LD_LIBRARY_PATH=lib", *a.env])
     cmd = (f"cd {remote} && chmod +x {RUNNER} && {env} timeout -s KILL {a.timeout} ./{RUNNER} "
-           f"mscorlib.pe QFlat.Device.pe nogc.pe 2>&1; echo \"[exit $?]\"")
+           f"mscorlib.pe QClr.Device.pe nogc.pe 2>&1; echo \"[exit $?]\"")
     print("+ " + cmd, flush=True)
     r = subprocess.run(["ssh", *ssh, target, cmd], capture_output=True, text=True, encoding="utf-8", errors="replace",
                        timeout=a.timeout + 60)

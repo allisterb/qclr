@@ -3,4 +3,4 @@ set(CMAKE_SYSTEM_NAME QNX)
 set(CMAKE_SYSTEM_PROCESSOR aarch64)
 
 include(${CMAKE_CURRENT_LIST_DIR}/qnx-gcc-common.cmake)
-qflat_qnx_gcc_toolchain(ntoaarch64)
+qclr_qnx_gcc_toolchain(ntoaarch64)

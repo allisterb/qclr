@@ -8,7 +8,7 @@ Usage: python -I tools/mono_qnx_run.py --host HOST --known-hosts FILE --pack DIR
                                        [--identity KEY] [--timeout S] [--env NAME=VALUE ...] [-- <mono-sgen options>]
 
 --pack is the extracted Microsoft.NETCore.App.Runtime.Mono.<rid> package (its runtimes/<rid>/{native,lib/net10.0}).
-Stages into <out>/stage-<arch> (default out D:\\qflat-runtime-build), copies it to /tmp/qflat-mono on the target, and
+Stages into <out>/stage-<arch> (default out D:\\qflat-runtime-build), copies it to /tmp/qclr-mono on the target, and
 runs  cd .../lib && MONO_PATH=. LD_LIBRARY_PATH=. ../mono-sgen [opts] <app>  with invariant
 globalization. Prints the output and the exit code.
 """
@@ -18,7 +18,7 @@ from pathlib import Path
 
 # The QEMU guest's /tmp is a 61 MB partition (/data), barely enough for all the class libraries: use --exclude to
 # leave out assemblies a test does not need. /dev/shmem cannot hold directories.
-REMOTE = "/tmp/qflat-mono"
+REMOTE = "/tmp/qclr-mono"
 ENV = re.compile(r"[A-Z][A-Z0-9_]*=[A-Za-z0-9_.,:/=-]*")
 OPENSSL_LIBS = ("libcrypto.so.3", "libssl.so.3")  # copied from the SDP by mono_qnx_build.py --component native
 # The class libraries that P/Invoke libSystem.IO.Compression.Native (zlib-ng and Brotli).

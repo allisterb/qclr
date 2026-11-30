@@ -2,7 +2,7 @@
  * fake_i2c: a QNX resource manager that answers the I2C driver devctls (<hw/i2c.h>) with an emulated SunFounder
  * Robot HAT at address 0x14, so I2cDevice and the Robot HAT driver can be tested without hardware (task 0007).
  *
- * Usage: fake_i2c [-p PATH] [-v]     (default PATH /dev/qflat-i2c-fake; -v logs each transaction)
+ * Usage: fake_i2c [-p PATH] [-v]     (default PATH /dev/qclr-i2c-fake; -v logs each transaction)
  *
  * At 0x14:
  *   - a 3-byte send [reg, high, low] stores the 16-bit value in register reg;
@@ -14,7 +14,7 @@
  *   - other sends (1-4096 bytes) are accepted and counted.
  * Other addresses do not acknowledge: the devctl fails with EIO, as the real driver's does.
  *
- * It also pins, with static asserts, the constants and layouts src/QFlat.Qnx.Mono/NativeDevices.cs hard-codes.
+ * It also pins, with static asserts, the constants and layouts src/QClr.Qnx.Mono/NativeDevices.cs hard-codes.
  */
 #include <devctl.h>
 #include <errno.h>
@@ -185,7 +185,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
 
 int main(int argc, char **argv)
 {
-    const char *path = "/dev/qflat-i2c-fake";
+    const char *path = "/dev/qclr-i2c-fake";
     for (int opt; (opt = getopt(argc, argv, "p:v")) != -1;) {
         if (opt == 'p')
             path = optarg;

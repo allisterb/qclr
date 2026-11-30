@@ -16,7 +16,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using Microsoft.ML.OnnxRuntime;
 
-namespace QFlatOnnxSpike
+namespace QClrOnnxSpike
 {
     public static class Program
     {

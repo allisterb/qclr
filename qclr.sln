@@ -5,7 +5,7 @@ VisualStudioVersion = 17.14.37614.0
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Base", "Base", "{02EA681E-C7D8-13C7-8484-4AC65E1B71E8}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "QFlat.Runtime", "src\QFlat.Runtime\QFlat.Runtime.csproj", "{9D08D0C4-B3CA-2E3D-6C1C-8131E9A8BA95}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "QClr.Runtime", "src\QClr.Runtime\QClr.Runtime.csproj", "{9D08D0C4-B3CA-2E3D-6C1C-8131E9A8BA95}"
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Docs", "Docs", "{92FC68E7-2084-4BA7-9D7B-58E56A716275}"
 	ProjectSection(SolutionItems) = preProject
@@ -51,9 +51,9 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LibTestRunner", "tests\mono
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "QNX", "QNX", "{0538E3FB-ED91-473F-AF5A-D9755F044684}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "QFlat.Qnx", "src\QFlat.Qnx\QFlat.Qnx.csproj", "{035381A1-544F-CC9B-576A-E74B17874FEB}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "QClr.Qnx", "src\QClr.Qnx\QClr.Qnx.csproj", "{035381A1-544F-CC9B-576A-E74B17874FEB}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "QFlat.Qnx.Mono", "src\QFlat.Qnx.Mono\QFlat.Qnx.Mono.csproj", "{BA9A21F9-773A-A35B-499A-D3C6A9FB4052}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "QClr.Qnx.Mono", "src\QClr.Qnx.Mono\QClr.Qnx.Mono.csproj", "{BA9A21F9-773A-A35B-499A-D3C6A9FB4052}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution

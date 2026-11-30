@@ -1,6 +1,6 @@
 using System;
 
-namespace QFlat.Qnx
+namespace QClr.Qnx
 {
     /// <summary>
     /// A connection to a channel, in this or another process. <see cref="Send(byte[], byte[])"/> blocks only the
