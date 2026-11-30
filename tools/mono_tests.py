@@ -2,8 +2,8 @@
 on this machine as the reference.
 
 Usage: python -I tools/mono_tests.py --host HOST --known-hosts FILE --pack DIR --libs-pack DIR [--identity KEY]
-                                     [--out DIR] [--build NAME ...] [--mode jit|interp ...] [--test NAME ...]
-                                     [--timeout S] [--label L]
+                                     [--libs-rid RID] [--arch x86_64|aarch64] [--out DIR] [--build NAME ...]
+                                     [--mode jit|interp ...] [--test NAME ...] [--timeout S] [--label L]
 
 The subset is the threading, synchronisation, thread pool, GC, finalizer and process-exit tests (AREAS). Each test
 file is compiled on its own (with mini's TestDriver.cs and TestHelpers.cs, as upstream did, unless they clash) with
@@ -11,6 +11,8 @@ the .NET 10 SDK's Roslyn against the .NET 10 reference pack (no project files, n
 it exits with the code its source's "expected exit code: N" comment names (any case), else 0;
 threadpool-in-processexit must also print its .stdout.expected text. (Upstream's Makefile also ran the
 unhandled-exception tests a second time with TEST_UNHANDLED_EXCEPTION_HANDLER set; that variant is not run.)
+--arch and --libs-rid are passed to mono_qnx_run.py; --build and --pack must match --arch (linux-x64's class libraries
+serve aarch64 too: --libs-rid linux-x64).
 
 Every test also runs on this machine's .NET 10 CoreCLR (`dotnet <dll>`, as local code, two at a time, with its own
 TEMP folder under the run folder, deleted afterwards), so each failure is classed as
@@ -144,6 +146,9 @@ def main():
     ap.add_argument("--identity", type=Path, default=Path.home() / ".ssh" / "qflat_qnx_vm")
     ap.add_argument("--pack", required=True, type=Path)
     ap.add_argument("--libs-pack", required=True, type=Path)
+    ap.add_argument("--libs-rid", choices=("linux-x64", "linux-arm64"),
+                    help="the --libs-pack's RID (default: the target's; see mono_qnx_run.py)")
+    ap.add_argument("--arch", default="x86_64", choices=("x86_64", "aarch64"))
     ap.add_argument("--out", type=Path, default=Path("D:/qflat-runtime-build"))
     ap.add_argument("--build", action="append", help="runtime build folder under --out (repeatable)")
     ap.add_argument("--mode", action="append", choices=("jit", "interp"), help="default jit")
@@ -153,7 +158,9 @@ def main():
     a = ap.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9.-]+", a.host):
         mono_gcbench.fail("--host: a host name or address")
-    builds = a.build or ["mono-qnx-x86_64-release", "mono-qnx-x86_64-boehm-release"]
+    builds = a.build or [f"mono-qnx-{a.arch}-release", f"mono-qnx-{a.arch}-boehm-release"]
+    if any(not re.fullmatch(rf"mono-qnx-{a.arch}(-[a-z0-9_-]+)?", b) for b in builds):
+        mono_gcbench.fail(f"--build: a mono-qnx-{a.arch}... folder (pass --arch for another architecture)")
     modes = a.mode or ["jit"]
     area_of = {t: area for area, ts in AREAS.items() for t in ts}
     tests = a.test or list(area_of)
@@ -186,10 +193,13 @@ def main():
     dirty = subprocess.run(["git", "-C", str(mono_gcbench.REPO / "ext" / "runtime"), "status", "--porcelain"],
                            capture_output=True, text=True).stdout.strip() != ""
     files = [out / b / "out" / "bin" / "mono-sgen" for b in builds]
-    files.append(out / "native-qnx-x86_64" / "System.Native" / "libSystem.Native.so")
-    meta = dict(host=a.host, builds=builds, modes=modes, tests=tests, runtime_rev=rev, runtime_dirty=dirty,
-                build_errors=build_errors, hashes={p.relative_to(out).as_posix(): mono_gcbench.sha256(p)
-                                                   for p in files if p.is_file()})
+    files.append(out / f"native-qnx-{a.arch}" / "System.Native" / "libSystem.Native.so")
+    rid = {"x86_64": "x64", "aarch64": "arm64"}[a.arch]
+    files.append(a.pack / "runtimes" / f"android-{rid}" / "native" / "System.Private.CoreLib.dll")
+    meta = dict(host=a.host, arch=a.arch, libs_rid=a.libs_rid or f"linux-{rid}", builds=builds, modes=modes,
+                tests=tests, runtime_rev=rev, runtime_dirty=dirty, build_errors=build_errors,
+                hashes={(p.resolve().relative_to(out).as_posix() if out in p.resolve().parents else p.name):
+                        mono_gcbench.sha256(p) for p in files if p.is_file()})
     rows = []
     for b in builds:
         staged = False
@@ -197,7 +207,8 @@ def main():
             for name, dll in dlls.items():
                 cmd = [sys.executable, "-I", str(mono_gcbench.REPO / "tools" / "mono_qnx_run.py"), "--host", a.host,
                        "--known-hosts", str(a.known_hosts), "--identity", str(a.identity), "--pack", str(a.pack),
-                       "--libs-pack", str(a.libs_pack), "--out", str(a.out), "--build", b,
+                       "--libs-pack", str(a.libs_pack), "--out", str(a.out), "--build", b, "--arch", a.arch,
+                       *(["--libs-rid", a.libs_rid] if a.libs_rid else []),
                        *(f"--exclude={g}" for g in mono_eintr.EXCLUDE), "--app", str(dll),
                        *(f"--app-file={d}" for d in dlls.values() if d != dll and not staged),
                        "--timeout", str(a.timeout), *(f"--env={e}" for e in mono_eintr.RUN_ENV),
