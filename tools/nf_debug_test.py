@@ -1,15 +1,16 @@
-"""Check nanoCLR's debugger over the wire protocol on a QNX target (task 0010, steps 1 and 2).
+"""Check nanoCLR's debugger over the wire protocol on a QNX target (task 0010, steps 1 to 3).
 
 Usage: python -I tools/nf_debug_test.py --host HOST --known-hosts FILE --nanoclr BUILD [--arch x86_64|aarch64]
                                         [--corelib DIR] [--mdp DLL] [--work DIR] [--identity KEY] [--port N]
                                         [--timeout S] [--env NANOCLR_NAME=VALUE ...]
 
 Builds tests/nfdebug/DebugTarget.cs (Debug, portable PDB) against nanoFramework's mscorlib.dll with Roslyn and
-converts it with the .NET 10 MetadataProcessor, which also writes its JSON pdbx. Builds tools/nf-pdb/PdbLines.cs
+converts it with the .NET 10 MetadataProcessor, which also writes its JSON pdbx; again with QCLR_DEPLOYED for the deploy
+scenario. Builds tools/nf-pdb/PdbLines.cs
 (System.Reflection.Metadata from the BCL) to read the PDB's sequence points and local names, and maps the lines
 DebugTarget.cs marks "QCLR-DEBUG: <name>" to nanoCLR IL offsets through the pdbx's ILMap. Copies a posix nanoCLR build
 made with NANO_POSIX_ENABLE_DEBUGGER=ON (--nanoclr: a directory with bin/ and lib/, or a build name under
-ext/nf-interpreter/build) to /tmp/qclr-dbg on the target, and runs it in five scenarios, talking the nanoFramework
+ext/nf-interpreter/build) to /tmp/qclr-dbg on the target, and runs it in six scenarios, talking the nanoFramework
 wire protocol through an SSH tunnel (ssh -L, local port --port) that checks the pinned host key:
 
   session  --debug-listen unix:/tmp/qclr-dbg/run/dbg.sock --wait-for-debugger: the socket is mode 0600 and no TCP
@@ -27,6 +28,11 @@ wire protocol through an SSH tunnel (ssh -L, local port --port) that checks the 
            slot past its last field refused; step over the line; the
            previous stop's handle and string window are refused; a local after the step; a breakpoint on a
            second thread and its local; run to the end.
+  deploy   --deploy-size 4 --debug-after-exit: the target built with QCLR_IPC (with QClr.Qnx) runs and keeps a named
+           QNX channel open; deploy mscorlib, QClr.Qnx and the QCLR_IPC;QCLR_DEPLOYED build as nf-debugger does
+           (flash sector map, erase every block, write, CheckMemory CRC32), with writes past and across the region's
+           end refused and a dirtied block erased; a ClrOnly reboot keeps the connection and sends a Ping; the
+           deployed build runs, replacing all three, and attaches the same channel name; a plain reboot ends it.
   reboot   a plain Monitor_Reboot ends the process before the program runs.
   tcp      --debug-listen 127.0.0.1:PORT+1: it listens on loopback only, and the program runs to its end connected.
   refused  --debug-listen 0.0.0.0:..., --wait-for-debugger without --debug-listen, and a Unix socket in /tmp
@@ -35,13 +41,15 @@ wire protocol through an SSH tunnel (ssh -L, local port --port) that checks the 
 Prints a "[DBG] check name=... ok=0|1" line per check and saves every run's output under --work. Exits 1 unless every
 check passed (a check that did not run counts as failed).
 """
-import argparse, json, re, shlex, socket, struct, subprocess, sys, threading, time, xml.etree.ElementTree as ET
+import argparse, json, re, shlex, shutil, socket, struct, subprocess, sys, threading, time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 FORK = REPO / "ext" / "nf-interpreter"
 BUILDS = FORK / "build"
 TEST = REPO / "tests" / "nfdebug" / "DebugTarget.cs"
+QNX_PROJ = REPO / "src" / "QClr.Qnx" / "QClr.Qnx.csproj"
 DEFAULT_CORELIB = Path("D:/qflat-runtime-build/packages/corelibrary-2.0.0-preview.67/lib/netnano1.0")
 DEFAULT_MDP = (FORK.parent / "metadata-processor" / "MetadataProcessor.Console.Net" / "bin" / "Release" / "net10.0"
                / "nanoFramework.Tools.MetadataProcessor.dll")
@@ -78,6 +86,12 @@ SQUARES = sum(i * i for i in range(1, 11))
 ANSWER = TOTAL % 1000 + SQUARES
 BANNER = "q" * 150 + "|end"
 PDB_TOOL = REPO / "tools" / "nf-pdb" / "PdbLines.cs"
+FLASH_SECTOR_MAP = 0x0C
+REBOOT_CLR_ONLY, REBOOT_WAIT_FOR_DEBUGGER = 2, 4
+ACCESS_NO_ERROR = 0x1
+DEPLOY_MIB = 4  # the deploy scenario's region: 64 blocks of 64 KiB to erase
+WRITE_CHUNK = 1016  # Monitor_WriteMemory: address and length, then data, in a 1024-byte packet
+RAM_PROBE = 0x20001000
 CAPS_SOURCE_LEVEL, CAPS_SOFT_REBOOT, CAPS_THREAD_CREATE_EX = 0x2, 0x20, 0x400
 PERMISSION_DENIED = 0x10
 NATIVE_ASSEMBLY = struct.Struct("<I128s")  # v2 record: contract hash, name
@@ -209,10 +223,10 @@ class Remote:
 class Run:
     """One nanoCLR run on the target, its output collected as it arrives."""
 
-    def __init__(self, remote, name, flags, work, timeout, env):
+    def __init__(self, remote, name, flags, work, timeout, env, pes="mscorlib.pe nfdebug.pe"):
         self.name, self.lines, self.cond = name, [], threading.Condition()
         envs = " ".join(["LD_LIBRARY_PATH=lib", *env])
-        cmd = (f"cd {REMOTE} && {envs} timeout -s KILL {timeout} ./{RUNNER} {flags} mscorlib.pe nfdebug.pe 2>&1;"
+        cmd = (f"cd {REMOTE} && {envs} timeout -s KILL {timeout} ./{RUNNER} {flags} {pes} 2>&1;"
                " echo \"[exit $?]\"")
         print(f"+ [{name}] {cmd}", flush=True)
         self.work = work
@@ -250,25 +264,57 @@ class Run:
 
 
 def build(a, work):
+    """The files to stage: mscorlib.pe, DebugTarget's nfdebug.pe, QClr.Qnx.pe, and nfdebug-ipc.pe (the target built
+    with QCLR_IPC, assembly name nfdebug). Also work/deployed/nfdebug.pe, built with QCLR_IPC and QCLR_DEPLOYED, which
+    the deploy scenario sends over the wire protocol."""
     mscorlib = a.corelib / "mscorlib.dll"
-    for f in (mscorlib, a.corelib / "mscorlib.pe", a.mdp, TEST):
+    for f in (mscorlib, a.corelib / "mscorlib.pe", a.mdp, TEST, QNX_PROJ):
         if not f.is_file():
             fail(f"missing {f}")
-    test = work / "test"
+
+    qnx = work / "qnx"
+    r = subprocess.run(["dotnet", "build", str(QNX_PROJ), "-nologo", "-v", "q", "-c", "Release",
+                        f"-p:NfMscorlib={mscorlib}", "-o", str(qnx)], cwd=REPO, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    if r.returncode:
+        fail(f"QClr.Qnx did not compile: {r.stdout.strip()[-600:]}")
+    mdp(a, work, qnx / "QClr.Qnx.dll", qnx / "QClr.Qnx.pe", {"mscorlib": mscorlib})
+
+    ipc = {"QClr.Qnx": qnx / "QClr.Qnx.dll"}
+    compile_target(a, work, work / "deployed", "DEBUG;QCLR_IPC;QCLR_DEPLOYED", ipc)
+    ipc_pe = work / "ipc" / "nfdebug-ipc.pe"
+    shutil.copyfile(compile_target(a, work, work / "ipc", "DEBUG;QCLR_IPC", ipc), ipc_pe)
+    return [a.corelib / "mscorlib.pe", compile_target(a, work, work / "test", "DEBUG"), qnx / "QClr.Qnx.pe", ipc_pe]
+
+
+def mdp(a, work, dll, pe, hints):
+    args = ["dotnet", str(a.mdp)]
+    for name, path in hints.items():
+        args += ["-loadHints", name, str(path)]
+    r = subprocess.run([*args, "-parse", str(dll), "-compile", str(pe), "false"], cwd=work, capture_output=True,
+                       text=True, encoding="utf-8", errors="replace")
+    if r.returncode or not pe.is_file():
+        fail(f"metadata-processor failed on {dll.name} (exit {r.returncode}): {(r.stdout + r.stderr).strip()[-400:]}")
+
+
+def compile_target(a, work, test, defines, refs=None):
+    mscorlib = a.corelib / "mscorlib.dll"
+    refs = {"mscorlib": mscorlib, **(refs or {})}
     test.mkdir(parents=True, exist_ok=True)
     proj = ET.Element("Project", Sdk="Microsoft.NET.Sdk")
     props = dict(OutputType="Exe", TargetFramework="net10.0", AssemblyName="nfdebug", NoStdLib="true", NoConfig="true",
                  DisableImplicitFrameworkReferences="true", GenerateAssemblyInfo="false",
                  GenerateTargetFrameworkAttribute="false", RuntimeMetadataVersion="v4.0.30319",
                  ImplicitUsings="disable", Nullable="disable", Optimize="false", DebugType="portable",
-                 UseAppHost="false", DefineConstants="DEBUG",  # Debug.WriteLine is [Conditional("DEBUG")]
+                 UseAppHost="false", DefineConstants=defines,  # Debug.WriteLine is [Conditional("DEBUG")]
                  GenerateRuntimeConfigurationFiles="false", EnableDefaultCompileItems="false", OutDir="bin/")
     group = ET.SubElement(proj, "PropertyGroup")
     for k, v in props.items():
         ET.SubElement(group, k).text = v
     items = ET.SubElement(proj, "ItemGroup")
     ET.SubElement(items, "Compile", Include=str(TEST), Link=TEST.name)
-    ET.SubElement(ET.SubElement(items, "Reference", Include="mscorlib"), "HintPath").text = str(mscorlib)
+    for name, path in refs.items():
+        ET.SubElement(ET.SubElement(items, "Reference", Include=name), "HintPath").text = str(path)
     ET.indent(proj)
     (test / "nfdebug.csproj").write_text(ET.tostring(proj, encoding="unicode") + "\n", encoding="utf-8")
     # The generated project lives outside the repository: keep the repo's Directory.Build.* and lock policy out.
@@ -279,12 +325,8 @@ def build(a, work):
     if r.returncode:
         fail(f"DebugTarget did not compile: {r.stdout.strip()[-600:]}")
     pe = test / "nfdebug.pe"
-    r = subprocess.run(["dotnet", str(a.mdp), "-loadHints", "mscorlib", str(mscorlib), "-parse",
-                        str(test / "bin" / "nfdebug.dll"), "-compile", str(pe), "false"], cwd=work,
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if r.returncode or not pe.is_file():
-        fail(f"metadata-processor failed (exit {r.returncode}): {(r.stdout + r.stderr).strip()[-400:]}")
-    return [a.corelib / "mscorlib.pe", pe]
+    mdp(a, work, test / "bin" / "nfdebug.dll", pe, refs)
+    return pe
 
 
 def symbols(work):
@@ -426,10 +468,11 @@ def session(a, remote, check, work):
                   "no reply" if r is None else f"ack={int(r[0])} error=0x{u32(r[1]) or 0:X}")
 
         nack("execute", EXECUTE, struct.pack("<I", 0x1000))
-        denied("read_ram", READ_MEMORY, struct.pack("<II", 0x1000, 64))
-        denied("write_ram", WRITE_MEMORY, struct.pack("<II", 0x1000, 4) + b"\0" * 4)
-        denied("erase_ram", ERASE_MEMORY, struct.pack("<II", 0x1000, 64))
-        nack("check_ram", CHECK_MEMORY, struct.pack("<II", 0x1000, 64), gated=False)
+        # past the deployment region (at most 256 MiB from 0) and below the string windows (0x40000000)
+        denied("read_ram", READ_MEMORY, struct.pack("<II", RAM_PROBE, 64))
+        denied("write_ram", WRITE_MEMORY, struct.pack("<II", RAM_PROBE, 4) + b"\0" * 4)
+        denied("erase_ram", ERASE_MEMORY, struct.pack("<II", RAM_PROBE, 64))
+        nack("check_ram", CHECK_MEMORY, struct.pack("<II", RAM_PROBE, 64), gated=False)
         nack("write_oversized", WRITE_MEMORY, struct.pack("<II", 0, 4096) + b"\0" * 16, gated=False)
         nack("stack_set_ip", STACK_SET_IP, b"\0" * 16)
         nack("thread_unwind", THREAD_UNWIND, b"\0" * 12)
@@ -648,6 +691,107 @@ def source(a, remote, check, work, syms):
         check("source_exit", code == 0, f"exit={code}")
 
 
+CRC_TABLE = []
+for _n in range(256):
+    _c = _n << 24
+    for _ in range(8):
+        _c = ((_c << 1) ^ 0x04C11DB7 if _c & 0x80000000 else _c << 1) & 0xFFFFFFFF
+    CRC_TABLE.append(_c)
+
+
+def crc32(data, crc=0):
+    """SUPPORT_ComputeCRC (src/CLR/Core/nanoSupport_CRC32.c): CRC-32, MSB first, no reflection, seed 0."""
+    for b in data:
+        crc = CRC_TABLE[((crc >> 24) ^ b) & 0xFF] ^ ((crc << 8) & 0xFFFFFFFF)
+    return crc
+
+
+def deploy(a, remote, check, work):
+    """Deploy the QCLR_DEPLOYED build over the wire protocol as nf-debugger does (Engine.DeploymentExecuteIncremental):
+    the flash sector map, erase every deployment block, write, CRC-check, ClrOnly reboot (task 0010 step 3). The
+    command-line program (QCLR_IPC) runs first and leaves a named QNX channel open; the deploy happens while it runs or
+    after it ended (--debug-after-exit), and the deployed build, replacing mscorlib, QClr.Qnx and nfdebug, must attach
+    the same name: the reboot released it."""
+    run = Run(remote, "deploy",
+              f"--debug-listen unix:{SOCKET} --wait-for-debugger --debug-after-exit --deploy-size {DEPLOY_MIB}", work,
+              a.timeout, a.env, "mscorlib.pe QClr.Qnx.pe nfdebug-ipc.pe")
+    if not check("deploy_listening", run.wait_for(r"^Debugger listening on unix:", 30)):
+        run.finish(5)
+        return
+    tunnel = remote.tunnel(a.port, SOCKET)
+    c = None
+    try:
+        c = connect(a.port, check, "deploy")
+        if not c:
+            return
+
+        ok = resume(c) and c.wait_text(r"\[DBGT\] channel attached", 30)
+        check("program_holds_channel", ok, c.all_text()[-200:])
+
+        r = c.request(FLASH_SECTOR_MAP)
+        sectors = [struct.unpack_from("<IIII", r[1], 16 * i) for i in range(len(r[1]) // 16)] if r and r[0] else []
+        region = [s for s in sectors if s[3] & 0xF0 == 0x50]  # c_MEMORY_USAGE_DEPLOYMENT
+        start, blocks, block_size = region[0][:3] if region else (0, 0, 0)
+        check("flash_sector_map", len(region) == 1 and start == 0 and blocks * block_size == DEPLOY_MIB << 20,
+              f"{[tuple(hex(v) for v in s) for s in sectors]}")
+        if not region:
+            return
+
+        # outside the region is RAM, which stays refused, and so is a range that runs past its end
+        end = blocks * block_size
+        r = c.request(WRITE_MEMORY, struct.pack("<II", end, 4) + b"\0" * 4)
+        check("write_outside_region_refused", r and r[0] and u32(r[1]) == PERMISSION_DENIED)
+        r = c.request(WRITE_MEMORY, struct.pack("<II", end - 4, 8) + b"\0" * 8)
+        check("write_across_end_refused", r and r[0] and u32(r[1]) == PERMISSION_DENIED)
+
+        # erase must erase: dirty a block first (the region starts erased)
+        dirty = c.request(WRITE_MEMORY, struct.pack("<II", start + block_size, 16) + b"\0" * 16)
+        r = c.request(CHECK_MEMORY, struct.pack("<II", start + block_size, block_size))
+        was_dirty = r and r[0] and u32(r[1]) == crc32(b"\0" * 16 + b"\xff" * (block_size - 16))
+        erased = [c.request(ERASE_MEMORY, struct.pack("<II", start + i * block_size, block_size)) for i in range(blocks)]
+        r = c.request(CHECK_MEMORY, struct.pack("<II", start + block_size, block_size))
+        check("erase", dirty and dirty[0] and was_dirty and r and r[0] and u32(r[1]) == crc32(b"\xff" * block_size) and
+              all(e and e[0] and u32(e[1]) == ACCESS_NO_ERROR for e in erased), f"{blocks} blocks")
+
+        blob = b"".join(p.read_bytes() for p in (a.corelib / "mscorlib.pe", work / "qnx" / "QClr.Qnx.pe",
+                                                 work / "deployed" / "nfdebug.pe"))
+        written = []
+        for offset in range(0, len(blob), WRITE_CHUNK):
+            chunk = blob[offset:offset + WRITE_CHUNK]
+            written.append(c.request(WRITE_MEMORY, struct.pack("<II", start + offset, len(chunk)) + chunk))
+        check("write", all(w and w[0] and u32(w[1]) == ACCESS_NO_ERROR for w in written), f"{len(blob)} bytes")
+        r = c.request(CHECK_MEMORY, struct.pack("<II", start, len(blob)))
+        check("check_memory", r and r[0] and u32(r[1]) == crc32(blob),
+              f"device=0x{u32(r[1]) if r and r[0] else 0:08X} host=0x{crc32(blob):08X}")
+
+        # The CLR restarts in this process, keeps the connection and announces itself with a Ping. Older Pings
+        # (discovery at the first start) must not count.
+        with c.cond:
+            c.events = [e for e in c.events if e[0] != PING]
+        r = c.request(REBOOT, struct.pack("<I", REBOOT_CLR_ONLY | REBOOT_WAIT_FOR_DEBUGGER))
+        ping = c.wait_event(PING, 30) if r and r[0] else None
+        check("reboot_clr_only", ping is not None)
+        r = c.request(PING, struct.pack("<II", PING_SOURCE_HOST, PING_STOP))
+        ok = r and r[0] and resume(c)
+        check("deployed_runs", ok and c.wait_text(r"\[DBGT\] deployed build", 30) and
+              c.wait_text(rf"\[DBGT\] main done ticks=24 result={ANSWER}", 60))
+        # attached twice: the first program's channel name was released by the reboot
+        check("channel_released", c.all_text().count("[DBGT] channel attached") == 2)
+        out = run.output()
+        check("deployed_replaces",
+              all(f"{name}: the deployed assembly replaces" in out for name in ("mscorlib", "QClr.Qnx", "nfdebug")))
+
+        # --debug-after-exit keeps the process: a plain reboot ends it
+        r = c.request(REBOOT, struct.pack("<I", 0))
+        check("deploy_reboot_exits", r and r[0])
+    finally:
+        if c:
+            c.close()
+        tunnel.terminate()
+        code = run.finish(30)
+        check("deploy_exit", code == 0 and "[DBGT] deployed build" in run.output(), f"exit={code}")
+
+
 def reboot(a, remote, check, work):
     run = Run(remote, "reboot", f"--debug-listen unix:{SOCKET} --wait-for-debugger", work, a.timeout, a.env)
     if not check("reboot_listening", run.wait_for(r"^Debugger listening on unix:", 30)):
@@ -750,14 +894,14 @@ def main():
         fail("cannot make the runner executable")
 
     check = Checks()
-    for scenario in (session, source, reboot, tcp, refused):
+    for scenario in (session, source, deploy, reboot, tcp, refused):
         try:
             scenario(a, remote, check, work, *([syms] if scenario is source else []))
         except Exception as e:  # a crashed scenario fails, the others still run
             check(f"{scenario.__name__}_completed", False, repr(e))
         remote.run("slay -f nanoFramework.nanoCLR.test", timeout=30)
 
-    expected = 71  # session 39, source 20, reboot 4, tcp 5, refused 3
+    expected = 86  # session 39, source 20, deploy 15, reboot 4, tcp 5, refused 3
     passed = sum(ok for _, ok in check.results)
     print(f"[DBG] summary pass={passed} fail={len(check.results) - passed} expected={expected}")
     print(f"output: {work}")

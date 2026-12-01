@@ -2,10 +2,14 @@
 // Two threads print "[DBGT]" lines through Debug.WriteLine, which a connected debugger receives as Monitor_Message.
 // The worker ticks every 250 ms of run time; a debugger that stops the program stops the ticks.
 // The tool sets breakpoints on the lines marked "QCLR-DEBUG: <name>" and checks the values computed here: change
-// them only together with the tool (TOTAL, SQUARES, ANSWER, BANNER there).
+// them only together with the tool (TOTAL, SQUARES, ANSWER, BANNER there). The deploy scenario builds it with
+// QCLR_IPC (a named QNX channel the program never closes) and, for the build it deploys, QCLR_DEPLOYED.
 
 using System.Diagnostics;
 using System.Threading;
+#if QCLR_IPC
+using QClr.Qnx;
+#endif
 
 namespace QClr.Tests.NfDebug
 {
@@ -16,9 +20,21 @@ namespace QClr.Tests.NfDebug
         // written by one thread at a time; read after Join
         static int s_ticks;
         static int s_result;
+#if QCLR_IPC
+        // never closed: a ClrOnly reboot must release its name for the next program
+        static Channel s_channel;
+#endif
 
         public static void Main()
         {
+#if QCLR_DEPLOYED
+            // the build the tool deploys over the wire protocol: it replaces the one on the command line
+            Debug.WriteLine("[DBGT] deployed build");
+#endif
+#if QCLR_IPC
+            s_channel = Channel.Create("qclr-dbg-ipc");
+            Debug.WriteLine("[DBGT] channel attached");
+#endif
             Debug.WriteLine("[DBGT] main started");
 
             long total = 0;
