@@ -91,9 +91,9 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build(work, source=SOURCE, name="gcstress"):
-    """Writes a project for source into work (outside the repo, no package sources) and builds it; returns the app
-    path."""
+def build(work, source=SOURCE, name="gcstress", config="Release"):
+    """Writes a project for source into work (outside the repo, no package sources) and builds it in config; returns
+    the app path (its portable PDB is next to it)."""
     work = work.resolve()
     if work == REPO or REPO in work.parents:
         fail(f"--out must be outside the repository ({work})")
@@ -104,7 +104,7 @@ def build(work, source=SOURCE, name="gcstress"):
         if f.exists() and not written_by(f, MARKER):
             fail(f"{f} exists and was not written by this tool")
         f.write_text(text, encoding="utf-8")
-    r = subprocess.run(["dotnet", "build", "-c", "Release", "-o", str(work / "out"), "-nologo", "-v", "q",
+    r = subprocess.run(["dotnet", "build", "-c", config, "-o", str(work / "out"), "-nologo", "-v", "q",
                         "-noAutoResponse", "-p:ImportDirectoryBuildProps=false", "-p:ImportDirectoryBuildTargets=false",
                         "-p:ImportDirectoryPackagesProps=false"], cwd=work, env=CHILD_ENV)
     if r.returncode:
