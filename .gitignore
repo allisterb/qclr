@@ -432,3 +432,4 @@ FodyWeavers.xsd
 reference/*
 docs/internal/
 .claude/agent-memory/
+.vscode/

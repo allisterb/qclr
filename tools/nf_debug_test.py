@@ -1,23 +1,32 @@
-"""Check nanoCLR's debugger over the wire protocol on a QNX target (task 0010, step 1).
+"""Check nanoCLR's debugger over the wire protocol on a QNX target (task 0010, steps 1 and 2).
 
 Usage: python -I tools/nf_debug_test.py --host HOST --known-hosts FILE --nanoclr BUILD [--arch x86_64|aarch64]
                                         [--corelib DIR] [--mdp DLL] [--work DIR] [--identity KEY] [--port N]
                                         [--timeout S] [--env NANOCLR_NAME=VALUE ...]
 
-Builds tests/nfdebug/DebugTarget.cs against nanoFramework's mscorlib.dll with Roslyn and converts it with the .NET 10
-MetadataProcessor, copies a posix nanoCLR build made with NANO_POSIX_ENABLE_DEBUGGER=ON (--nanoclr: a directory with
-bin/ and lib/, or a build name under ext/nf-interpreter/build) to /tmp/qclr-dbg on the target, and runs it in four
-scenarios, talking the nanoFramework wire protocol through an SSH tunnel (ssh -L, local port --port) that checks the
-pinned host key:
+Builds tests/nfdebug/DebugTarget.cs (Debug, portable PDB) against nanoFramework's mscorlib.dll with Roslyn and
+converts it with the .NET 10 MetadataProcessor, which also writes its JSON pdbx. Builds tools/nf-pdb/PdbLines.cs
+(System.Reflection.Metadata from the BCL) to read the PDB's sequence points and local names, and maps the lines
+DebugTarget.cs marks "QCLR-DEBUG: <name>" to nanoCLR IL offsets through the pdbx's ILMap. Copies a posix nanoCLR build
+made with NANO_POSIX_ENABLE_DEBUGGER=ON (--nanoclr: a directory with bin/ and lib/, or a build name under
+ext/nf-interpreter/build) to /tmp/qclr-dbg on the target, and runs it in five scenarios, talking the nanoFramework
+wire protocol through an SSH tunnel (ssh -L, local port --port) that checks the pinned host key:
 
   session  --debug-listen unix:/tmp/qclr-dbg/run/dbg.sock --wait-for-debugger: the socket is mode 0600 and no TCP
            port is open; a client that connects and leaves does not start the program; Ping, TargetInfo, every
            QueryCLRCapabilities sub-query, assemblies; the refused commands
            (Monitor_Execute, RAM read/write/erase/check, an oversized write, the configuration and storage
-           operations, UpgradeToSsl, Execution_Allocate, Stack_SetIP, Messaging_Send; those the transport's gate
+           operations, UpgradeToSsl, Execution_Allocate, Stack_SetIP, Thread_Unwind, Messaging_Send; those the
+           transport's gate
            refuses must also be in its stderr log) and Execution_BasePtr = 0; a second client
            is refused; resume, forwarded Debug.WriteLine text, Thread_List; stop, and the program stays stopped;
-           disconnect while stopped, and the program runs to its end.
+           suspend every thread and disconnect while stopped, and the program runs to its end.
+  source   stop once the assemblies load (ASSEMBLIES_LOADED), set breakpoints by method and nanoCLR IL offset, hit
+           one: the stack, an argument and a local; a string longer than a value carries, read through its window
+           (Monitor_ReadMemory); a handle the stop issued works, a made-up one doesn't; an object's field, and the
+           slot past its last field refused; step over the line; the
+           previous stop's handle and string window are refused; a local after the step; a breakpoint on a
+           second thread and its local; run to the end.
   reboot   a plain Monitor_Reboot ends the process before the program runs.
   tcp      --debug-listen 127.0.0.1:PORT+1: it listens on loopback only, and the program runs to its end connected.
   refused  --debug-listen 0.0.0.0:..., --wait-for-debugger without --debug-listen, and a Unix socket in /tmp
@@ -26,7 +35,7 @@ pinned host key:
 Prints a "[DBG] check name=... ok=0|1" line per check and saves every run's output under --work. Exits 1 unless every
 check passed (a check that did not run counts as failed).
 """
-import argparse, re, shlex, socket, struct, subprocess, sys, threading, time, xml.etree.ElementTree as ET
+import argparse, json, re, shlex, socket, struct, subprocess, sys, threading, time, xml.etree.ElementTree as ET
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -52,8 +61,23 @@ QUERY_CONFIGURATION, STORAGE_OPERATION, CONFIGURATION_OPERATION, TARGET_INFO = 0
 BASE_PTR, CHANGE_CONDITIONS, ALLOCATE, QUERY_CAPABILITIES = 0x20000, 0x20001, 0x20004, 0x20008
 THREAD_LIST, ASSEMBLIES, RESOLVE_ASSEMBLY, UPGRADE_TO_SSL, MESSAGING_SEND = 0x20011, 0x20040, 0x20050, 0x20069, 0x20091
 STACK_SET_IP = 0x20021
+BREAKPOINTS, BREAKPOINT_HIT, BREAKPOINT_STATUS = 0x20005, 0x20006, 0x20007
+THREAD_STACK, THREAD_SUSPEND, THREAD_UNWIND = 0x20012, 0x20014, 0x20017
+VALUE_GET_STACK, VALUE_GET_FIELD, VALUE_GET_BLOCK = 0x20031, 0x20032, 0x20034
 PING_SOURCE_HOST, PING_SOURCE_CLR, PING_STOP = 0x00010002, 0x00010000, 0x1
-STOPPED = 0x80000000
+STOPPED, SOURCE_LEVEL_DEBUGGING = 0x80000000, 0x10000000
+# Debugging_Execution_BreakpointDef: id, flags, pid, depth, IPStart, IPEnd, md, IP, td, depthExceptionHandler
+BREAKPOINT = struct.Struct("<HHiIIIIIII")
+BP_STEP_OVER, BP_HARD, BP_ASSEMBLIES_LOADED, BP_LAST = 0x0002, 0x0008, 0x0200, 0x0400
+PID_ANY = 0x7FFFFFFF
+LOCAL, ARGUMENT = 0, 1
+VALUE_SIZE = 180  # Debugging_Value; m_builtinValue at 16, m_bytesInString at 144, m_charsInString at 148
+# what DebugTarget.cs computes
+TOTAL = sum(i % 7 for i in range(1000))
+SQUARES = sum(i * i for i in range(1, 11))
+ANSWER = TOTAL % 1000 + SQUARES
+BANNER = "q" * 150 + "|end"
+PDB_TOOL = REPO / "tools" / "nf-pdb" / "PdbLines.cs"
 CAPS_SOURCE_LEVEL, CAPS_SOFT_REBOOT, CAPS_THREAD_CREATE_EX = 0x2, 0x20, 0x400
 PERMISSION_DENIED = 0x10
 NATIVE_ASSEMBLY = struct.Struct("<I128s")  # v2 record: contract hash, name
@@ -130,6 +154,15 @@ class Client:
                 return None
             flags, data = self.replies.pop(seq)
             return bool(flags & F_ACK) and not flags & F_NACK, data
+
+    def wait_event(self, cmd, timeout):
+        """The payload of the next unsolicited packet with this command, or None."""
+        with self.cond:
+            self.cond.wait_for(lambda: any(e[0] == cmd for e in self.events) or self.closed, timeout)
+            for i, e in enumerate(self.events):
+                if e[0] == cmd:
+                    return self.events.pop(i)[2]
+            return None
 
     def wait_text(self, pattern, timeout):
         with self.cond:
@@ -254,6 +287,65 @@ def build(a, work):
     return [a.corelib / "mscorlib.pe", pe]
 
 
+def symbols(work):
+    """Where the marked lines of DebugTarget.cs are in nanoCLR terms, and each method's local names:
+    {"methods": {name: {"index": nanoCLR MethodDef index, "locals": {name: slot}}},
+     "lines": {marker: (method name, nanoCLR IL offset of the line, of the line after it)}}.
+    The portable PDB's sequence points give CLR IL offsets; the pdbx's ILMap turns them into nanoCLR ones."""
+    test, tool = work / "test", work / "pdbtool"
+    tool.mkdir(parents=True, exist_ok=True)
+    proj = ET.Element("Project", Sdk="Microsoft.NET.Sdk")
+    group = ET.SubElement(proj, "PropertyGroup")
+    for k, v in dict(OutputType="Exe", TargetFramework="net10.0", AssemblyName="PdbLines", Nullable="disable",
+                     ImplicitUsings="disable", EnableDefaultCompileItems="false", OutDir="bin/").items():
+        ET.SubElement(group, k).text = v
+    ET.SubElement(ET.SubElement(proj, "ItemGroup"), "Compile", Include=str(PDB_TOOL), Link=PDB_TOOL.name)
+    (tool / "PdbLines.csproj").write_text(ET.tostring(proj, encoding="unicode") + "\n", encoding="utf-8")
+    r = subprocess.run(["dotnet", "build", str(tool / "PdbLines.csproj"), "-nologo", "-v", "q",
+                        "-p:ImportDirectoryBuildProps=false", "-p:ImportDirectoryBuildTargets=false",
+                        "-p:ImportDirectoryPackagesProps=false"], cwd=tool, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    if r.returncode:
+        fail(f"PdbLines did not compile: {r.stdout.strip()[-600:]}")
+    r = subprocess.run(["dotnet", str(tool / "bin" / "PdbLines.dll"), str(test / "bin" / "nfdebug.dll"),
+                        str(test / "bin" / "nfdebug.pdb")], capture_output=True, text=True, encoding="utf-8")
+    if r.returncode:
+        fail(f"PdbLines failed: {r.stderr.strip()[-400:]}")
+    pdb = json.loads(r.stdout)
+    pdbx = json.loads((test / "nfdebug.pdbx").read_text(encoding="utf-8-sig"))
+
+    methods, maps = {}, {}
+    for cls in pdbx["Assembly"]["Classes"]:
+        for m in cls["Methods"]:
+            clr = int(m["Token"]["CLR"], 16)
+            info = pdb.get(f"0x{clr:08X}", {})
+            methods[m["Name"]] = {"index": int(m["Token"]["NanoCLR"], 16) & 0xFFFF, "clr": clr,
+                                  "locals": {name: int(slot) for slot, name in info.get("locals", {}).items()},
+                                  "points": sorted(info.get("points", []))}
+            maps[m["Name"]] = sorted((int(e["Token"]["CLR"], 16), int(e["Token"]["NanoCLR"], 16))
+                                     for e in m.get("ILMap") or [])
+
+    def nano(name, il):
+        base = (0, 0)
+        for entry in maps[name]:
+            if entry[0] <= il:
+                base = entry
+        return base[1] + il - base[0]
+
+    lines = {}
+    for number, text in enumerate(TEST.read_text(encoding="utf-8").splitlines(), 1):
+        if m := re.search(r"QCLR-DEBUG: (\w+)", text):
+            for name, info in methods.items():
+                points = info["points"]
+                for i, (il, start, _) in enumerate(points):
+                    if start == number:
+                        end = points[i + 1][0] if i + 1 < len(points) else il + 1
+                        lines[m[1]] = (name, nano(name, il), nano(name, end))
+    if set(lines) != {"break", "next", "thread"}:
+        fail(f"could not place the QCLR-DEBUG lines: {lines}")
+    return {"methods": methods, "lines": lines}
+
+
 def cstr(b):
     return b.split(b"\0", 1)[0].decode("ascii", "replace")
 
@@ -340,6 +432,7 @@ def session(a, remote, check, work):
         nack("check_ram", CHECK_MEMORY, struct.pack("<II", 0x1000, 64), gated=False)
         nack("write_oversized", WRITE_MEMORY, struct.pack("<II", 0, 4096) + b"\0" * 16, gated=False)
         nack("stack_set_ip", STACK_SET_IP, b"\0" * 16)
+        nack("thread_unwind", THREAD_UNWIND, b"\0" * 12)
         nack("query_configuration", QUERY_CONFIGURATION, struct.pack("<II", 1, 0))
         nack("configuration_operation", CONFIGURATION_OPERATION, b"\0" * 32)
         nack("storage_operation", STORAGE_OPERATION, b"\0" * 32)
@@ -387,6 +480,12 @@ def session(a, remote, check, work):
             rr = c.request(RESOLVE_ASSEMBLY, r[1][i * 4:i * 4 + 4])
             names.append(cstr(rr[1][12:]) if rr and rr[0] else "?")
         check("assemblies", "mscorlib" in names and "nfdebug" in names, ",".join(names))
+
+        # suspend every thread: leaving must resume them too, or the program can't finish
+        r = c.request(THREAD_LIST)
+        pids = [u32(r[1], 4 + 4 * i) for i in range(u32(r[1]) or 0)] if r and r[0] else []
+        suspended = [c.request(THREAD_SUSPEND, struct.pack("<I", p)) for p in pids]
+        check("suspend_threads", pids and all(s and s[0] for s in suspended), f"pids={pids}")
         c.close()
         c = None
     finally:
@@ -397,6 +496,156 @@ def session(a, remote, check, work):
     out = run.output()
     check("disconnect_resumes", "Debugger disconnected." in out and "[DBGT] main done ticks=24" in out and code == 0,
           f"exit={code}")
+
+
+def bp(flags, pid=PID_ANY, depth=0, ip_start=0, ip_end=0, md=0, ip=0, bp_id=1):
+    return BREAKPOINT.pack(bp_id, flags, pid, depth, ip_start, ip_end, md, ip, 0, 0)
+
+
+def install(c, *defs):
+    r = c.request(BREAKPOINTS, struct.pack("<I", 0) + b"".join(defs))
+    return r is not None and r[0]
+
+
+def resume(c):
+    r = c.request(CHANGE_CONDITIONS, struct.pack("<II", 0, STOPPED))
+    return r is not None and r[0]
+
+
+def wait_hit(c, timeout=30):
+    """The breakpoint hit as a dict, after draining the CLR's queue of active breakpoints (BreakpointStatus), or
+    None. The CLR only sends the event for the first queued hit."""
+    payload = c.wait_event(BREAKPOINT_HIT, timeout)
+    if payload is None or len(payload) < BREAKPOINT.size:
+        return None
+    _, flags, pid, depth, _, _, md, ip, _, _ = BREAKPOINT.unpack_from(payload)
+    for _ in range(16):
+        r = c.request(BREAKPOINT_STATUS)
+        if not r or not r[0] or BREAKPOINT.unpack_from(r[1])[1] & BP_LAST:
+            break
+    return {"flags": flags, "pid": pid, "depth": depth, "md": md, "ip": ip}
+
+
+def value(c, cmd, payload):
+    """A Debugging_Value as a dict, or None (NACK or no reply). A reference comes as the slot followed by what it
+    points to: this is the last of them, the object itself."""
+    r = c.request(cmd, payload)
+    if not r or not r[0] or len(r[1]) < VALUE_SIZE:
+        return None
+    v = r[1][(len(r[1]) // VALUE_SIZE - 1) * VALUE_SIZE:]
+    return {"ref": u32(v), "dt": u32(v, 4), "builtin": v[16:144], "bytes": u32(v, 144), "chars": u32(v, 148)}
+
+
+def stack_value(c, pid, kind, index, depth):
+    return value(c, VALUE_GET_STACK, struct.pack("<IIII", pid, depth, kind, index))
+
+
+def as_int(v, size=4):
+    return int.from_bytes(v["builtin"][:size], "little", signed=True) if v else None
+
+
+def source(a, remote, check, work, syms):
+    """Breakpoints, the stack, arguments and locals, a long string, a step over, a second thread's breakpoint, and
+    the handle and string-window rules (task 0010 step 2)."""
+    run = Run(remote, "source", f"--debug-listen unix:{SOCKET} --wait-for-debugger", work, a.timeout, a.env)
+    if not check("source_listening", run.wait_for(r"^Debugger listening on unix:", 30)):
+        run.finish(5)
+        return
+    lines, methods = syms["lines"], syms["methods"]
+    tunnel = remote.tunnel(a.port, SOCKET)
+    c = None
+    try:
+        c = connect(a.port, check, "source")
+        if not c:
+            return
+
+        # stopped before loading: stop again once the assemblies are loaded, to set breakpoints by method
+        r = c.request(CHANGE_CONDITIONS, struct.pack("<II", SOURCE_LEVEL_DEBUGGING, 0))
+        ok = r and r[0] and install(c, bp(BP_ASSEMBLIES_LOADED)) and resume(c)
+        hit = wait_hit(c) if ok else None
+        check("assemblies_loaded", hit and hit["flags"] & BP_ASSEMBLIES_LOADED, str(hit))
+        r = c.request(ASSEMBLIES)
+        asm = 0
+        for i in range(len(r[1]) // 4 if r and r[0] else 0):
+            rr = c.request(RESOLVE_ASSEMBLY, r[1][i * 4:i * 4 + 4])
+            if rr and rr[0] and cstr(rr[1][12:]) == "nfdebug":
+                asm = u32(r[1], i * 4)
+        md = {name: asm | info["index"] for name, info in methods.items()}
+        brk, nxt, thr = lines["break"], lines["next"], lines["thread"]
+
+        ok = install(c, bp(BP_HARD, md=md[brk[0]], ip=brk[1], bp_id=2),
+                     bp(BP_HARD, md=md[thr[0]], ip=thr[1], bp_id=3)) and resume(c)
+        hit = wait_hit(c) if ok else None
+        check("breakpoint", hit and hit["flags"] & BP_HARD and (hit["md"], hit["ip"]) == (md[brk[0]], brk[1]),
+              str(hit))
+        if not hit:
+            return
+        pid, depth = hit["pid"], hit["depth"]
+
+        # frames come outermost first, and a frame's depth is its index there (the hit's depth)
+        r = c.request(THREAD_STACK, struct.pack("<I", pid))
+        frames = [struct.unpack_from("<II", r[1], 12 + 8 * i) for i in range(u32(r[1]) or 0)] if r and r[0] else []
+        check("stack", [f[0] for f in frames] == [md["Main"], md["Compute"]] and frames[depth][1] == brk[1],
+              f"{len(frames)} frames: {[(hex(m), ip) for m, ip in frames]}")
+
+        loc = methods["Compute"]["locals"]
+        total = as_int(stack_value(c, pid, ARGUMENT, 0, depth), 8)
+        check("argument", total == TOTAL, f"total={total} (want {TOTAL})")
+        squares = as_int(stack_value(c, pid, LOCAL, loc["squares"], depth))
+        check("local", squares == SQUARES, f"squares={squares} (want {SQUARES})")
+
+        # a string longer than a value carries: the rest is read through its window
+        banner = stack_value(c, pid, LOCAL, loc["banner"], depth)
+        text = None
+        if banner and banner["bytes"] == len(BANNER):
+            r = c.request(READ_MEMORY, struct.pack("<II", banner["chars"], banner["bytes"]))
+            text = r[1][4:4 + banner["bytes"]].decode("ascii", "replace") if r and r[0] and u32(r[1]) == 1 else None
+        check("long_string", text == BANNER, f"bytes={banner and banner['bytes']} window=0x{(banner or {}).get('chars', 0):X}")
+
+        # handles: one this stop issued works; one made up doesn't
+        issued = value(c, VALUE_GET_BLOCK, struct.pack("<I", banner["ref"])) if banner else None
+        made_up = value(c, VALUE_GET_BLOCK, struct.pack("<I", (banner["ref"] + 64) if banner else 64))
+        check("handle_issued", issued is not None and issued["bytes"] == len(BANNER))
+        check("handle_made_up_refused", made_up is None)
+
+        # a field of an object, and the slot just past its last field (Pair has two: offsets 1 and 2)
+        pair = stack_value(c, pid, LOCAL, loc["pair"], depth)
+        field = value(c, VALUE_GET_FIELD, struct.pack("<III", pair["ref"], 1, 0)) if pair else None
+        past = value(c, VALUE_GET_FIELD, struct.pack("<III", pair["ref"], 3, 0)) if pair else None
+        check("field", as_int(field) == 3, f"A={as_int(field)}")
+        check("field_out_of_range_refused", pair is not None and past is None)
+
+        # step over the line: stop where it ends, at the same depth
+        ok = install(c, bp(BP_STEP_OVER, pid=pid, depth=depth, ip_start=brk[1], ip_end=brk[2], bp_id=4),
+                     bp(BP_HARD, md=md[thr[0]], ip=thr[1], bp_id=3)) and resume(c)
+        hit = wait_hit(c) if ok else None
+        check("step_over", hit and hit["flags"] & BP_STEP_OVER and (hit["md"], hit["ip"]) == (md[nxt[0]], nxt[1]),
+              str(hit))
+
+        # what the previous stop issued has lapsed
+        stale = value(c, VALUE_GET_BLOCK, struct.pack("<I", banner["ref"])) if banner else None
+        r = c.request(READ_MEMORY, struct.pack("<II", banner["chars"], 16)) if banner else None
+        check("handle_stale_refused", banner and stale is None)
+        check("string_window_stale_refused", r and r[0] and u32(r[1]) == PERMISSION_DENIED)
+        answer = as_int(stack_value(c, pid, LOCAL, loc["answer"], depth))
+        check("local_after_step", answer == ANSWER, f"answer={answer} (want {ANSWER})")
+
+        ok = install(c, bp(BP_HARD, md=md[thr[0]], ip=thr[1], bp_id=3)) and resume(c)
+        hit = wait_hit(c) if ok else None
+        check("thread_breakpoint", hit and (hit["md"], hit["ip"]) == (md[thr[0]], thr[1]) and hit["pid"] != pid,
+              str(hit))
+        doubled = (as_int(stack_value(c, hit["pid"], LOCAL, methods["Work"]["locals"]["doubled"], hit["depth"]))
+                   if hit else None)
+        check("thread_local", doubled == 2 * ANSWER, f"doubled={doubled} (want {2 * ANSWER})")
+
+        ok = install(c) and resume(c)
+        check("resume_to_end", ok and c.wait_text(rf"\[DBGT\] main done ticks=24 result={ANSWER}", 60))
+    finally:
+        if c:
+            c.close()
+        tunnel.terminate()
+        code = run.finish(30)
+        check("source_exit", code == 0, f"exit={code}")
 
 
 def reboot(a, remote, check, work):
@@ -482,7 +731,9 @@ def main():
         fail(f"{build_dir} has no bin/{RUNNER} and lib/nanoFramework.nanoCLR.so")
 
     pes = build(a, work)
-    print("built: " + ", ".join(f"{p.name} ({p.stat().st_size} bytes)" for p in pes), flush=True)
+    syms = symbols(work)
+    print("built: " + ", ".join(f"{p.name} ({p.stat().st_size} bytes)" for p in pes) +
+          "; lines: " + ", ".join(f"{k}={v[0]}@{v[1]}" for k, v in syms["lines"].items()), flush=True)
 
     remote = Remote(a)
     q = shlex.quote(REMOTE)
@@ -499,14 +750,14 @@ def main():
         fail("cannot make the runner executable")
 
     check = Checks()
-    for scenario in (session, reboot, tcp, refused):
+    for scenario in (session, source, reboot, tcp, refused):
         try:
-            scenario(a, remote, check, work)
+            scenario(a, remote, check, work, *([syms] if scenario is source else []))
         except Exception as e:  # a crashed scenario fails, the others still run
             check(f"{scenario.__name__}_completed", False, repr(e))
         remote.run("slay -f nanoFramework.nanoCLR.test", timeout=30)
 
-    expected = 49  # session 37, reboot 4, tcp 5, refused 3
+    expected = 71  # session 39, source 20, reboot 4, tcp 5, refused 3
     passed = sum(ok for _, ok in check.results)
     print(f"[DBG] summary pass={passed} fail={len(check.results) - passed} expected={expected}")
     print(f"output: {work}")
