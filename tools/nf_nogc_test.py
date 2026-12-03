@@ -12,7 +12,7 @@ with bin/ and lib/, or a build name under ext/nf-interpreter/build) and the .pe 
 target, runs the test there, saves its output under --work, prints the "[NOGC]" check lines, and exits 1 unless
 every check passed.
 """
-import argparse, re, shlex, subprocess, sys, xml.etree.ElementTree as ET
+import argparse, re, shlex, subprocess, sys, tempfile, xml.etree.ElementTree as ET
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -21,7 +21,7 @@ BUILDS = FORK / "build"
 DEVICE_PROJ = REPO / "src" / "QClr.Device" / "QClr.Device.csproj"
 NATIVE_TABLE = FORK / "src" / "QClr.Device" / "QClr_Device.cpp"
 TEST = REPO / "tests" / "nogc" / "NoGcRegion.cs"
-DEFAULT_CORELIB = Path("D:/qflat-runtime-build/packages/corelibrary-2.0.0-preview.67/lib/netnano1.0")
+DEFAULT_CORELIB = Path(tempfile.gettempdir()) / "qclr-corelib"  # tools/nf_corelib_build.py's output
 DEFAULT_MDP = (FORK.parent / "metadata-processor" / "MetadataProcessor.Console.Net" / "bin" / "Release" / "net10.0"
                / "nanoFramework.Tools.MetadataProcessor.dll")
 REMOTE = "/tmp/qclr-nogc"

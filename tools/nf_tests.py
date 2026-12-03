@@ -44,7 +44,7 @@ ALLOWED_ITEMS = {"Compile", "ProjectReference", "ProjectCapability", "None"}
 ALLOWED_PROPS = {"AppDesignerFolder", "AssemblyName", "AssemblyOriginatorKeyFile", "Configuration", "DelaySign",
                  "FileAlignment", "IsCodedUITest", "IsTestProject", "LangVersion", "NanoFrameworkProjectSystemPath",
                  "OutputType", "Platform", "ProjectGuid", "ProjectTypeGuids", "RootNamespace", "SignAssembly",
-                 "TargetFrameworkVersion", "TestProjectType"}
+                 "SonarQubeExclude", "TargetFrameworkVersion", "TestProjectType"}
 NF_IMPORTS = {f"$(NanoFrameworkProjectSystemPath){n}" for n in
               ("NFProjectSystem.Default.props", "NFProjectSystem.props", "NFProjectSystem.CSharp.targets")}
 SHARED_PROPS = {"MSBuildAllProjects", "HasSharedItems", "SharedGUID", "Import_RootNamespace"}  # in .projitems
@@ -133,7 +133,8 @@ def read_project(nfproj):
     if missing:
         fail(f"{where}: missing {missing[0]}")
     return dict(name=nfproj.parent.name, assembly=assembly, exe=props.get("OutputType") == "Exe", lang=lang,
-                key=key, sources=sources, refs=[r for r in refs if r != "CoreLibrary"])
+                key=key, sources=sources, refs=[r for r in refs if r != "CoreLibrary"],
+                test=props.get("IsTestProject", "").lower() == "true")
 
 
 def read_shared_items(projitems):
@@ -201,14 +202,35 @@ def build(a):
     head = run_tool(["git", "-C", str(TESTS.parent), "rev-parse", "HEAD"], REPO).stdout.strip()
     print(f"CoreLibrary sources at {head or '?'}")
     projects = {checked_name(p.parent.name, "suite folder"): p for p in sorted(TESTS.glob("*/*.nfproj"))}
-    unknown = set(a.suite or ()) - (set(projects) - set(FRAMEWORK))
+    info = {n: read_project(p) for n, p in projects.items()}
+    for n, p in info.items():
+        if missing := [r for r in p["refs"] if r not in projects]:
+            fail(f"{n}: references unknown project {missing[0]}")
+    # Helpers are the non-test libraries suites reference (e.g. a second assembly for reflection tests). They are
+    # built before their users into pe/helpers, so run's NFUnitTest*.pe glob never takes one for a suite.
+    all_suites = [n for n in projects if n not in FRAMEWORK and info[n]["test"]]
+    unknown = set(a.suite or ()) - set(all_suites)
     if unknown:
         fail(f"unknown suite(s): {', '.join(sorted(unknown))}")
-    suites = [n for n in projects if n not in FRAMEWORK and (not a.suite or n in a.suite)]
+    suites = [n for n in all_suites if not a.suite or n in a.suite]
+
+    def helpers_of(name, seen=()):
+        """The helper projects a project needs, dependencies first."""
+        if name in seen:
+            fail(f"project reference cycle through {name}")
+        out = []
+        for r in info[name]["refs"]:
+            if r not in FRAMEWORK and not info[r]["test"]:
+                out += [h for h in helpers_of(r, (*seen, name)) + [r] if h not in out]
+        return out
+
+    deps = {n: helpers_of(n) for n in suites}
+    helpers = [h for n in suites for h in deps[n]]
+    helpers = [h for i, h in enumerate(helpers) if h not in helpers[:i]]
     pe_dir = work / "pe"
-    pe_dir.mkdir(parents=True, exist_ok=True)
+    (pe_dir / "helpers").mkdir(parents=True, exist_ok=True)
     if not a.suite:  # a full build leaves no suite from an earlier build behind
-        for old in pe_dir.glob("NFUnitTest*.p*"):
+        for old in [*pe_dir.glob("NFUnitTest*.p*"), *(pe_dir / "helpers").glob("*.p*")]:
             old.unlink()
     (work / "nuget.config").write_text(f'<?xml version="1.0" encoding="utf-8"?>\n{WORK_MARKER}\n<configuration>\n'
                                        '  <packageSources>\n    <clear />\n  </packageSources>\n</configuration>\n',
@@ -216,14 +238,16 @@ def build(a):
     shutil.copy(a.corelib / "mscorlib.pe", pe_dir / "mscorlib.pe")
     dlls = {"mscorlib": a.corelib / "mscorlib.dll"}  # assembly name -> built dll, for references and load hints
     failed = []
-    for name in list(FRAMEWORK) + suites:
-        p = read_project(projects[name])
-        missing = [r for r in p["refs"] if r not in projects]
-        if missing:
-            fail(f"{name}: references unknown project {missing[0]}")
-        ref_names = [read_project(projects[r])["assembly"] for r in p["refs"]]
+    for name in list(FRAMEWORK) + helpers + suites:
+        p = info[name]
+        ref_names = [info[r]["assembly"] for r in p["refs"]]
+        if absent := [r for r in ref_names if r not in dlls]:
+            print(f"FAIL {name}: its reference {absent[0]} did not build")
+            failed.append(name)
+            continue
         refs = {"mscorlib": dlls["mscorlib"], **{n: dlls[n] for n in ref_names}}
-        target = pe_dir / (f"{p['assembly']}.pe" if name in FRAMEWORK else f"{name}.pe")
+        target = (pe_dir / f"{p['assembly']}.pe" if name in FRAMEWORK else
+                  pe_dir / "helpers" / f"{p['assembly']}.pe" if name in helpers else pe_dir / f"{name}.pe")
         for old in (target, target.with_suffix(".pdbx")):  # never leave a stale .pe for run to pick up
             old.unlink(missing_ok=True)
         out = work / "build" / name
@@ -249,7 +273,13 @@ def build(a):
                 print(f"ok   {name} -> {target.name} ({target.stat().st_size} bytes)")
         if name in FRAMEWORK and name in failed:
             fail("the test framework itself did not build")
-    print(f"built {len(suites) - len(failed)}/{len(suites)} suites into {pe_dir}")
+    # the helper .pe files each suite loads before itself, read by run
+    manifest = pe_dir / "helpers.json"
+    known = load_json(manifest) if a.suite and manifest.exists() else {}
+    known.update({n: [f"{info[h]['assembly']}.pe" for h in deps[n]] for n in suites})
+    manifest.write_text(json.dumps(known, indent=1), encoding="utf-8")
+    built = [n for n in suites if n not in failed]
+    print(f"built {len(built)}/{len(suites)} suites ({len(helpers)} helper libraries) into {pe_dir}")
     return 1 if failed else 0
 
 
@@ -262,8 +292,12 @@ def run(a):
     if unknown:
         fail(f"no built suite {', '.join(sorted(unknown))}; run build first")
     suites = [p for n, p in available.items() if not a.suite or n in a.suite]
+    manifest = pe_dir / "helpers.json"
+    suite_helpers = load_json(manifest) if manifest.exists() else {}
+    helper_names = sorted({checked_name(h, "helper") for s in suites for h in suite_helpers.get(s.stem, [])})
+    helper_pes = [pe_dir / "helpers" / h for h in helper_names]
     runner, lib = a.nanoclr / "bin" / "nanoFramework.nanoCLR.test", a.nanoclr / "lib" / "nanoFramework.nanoCLR.so"
-    missing = [p for p in framework + [runner, lib, a.identity, a.known_hosts] if not p.is_file()]
+    missing = [p for p in framework + helper_pes + [runner, lib, a.identity, a.known_hosts] if not p.is_file()]
     if missing or not suites:
         fail(f"missing {missing[0] if missing else 'suites; run build first'}")
     if re.search(r"\s", a.known_hosts.as_posix()):  # ssh splits UserKnownHostsFile on whitespace; quotes are refused
@@ -281,7 +315,8 @@ def run(a):
         r = sh(f"rm -rf {remote} && mkdir {remote}")  # our own scratch folder on the target
         if r.returncode:
             fail(f"ssh setup failed (exit {r.returncode}): {r.stderr.strip()[-300:]}")
-        r = subprocess.run(["scp", "-q", *ssh, "--", *(p.as_posix() for p in [runner, lib, *framework, *suites]),
+        r = subprocess.run(["scp", "-q", *ssh, "--",
+                            *(p.as_posix() for p in [runner, lib, *framework, *helper_pes, *suites]),
                             "root" + "@" + f"{a.host}:{REMOTE}/"], capture_output=True, text=True, encoding="utf-8",
                            errors="replace")
         if r.returncode:
@@ -310,8 +345,8 @@ def run(a):
         {"nanoclr": str(a.nanoclr.resolve()), "heap": a.heap, "env": a.env or [], "suites": a.suite or "all"},
         indent=1), encoding="utf-8")
     for suite in suites:
-        pes = " ".join(shlex.quote(n) for n in ("mscorlib.pe", "nanoFramework.TestFramework.pe", suite.name,
-                                               "UnitTestLauncher.pe"))
+        pes = " ".join(shlex.quote(n) for n in ("mscorlib.pe", "nanoFramework.TestFramework.pe",
+                                               *suite_helpers.get(suite.stem, []), suite.name, "UnitTestLauncher.pe"))
         cmd = (f"cd {remote} && {env}LD_LIBRARY_PATH=. timeout -s KILL {int(a.timeout)} ./nanoFramework.nanoCLR.test "
                f"{pes} 2>&1; rc=$?; echo; echo \"[exit $rc]\"")  # newline first: output may end mid-line
         try:

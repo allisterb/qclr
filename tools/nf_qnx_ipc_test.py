@@ -25,7 +25,7 @@ under --mono-out) to /tmp/qclr-mono through mono_qnx_run.py --stage-only, and ru
 which need nanoCLR's native queue and runtime-thread boost), with both peers against it (echo_cs-mono,
 echo_mono-mono); --preempt then only affects the nanoCLR peer.
 """
-import argparse, os, platform, re, shlex, subprocess, sys, xml.etree.ElementTree as ET
+import argparse, os, platform, re, shlex, subprocess, sys, tempfile, xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # no tools/__pycache__ from the import below
@@ -40,7 +40,7 @@ MONO_PROJ = REPO / "src" / "QClr.Qnx.Mono" / "QClr.Qnx.Mono.csproj"
 NATIVE_TABLE = FORK / "src" / "QClr.Qnx" / "QClr_Qnx.cpp"
 TESTS = REPO / "tests" / "qnxipc"
 CLIENT = REPO / "tools" / "qnx-ipc" / "qnx_ipc_client.c"
-DEFAULT_CORELIB = Path("D:/qflat-runtime-build/packages/corelibrary-2.0.0-preview.67/lib/netnano1.0")
+DEFAULT_CORELIB = Path(tempfile.gettempdir()) / "qclr-corelib"  # tools/nf_corelib_build.py's output
 DEFAULT_MDP = (FORK.parent / "metadata-processor" / "MetadataProcessor.Console.Net" / "bin" / "Release" / "net10.0"
                / "nanoFramework.Tools.MetadataProcessor.dll")
 QCC_TARGET = {"x86_64": "gcc_ntox86_64", "aarch64": "gcc_ntoaarch64le"}

@@ -1,4 +1,4 @@
-"""Check nanoCLR's debugger over the wire protocol on a QNX target (task 0010, steps 1 to 3).
+"""Check nanoCLR's debugger over the wire protocol on a QNX target (task 0010, steps 1 to 4).
 
 Usage: python -I tools/nf_debug_test.py --host HOST --known-hosts FILE --nanoclr BUILD [--arch x86_64|aarch64]
                                         [--corelib DIR] [--mdp DLL] [--work DIR] [--identity KEY] [--port N]
@@ -10,17 +10,17 @@ scenario. Builds tools/nf-pdb/PdbLines.cs
 (System.Reflection.Metadata from the BCL) to read the PDB's sequence points and local names, and maps the lines
 DebugTarget.cs marks "QCLR-DEBUG: <name>" to nanoCLR IL offsets through the pdbx's ILMap. Copies a posix nanoCLR build
 made with NANO_POSIX_ENABLE_DEBUGGER=ON (--nanoclr: a directory with bin/ and lib/, or a build name under
-ext/nf-interpreter/build) to /tmp/qclr-dbg on the target, and runs it in six scenarios, talking the nanoFramework
+ext/nf-interpreter/build) to /tmp/qclr-dbg on the target, and runs it in seven scenarios, talking the nanoFramework
 wire protocol through an SSH tunnel (ssh -L, local port --port) that checks the pinned host key:
 
   session  --debug-listen unix:/tmp/qclr-dbg/run/dbg.sock --wait-for-debugger: the socket is mode 0600 and no TCP
            port is open; a client that connects and leaves does not start the program; Ping, TargetInfo, every
-           QueryCLRCapabilities sub-query, assemblies; the refused commands
-           (Monitor_Execute, RAM read/write/erase/check, an oversized write, the configuration and storage
-           operations, UpgradeToSsl, Execution_Allocate, Stack_SetIP, Thread_Unwind, Messaging_Send; those the
-           transport's gate
-           refuses must also be in its stderr log) and Execution_BasePtr = 0; a second client
-           is refused; resume, forwarded Debug.WriteLine text, Thread_List; stop, and the program stays stopped;
+           QueryCLRCapabilities sub-query, the nanoCLR version in TargetInfo and ClrInfo (version.json's, major 2 or
+           more: debugger hosts pick the PE format from it), assemblies; Monitor_Authenticate needs no token here;
+           the refused commands (Monitor_Execute, RAM read/write/erase/check, an oversized write, the configuration
+           and storage operations, UpgradeToSsl, Execution_Allocate, Stack_SetIP, Thread_Unwind, Messaging_Send;
+           those the transport's gate refuses must also be in its stderr log) and Execution_BasePtr = 0; a second
+           client is refused; resume, forwarded Debug.WriteLine text, Thread_List; stop, and the program stays stopped;
            suspend every thread and disconnect while stopped, and the program runs to its end.
   source   stop once the assemblies load (ASSEMBLIES_LOADED), set breakpoints by method and nanoCLR IL offset, hit
            one: the stack, an argument and a local; a string longer than a value carries, read through its window
@@ -34,14 +34,20 @@ wire protocol through an SSH tunnel (ssh -L, local port --port) that checks the 
            end refused and a dirtied block erased; a ClrOnly reboot keeps the connection and sends a Ping; the
            deployed build runs, replacing all three, and attaches the same channel name; a plain reboot ends it.
   reboot   a plain Monitor_Reboot ends the process before the program runs.
-  tcp      --debug-listen 127.0.0.1:PORT+1: it listens on loopback only, and the program runs to its end connected.
-  refused  --debug-listen 0.0.0.0:..., --wait-for-debugger without --debug-listen, and a Unix socket in /tmp
-           (writable by everyone), are rejected at startup.
+  tcp      --debug-listen 127.0.0.1:PORT+1: it listens on loopback only, Monitor_Authenticate accepts the empty token,
+           and the program runs to its end connected.
+  token    --debug-token-file (0600): Ping works but other commands are refused until Monitor_Authenticate, and a Ping
+           (request or reply) then doesn't start the held program; a wrong token fails, the right one works; a new
+           connection must authenticate again; three wrong tokens in a row over two connections drop the client, and
+           the next is refused for the hold-off (its stderr line); three on one connection end with upstream's
+           "dropped" result; then the program runs to its end.
+  refused  --debug-listen 0.0.0.0:..., --wait-for-debugger without --debug-listen, a Unix socket in /tmp (writable by
+           everyone), --debug-token-file with a Unix socket, and a token file others can read, are rejected at startup.
 
 Prints a "[DBG] check name=... ok=0|1" line per check and saves every run's output under --work. Exits 1 unless every
 check passed (a check that did not run counts as failed).
 """
-import argparse, json, re, shlex, shutil, socket, struct, subprocess, sys, threading, time
+import argparse, json, re, secrets, shlex, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -50,7 +56,7 @@ FORK = REPO / "ext" / "nf-interpreter"
 BUILDS = FORK / "build"
 TEST = REPO / "tests" / "nfdebug" / "DebugTarget.cs"
 QNX_PROJ = REPO / "src" / "QClr.Qnx" / "QClr.Qnx.csproj"
-DEFAULT_CORELIB = Path("D:/qflat-runtime-build/packages/corelibrary-2.0.0-preview.67/lib/netnano1.0")
+DEFAULT_CORELIB = Path(tempfile.gettempdir()) / "qclr-corelib"  # tools/nf_corelib_build.py's output
 DEFAULT_MDP = (FORK.parent / "metadata-processor" / "MetadataProcessor.Console.Net" / "bin" / "Release" / "net10.0"
                / "nanoFramework.Tools.MetadataProcessor.dll")
 REMOTE = "/tmp/qclr-dbg"
@@ -60,12 +66,23 @@ SOCKSTAT_NAME = RUNNER[-10:]  # sockstat keeps the last 10 characters of the com
 ENV = re.compile(r"NANOCLR_[A-Z0-9_]+=[A-Za-z0-9_.,:-]*")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
+
+def firmware_version():
+    """The nanoCLR version the posix build reports: version.json's major.minor.build, revision 0."""
+    v = json.loads((FORK / "version.json").read_text(encoding="utf-8"))["version"]
+    m = re.fullmatch(r"([0-9]+)\.([0-9]+)(?:\.([0-9]+))?(?:[-+].*)?", v)  # as the posix CMakeLists.txt parses it
+    if not m:
+        sys.exit(f"nf_debug_test: {FORK / 'version.json'}: unexpected version {v!r}")
+    return int(m[1]), int(m[2]), int(m[3] or 0), 0
+
 # wire protocol (src/CLR/Include/WireProtocol.h, nanoCLR_Debugging.h, nanoCLR_Messaging.h)
 MARKER = b"NFPKTV1\0"
 HEADER = struct.Struct("<8sIIIHHII")  # signature, crcHeader, crcData, cmd, seq, seqReply, flags, size
 F_NONCRITICAL, F_REPLY, F_NACK, F_ACK = 0x0001, 0x0002, 0x4000, 0x8000
 PING, MESSAGE, READ_MEMORY, WRITE_MEMORY, CHECK_MEMORY, ERASE_MEMORY, EXECUTE, REBOOT = 0, 1, 2, 3, 4, 5, 6, 7
-QUERY_CONFIGURATION, STORAGE_OPERATION, CONFIGURATION_OPERATION, TARGET_INFO = 0x0F, 0x11, 0x13, 0x20
+QUERY_CONFIGURATION, STORAGE_OPERATION, CONFIGURATION_OPERATION, AUTHENTICATE, TARGET_INFO = 0x0F, 0x11, 0x13, 0x14, 0x20
+AUTH_OK, AUTH_FAILED, AUTH_DROPPED = 0, 1, 2  # Monitor_Authenticate's result (WireProtocol_Transport.h)
+TOKEN_FILE = f"{REMOTE}/run/token"  # mode 0600 in the 0700 directory
 BASE_PTR, CHANGE_CONDITIONS, ALLOCATE, QUERY_CAPABILITIES = 0x20000, 0x20001, 0x20004, 0x20008
 THREAD_LIST, ASSEMBLIES, RESOLVE_ASSEMBLY, UPGRADE_TO_SSL, MESSAGING_SEND = 0x20011, 0x20040, 0x20050, 0x20069, 0x20091
 STACK_SET_IP = 0x20021
@@ -200,9 +217,9 @@ class Remote:
                     "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
         self.target = "root" + "@" + a.host
 
-    def run(self, cmd, timeout=60):
+    def run(self, cmd, timeout=60, stdin=None):
         return subprocess.run(["ssh", *self.ssh, self.target, cmd], capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=timeout)
+                              errors="replace", timeout=timeout, input=stdin)
 
     def tunnel(self, local_port, remote):
         """An ssh -L forward from 127.0.0.1:local_port to remote (a Unix socket path or host:port on the target)."""
@@ -396,6 +413,12 @@ def u32(data, offset=0):
     return struct.unpack_from("<I", data, offset)[0] if len(data) >= offset + 4 else None
 
 
+def authenticate(c, token):
+    """Monitor_Authenticate's result, or None without an acknowledged reply."""
+    r = c.request(AUTHENTICATE, struct.pack("<I", len(token)) + token)
+    return u32(r[1]) if r and r[0] else None
+
+
 def connect(port, check, name):
     """A client that has answered a Ping (the tunnel accepts before the target end is open), or None."""
     deadline = time.time() + 30
@@ -417,6 +440,7 @@ def connect(port, check, name):
 
 
 def session(a, remote, check, work):
+    firmware = firmware_version()
     run = Run(remote, "session", f"--debug-listen unix:{SOCKET} --wait-for-debugger", work, a.timeout, a.env)
     if not check("session_listening", run.wait_for(r"^Debugger listening on unix:", 30)):
         run.finish(5)
@@ -434,17 +458,27 @@ def session(a, remote, check, work):
             run.finish(5)
             return
 
+        # what the host library sends after each Ping: a Unix-socket session needs no token
+        result = authenticate(c, b"")
+        check("authenticate_unix", result == AUTH_OK, f"result={result}")
+
         r = c.request(TARGET_INFO)
         if check("target_info_reply", r and r[0] and len(r[1]) >= 16 + 128 + 32 + 32 + 128):
             info, target, platform = cstr(r[1][16:144]), cstr(r[1][144:176]), cstr(r[1][176:208])
             check("target_info", target == "QCLR-QNX" and platform == f"QNX-{a.arch}" and "QNX" in info,
                   f"target={target!r} platform={platform!r} info={info!r}")
+            # debugger hosts take the PE format from the nanoCLR major version (2 and up: NFMRK2)
+            clr = struct.unpack_from("<4H", r[1], 8)
+            check("target_info_clr_version", clr == firmware and clr[0] >= 2,
+                  f"{'.'.join(map(str, clr))}, version.json {'.'.join(map(str, firmware))}")
 
         caps = {}
         for sub in (1, 3, 5, 6, 7, 8, 9):
             r = c.request(QUERY_CAPABILITIES, struct.pack("<I", sub))
             caps[sub] = r[1] if r and r[0] else None
             check(f"capabilities_{sub}", caps[sub], f"{len(caps[sub] or b'')} bytes")
+        clr = struct.unpack_from("<4H", caps[6]) if caps[6] and len(caps[6]) >= 8 else None
+        check("clr_info_version", clr == firmware, clr and ".".join(map(str, clr)))
         flags = u32(caps[1] or b"") or 0
         want = CAPS_SOURCE_LEVEL | CAPS_SOFT_REBOOT | CAPS_THREAD_CREATE_EX
         check("capability_flags", flags & want == want, f"0x{flags:08X}")
@@ -824,6 +858,8 @@ def tcp(a, remote, check, work):
     try:
         c = connect(a.port, check, "tcp")
         if c:
+            result = authenticate(c, b"")
+            check("tcp_authenticate_open", result == AUTH_OK, f"result={result} (no --debug-token-file)")
             r = c.request(CHANGE_CONDITIONS, struct.pack("<II", 0, STOPPED))
             check("tcp_runs_to_end", r and r[0] and c.wait_text(r"\[DBGT\] main done ticks=24", 60))
             c.close()
@@ -833,17 +869,110 @@ def tcp(a, remote, check, work):
     check("tcp_exit", code == 0, f"exit={code}")
 
 
+def token(a, remote, check, work):
+    secret = secrets.token_hex(16).encode()
+    # on stdin, so the token never shows in the target's process list
+    if remote.run(f"umask 077 && cat > {TOKEN_FILE}", stdin=secret.decode()).returncode:
+        check("token_file", False)
+        return
+    port = a.port + 1
+    run = Run(remote, "token", f"--debug-listen 127.0.0.1:{port} --debug-token-file {TOKEN_FILE} --wait-for-debugger",
+              work, a.timeout, a.env)
+    if not check("token_listening", run.wait_for(r"^Debugger listening on 127\.0\.0\.1:\d+ \(token required\)$", 30)):
+        run.finish(5)
+        return
+    tunnel = remote.tunnel(a.port, f"127.0.0.1:{port}")
+    c = None
+    try:
+        c = connect(a.port, check, "token")  # Ping needs no token
+        if not c:
+            return
+        r = c.request(TARGET_INFO)
+        check("token_gates_commands", r is not None and not r[0], "no reply" if r is None else f"ack={int(r[0])}")
+        # a Ping that doesn't ask to stop would start a program held by --wait-for-debugger: not before authenticating,
+        # whether it comes as a request or as a reply (Monitor_Ping handles both)
+        r = c.request(PING, struct.pack("<II", PING_SOURCE_HOST, 0))
+        c.send(PING, struct.pack("<II", 0, 0), flags=F_REPLY)
+        time.sleep(2)
+        check("token_ping_keeps_program_held", r and r[0] and "[DBGT]" not in run.output())
+        result = authenticate(c, b"not-the-token")
+        check("token_wrong", result == AUTH_FAILED, f"result={result}")
+        result = authenticate(c, secret)
+        r = c.request(TARGET_INFO)
+        check("token_right", result == AUTH_OK and r and r[0], f"result={result}")
+        c.close()
+
+        # a new connection is a new session; two wrong tokens on it...
+        c = connect(a.port, check, "token_again")
+        if not c:
+            return
+        r = c.request(TARGET_INFO)
+        check("token_new_session_gated", r is not None and not r[0])
+        results = [authenticate(c, b"wrong") for _ in range(2)]
+        c.close()
+
+        # ...and one on the next is the third in a row: reconnecting doesn't reset the count. The client is dropped,
+        # and the next one is refused for a second.
+        c = connect(a.port, check, "token_third")
+        if not c:
+            return
+        results.append(authenticate(c, b"wrong"))
+        with c.cond:
+            closed = c.cond.wait_for(lambda: c.closed, 5)
+        check("token_dropped_across_connections", results == [AUTH_FAILED] * 3 and closed, f"results={results}")
+        c.close()
+        probe = Client(a.port)
+        r = probe.request(PING, struct.pack("<II", PING_SOURCE_HOST, PING_STOP), timeout=3)
+        probe.close()
+        check("token_hold_off", r is None and run.wait_for(r"^debugger: client refused \(hold-off\)$", 3),
+              "" if r is None else "a client was accepted at once")
+        time.sleep(1.5)
+
+        # three wrong tokens on one connection: upstream's own count says so in the third reply
+        c = connect(a.port, check, "token_fourth")
+        if not c:
+            return
+        results = [authenticate(c, b"wrong") for _ in range(3)]
+        with c.cond:
+            closed = c.cond.wait_for(lambda: c.closed, 5)
+        check("token_dropped_in_session", results == [AUTH_FAILED, AUTH_FAILED, AUTH_DROPPED] and closed,
+              f"results={results}")
+        c.close()
+        time.sleep(1.5)
+
+        c = connect(a.port, check, "token_after_hold_off")
+        if c:
+            result = authenticate(c, secret)
+            r = c.request(CHANGE_CONDITIONS, struct.pack("<II", 0, STOPPED))
+            check("token_runs_to_end", result == AUTH_OK and r and r[0] and
+                  c.wait_text(r"\[DBGT\] main done ticks=24", 60), f"result={result}")
+    finally:
+        if c:
+            c.close()
+        tunnel.terminate()
+        code = run.finish(30)
+        check("token_exit", code == 0, f"exit={code}")
+        remote.run(f"rm -f {TOKEN_FILE}")
+
+
 def refused(a, remote, check, work):
+    open_token = f"{REMOTE}/token-readable"
+    remote.run(f"printf %s abc > {open_token} && chmod 644 {open_token}")
     for name, flags, message in (
             ("refused_remote_bind", f"--debug-listen 0.0.0.0:{a.port + 1}", "not a loopback address"),
             ("refused_wait_without_listen", "--wait-for-debugger", "need --debug-listen"),
             # /tmp is writable by everyone (and a symbolic link on some images)
             ("refused_shared_directory", "--debug-listen unix:/tmp/qclr-dbg-shared.sock",
-             "the socket's directory must belong")):
+             "the socket's directory must belong"),
+            ("refused_token_unix", f"--debug-listen unix:{SOCKET} --debug-token-file {open_token}",
+             "applies to a TCP endpoint"),
+            ("refused_token_readable", f"--debug-listen 127.0.0.1:{a.port + 1} --debug-token-file {open_token}",
+             "readable by no one else")):
         run = Run(remote, name, flags, work, 30, a.env)
         code = run.finish(60)
         check(name, code not in (0, None) and message in run.output() and "Ready." not in run.output(),
               f"exit={code}")
+    remote.run(f"rm -f {open_token}")
 
 
 def main():
@@ -882,7 +1011,8 @@ def main():
     remote = Remote(a)
     q = shlex.quote(REMOTE)
     # the socket's directory must belong to root and be writable by it only
-    if remote.run(f"rm -rf {q} && mkdir -p {q}/lib && mkdir -m 700 {q}/run").returncode:
+    # mkdir without -p: if someone recreates the folder between rm and mkdir, the run stops instead of using theirs
+    if remote.run(f"rm -rf {q} && mkdir -m 700 {q} && mkdir {q}/lib && mkdir -m 700 {q}/run").returncode:
         fail("cannot create the remote folder")
     for files, dest in (([runner], REMOTE), ([lib], f"{REMOTE}/lib"), (pes, REMOTE)):
         # Copied one folder at a time from each file's own folder: scp reads the "D:" of a Windows path as a host.
@@ -894,14 +1024,14 @@ def main():
         fail("cannot make the runner executable")
 
     check = Checks()
-    for scenario in (session, source, deploy, reboot, tcp, refused):
+    for scenario in (session, source, deploy, reboot, tcp, token, refused):
         try:
             scenario(a, remote, check, work, *([syms] if scenario is source else []))
         except Exception as e:  # a crashed scenario fails, the others still run
             check(f"{scenario.__name__}_completed", False, repr(e))
         remote.run("slay -f nanoFramework.nanoCLR.test", timeout=30)
 
-    expected = 86  # session 39, source 20, deploy 15, reboot 4, tcp 5, refused 3
+    expected = 108  # session 42, source 20, deploy 15, reboot 4, tcp 6, token 16, refused 5
     passed = sum(ok for _, ok in check.results)
     print(f"[DBG] summary pass={passed} fail={len(check.results) - passed} expected={expected}")
     print(f"output: {work}")
