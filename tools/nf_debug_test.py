@@ -24,10 +24,10 @@ wire protocol through an SSH tunnel (ssh -L, local port --port) that checks the 
            suspend every thread and disconnect while stopped, and the program runs to its end.
   source   stop once the assemblies load (ASSEMBLIES_LOADED), set breakpoints by method and nanoCLR IL offset, hit
            one: the stack, an argument and a local; a string longer than a value carries, read through its window
-           (Monitor_ReadMemory); a handle the stop issued works, a made-up one doesn't; an object's field, and the
-           slot past its last field refused; step over the line; the
-           previous stop's handle and string window are refused; a local after the step; a breakpoint on a
-           second thread and its local; run to the end.
+           (Monitor_ReadMemory), and its preview cut with "…" on a UTF-8 boundary (ASCII and 2-byte text; 127
+           bytes uncut, 128 cut); a handle the stop issued works, a made-up one doesn't; an object's field, and
+           the slot past its last field refused; step over the line; the previous stop's handle and string window
+           are refused; a local after the step; a breakpoint on a second thread and its local; run to the end.
   deploy   --deploy-size 4 --debug-after-exit: the target built with QCLR_IPC (with QClr.Qnx) runs and keeps a named
            QNX channel open; deploy mscorlib, QClr.Qnx and the QCLR_IPC;QCLR_DEPLOYED build as nf-debugger does
            (flash sector map, erase every block, write, CheckMemory CRC32), with writes past and across the region's
@@ -102,6 +102,8 @@ TOTAL = sum(i % 7 for i in range(1000))
 SQUARES = sum(i * i for i in range(1, 11))
 ANSWER = TOTAL % 1000 + SQUARES
 BANNER = "q" * 150 + "|end"
+ACCENTS = "q" + "é" * 80  # 161 UTF-8 bytes; the preview's cut (byte 124) falls inside an 'é'
+PREVIEW_BYTES = 127  # m_builtinValue less its NUL; a longer string's preview ends with "…" on a character boundary
 PDB_TOOL = REPO / "tools" / "nf-pdb" / "PdbLines.cs"
 FLASH_SECTOR_MAP = 0x0C
 REBOOT_CLR_ONLY, REBOOT_WAIT_FOR_DEBUGGER = 2, 4
@@ -679,6 +681,23 @@ def source(a, remote, check, work, syms):
             text = r[1][4:4 + banner["bytes"]].decode("ascii", "replace") if r and r[0] and u32(r[1]) == 1 else None
         check("long_string", text == BANNER, f"bytes={banner and banner['bytes']} window=0x{(banner or {}).get('chars', 0):X}")
 
+        # what the stock host shows for it: the preview, marked as cut
+        def preview(v):
+            return v["builtin"].split(b"\0", 1)[0].decode("utf-8", "replace") if v else None
+
+        shown = preview(banner)
+        check("long_string_preview", shown == "q" * 124 + "…", repr(shown))
+        accents = stack_value(c, pid, LOCAL, loc["accents"], depth)
+        shown = preview(accents)
+        check("long_string_preview_utf8", accents and accents["bytes"] == len(ACCENTS.encode()) and
+              shown == "q" + "é" * 61 + "…" and len(accents["builtin"].split(b"\0", 1)[0]) <= PREVIEW_BYTES,
+              f"bytes={accents and accents['bytes']} {shown!r}")
+        fits, over = (stack_value(c, pid, LOCAL, loc[n], depth) for n in ("fits", "over"))
+        check("preview_127_uncut", fits and fits["bytes"] == PREVIEW_BYTES and preview(fits) == "f" * PREVIEW_BYTES,
+              f"bytes={fits and fits['bytes']} {preview(fits)!r}")
+        check("preview_128_cut", over and over["bytes"] == PREVIEW_BYTES + 1 and preview(over) == "o" * 124 + "…",
+              f"bytes={over and over['bytes']} {preview(over)!r}")
+
         # handles: one this stop issued works; one made up doesn't
         issued = value(c, VALUE_GET_BLOCK, struct.pack("<I", banner["ref"])) if banner else None
         made_up = value(c, VALUE_GET_BLOCK, struct.pack("<I", (banner["ref"] + 64) if banner else 64))
@@ -1031,7 +1050,7 @@ def main():
             check(f"{scenario.__name__}_completed", False, repr(e))
         remote.run("slay -f nanoFramework.nanoCLR.test", timeout=30)
 
-    expected = 108  # session 42, source 20, deploy 15, reboot 4, tcp 6, token 16, refused 5
+    expected = 112  # session 42, source 24, deploy 15, reboot 4, tcp 6, token 16, refused 5
     passed = sum(ok for _, ok in check.results)
     print(f"[DBG] summary pass={passed} fail={len(check.results) - passed} expected={expected}")
     print(f"output: {work}")

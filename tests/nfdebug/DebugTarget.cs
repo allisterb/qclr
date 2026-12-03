@@ -62,8 +62,16 @@ namespace QClr.Tests.NfDebug
 
             var pair = new Pair(3, 4);
             string banner = new string('q', 150) + "|end";
+            // 161 UTF-8 bytes; byte 124 is inside an 'é', so the marked preview is cut before it
+            string accents = "q" + new string('é', 80);
+            // the preview's limits: 127 bytes fit uncut, 128 don't
+            string fits = new string('f', 127);
+            string over = new string('o', 128);
             int answer = (int)(total % 1000) + squares; // QCLR-DEBUG: break
-            Debug.WriteLine("[DBGT] answer " + answer + " banner " + banner.Length + " pair " + pair.A); // QCLR-DEBUG: next
+            // QCLR-DEBUG markers go on the line a statement starts on
+            Debug.WriteLine("[DBGT] answer " + answer + " banner " + banner.Length + // QCLR-DEBUG: next
+                            " accents " + accents.Length + " fits " + fits.Length + " over " + over.Length +
+                            " pair " + pair.A);
             return answer;
         }
 
