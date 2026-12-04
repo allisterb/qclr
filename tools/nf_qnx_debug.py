@@ -15,8 +15,8 @@ form. A plain reboot from the debugger (Visual Studio's Stop sends one) ends the
 so a runner that exits cleanly is started again, with an empty deployment region (five clean exits within 10 s stop
 the tool instead; a Stop/F5 cycle takes longer). --trace sets NANOCLR_DEBUG_TRACE=1: the runner prints each
 wire-protocol packet it dispatches or sends. On exit (Ctrl+C, the runner failing or the tunnel ending) it announces the
-departure ("-:PORT", "-:127.0.0.1:PORT"), closes the tunnel and stops the runner (slay -f nanoFramework.nanoCLR.test on
-the target, so don't share the target with another nanoCLR run).
+departure ("-:PORT", "-:127.0.0.1:PORT"), closes the tunnel and stops the runner: only processes run from
+/tmp/qclr-vsdbg (qnx_procs.py), so other nanoCLR programs on the target, a qclr-run or deployed app, are left alone.
 
 Visual Studio then validates the device (Ping, TargetInfo), deploys over the wire into the RAM region, and reboots the
 CLR (ClrOnly + WaitForDebugger), which loads the deployed assemblies in place of the command line's mscorlib. The
@@ -25,6 +25,10 @@ mono_qnx_debug.py; the Unix-socket session needs no token.
 """
 import argparse, re, shlex, signal, socket, subprocess, sys, tempfile, threading, time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script's folder off sys.path
+sys.dont_write_bytecode = True  # no tools/__pycache__ from the import below
+import qnx_procs  # noqa: E402  (stops only this tool's own processes on the target)
 
 REPO = Path(__file__).resolve().parent.parent
 BUILDS = REPO / "ext" / "nf-interpreter" / "build"
@@ -98,7 +102,8 @@ def main():
 
     # the socket's folder must belong to root and be writable by it only; mkdir without -p, so a folder someone else
     # recreated between rm and mkdir stops the run instead of receiving the runner
-    if sh(f"slay -f {RUNNER}; rm -rf {q} && mkdir -m 700 {q} && mkdir {q}/lib && mkdir -m 700 {q}/run").returncode:
+    # first stops a runner a crashed launcher left behind, by its folder (never by name)
+    if sh(f"{qnx_procs.kill_from('KILL', REMOTE)}; rm -rf {q} && mkdir -m 700 {q} && mkdir {q}/lib && mkdir -m 700 {q}/run").returncode:
         fail("cannot create the remote folder")
     for f, dest in zip(files, (REMOTE, f"{REMOTE}/lib", REMOTE)):
         # one file at a time from its own folder: scp reads the "D:" of a Windows path as a host
@@ -140,7 +145,7 @@ def main():
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp.bind(("127.0.0.1", 0))  # sent from loopback, so the develop library lists the device at 127.0.0.1
     try:
-        # started inside the try, so a stop arriving now still slays it
+        # started inside the try, so a stop arriving now still stops it
         run = start()
         tunnel = subprocess.Popen(["ssh", "-N", "-o", "ExitOnForwardFailure=yes", "-o", "LogLevel=ERROR", *ssh,
                                    "-L", f"127.0.0.1:{a.port}:{SOCKET}", target], stdin=subprocess.DEVNULL)
@@ -189,8 +194,8 @@ def main():
         stopped = True
     finally:
         # A second stop no longer interrupts this function. A second Ctrl+C or Ctrl+Break in the console still
-        # reaches the cleanup's own ssh, though, and can leave the runner on the target: run "slay -f
-        # nanoFramework.nanoCLR.test" there if the message below says so.
+        # reaches the cleanup's own ssh, though, and can leave the runner on the target: the next start stops it, or
+        # see the message below.
         for name in ("SIGBREAK", "SIGTERM", "SIGINT"):
             if hasattr(signal, name):
                 signal.signal(getattr(signal, name), signal.SIG_IGN)
@@ -200,11 +205,12 @@ def main():
             tunnel.terminate()
         # even if the run's ssh has ended (Ctrl+Break reaches it too): the runner on the target outlives it
         try:
-            slain = sh(f"slay -f {RUNNER}", timeout=30).returncode != 255
+            slain = sh(qnx_procs.kill_from("TERM", REMOTE), timeout=30).returncode != 255
         except subprocess.TimeoutExpired:
             slain = False
         if not slain:
-            print(f"[QCLR-DEBUG] could not stop the runner on {a.host}: run 'slay -f {RUNNER}' there", flush=True)
+            print(f"[QCLR-DEBUG] could not stop the runner on {a.host}: the next nf_qnx_debug.py start stops it, or kill "
+                  f"the {RUNNER} running from {REMOTE} there (pidin -F '%a %A')", flush=True)
         if run and run.poll() is None:
             run.terminate()
     return 0 if stopped else 1  # the loop above ends only on an error

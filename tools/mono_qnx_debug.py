@@ -15,8 +15,10 @@ the pinned host key, as in mono_debug_test.py. This tool listens on 127.0.0.1:PO
 tool holds the IDE's connection until the agent on the target answers (staging and startup take a while), then relays
 both ways. One debugger per run: once attached, the tool stops listening, so a second attach is refused rather than
 left hanging, and when the session ends with the app still running (Stop only detaches the debugger), the tool
-stops it by slaying every mono-sgen on the target, as mono_qnx_run.py does at its timeout: do not share the target
-with other Mono runs. Start the tool again to debug again. A debugger that gives up while the agent
+stops it as mono_qnx_run.py does at its timeout: the mono-sgen run from mono_qnx_run.py's /tmp/qclr-mono only
+(qnx_procs.py). Other Mono programs on the target (qclr-run's, a deployed app) survive; any Mono run staged by
+mono_qnx_run.py (the mono_* tools, the IPC and dev tests' Mono legs) would not.
+Start the tool again to debug again. A debugger that gives up while the agent
 is not yet answering can attach again. Any local process can reach both local ports while the tool runs, and whoever
 attaches first controls a process running as root on the target. A target nobody attaches to exits after the
 agent's 5-minute timeout; a run is cut off after an hour. --build defaults to mono-qnx-<arch>-release. The app's
@@ -28,6 +30,8 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # no tools/__pycache__ from the import below
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script's folder off sys.path
 import mono_debug_test as dbg  # noqa: E402  (tunnel helpers and the agent timeout)
+import mono_qnx_run  # noqa: E402  (its REMOTE, where the app's mono-sgen runs from)
+import qnx_procs  # noqa: E402  (stops only this tool's own processes on the target)
 
 HANDSHAKE = b"DWP-Handshake"
 
@@ -207,10 +211,11 @@ def main():
             try:
                 run.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                print("[QCLR-DEBUG] debugger gone; stopping the app (slay -f mono-sgen on the target)", flush=True)
+                print(f"[QCLR-DEBUG] debugger gone; stopping the app (the mono-sgen run from {mono_qnx_run.REMOTE})",
+                      flush=True)
                 try:
-                    subprocess.run(["ssh", *ssh, "root" + "@" + a.host, "slay -f mono-sgen"], timeout=30,
-                                   stdin=subprocess.DEVNULL)
+                    subprocess.run(["ssh", *ssh, "root" + "@" + a.host, qnx_procs.kill_from("TERM", mono_qnx_run.REMOTE)],
+                                   timeout=30, stdin=subprocess.DEVNULL)
                 except (OSError, subprocess.TimeoutExpired) as e:
                     print(f"[QCLR-DEBUG] error: could not stop the app: {e}", flush=True)
         code = run.wait()

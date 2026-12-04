@@ -51,6 +51,10 @@ import argparse, json, re, secrets, shlex, shutil, socket, struct, subprocess, s
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script's folder off sys.path
+sys.dont_write_bytecode = True  # no tools/__pycache__ from the import below
+import qnx_procs  # noqa: E402  (stops only this tool's own processes on the target)
+
 REPO = Path(__file__).resolve().parent.parent
 FORK = REPO / "ext" / "nf-interpreter"
 BUILDS = FORK / "build"
@@ -1048,7 +1052,8 @@ def main():
             scenario(a, remote, check, work, *([syms] if scenario is source else []))
         except Exception as e:  # a crashed scenario fails, the others still run
             check(f"{scenario.__name__}_completed", False, repr(e))
-        remote.run("slay -f nanoFramework.nanoCLR.test", timeout=30)
+        # the scenario's runners only: those run from this test's folder, never other programs of the same name
+        remote.run(qnx_procs.kill_from("TERM", REMOTE), timeout=30)
 
     expected = 112  # session 42, source 24, deploy 15, reboot 4, tcp 6, token 16, refused 5
     passed = sum(ok for _, ok in check.results)

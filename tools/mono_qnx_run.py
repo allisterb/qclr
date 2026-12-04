@@ -24,6 +24,10 @@ import argparse, re, shlex, shutil, subprocess, sys
 from fnmatch import fnmatch
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script's folder off sys.path
+sys.dont_write_bytecode = True  # no tools/__pycache__ from the import below
+import qnx_procs  # noqa: E402  (stops only this tool's own processes on the target)
+
 # The QEMU guest's /tmp is a 61 MB partition (/data), barely enough for all the class libraries: use --exclude to
 # leave out assemblies a test does not need. /dev/shmem cannot hold directories.
 REMOTE = "/tmp/qclr-mono"
@@ -190,8 +194,9 @@ def main():
     try:
         r = subprocess.run(["ssh", *ssh_opts, target, cmd], timeout=a.timeout)
     except subprocess.TimeoutExpired:
-        subprocess.run(["ssh", *ssh_opts, target, "slay -f mono-sgen"], timeout=30)
-        sys.exit(f"timed out after {a.timeout} s; slayed mono-sgen")
+        # the mono-sgen run from this tool's folder only: other Mono programs (qclr-run's, a deployed app) survive
+        subprocess.run(["ssh", *ssh_opts, target, qnx_procs.kill_from("TERM", REMOTE)], timeout=30)
+        sys.exit(f"timed out after {a.timeout} s; stopped the mono-sgen run from {REMOTE}")
     sys.exit(r.returncode)
 
 

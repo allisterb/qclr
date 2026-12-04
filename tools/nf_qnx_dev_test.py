@@ -26,6 +26,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # no tools/__pycache__ from the import below
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script's folder off sys.path
 import nf_qnx_ipc_test as ipc  # noqa: E402  (its build, MetadataProcessor and staging helpers)
+import qnx_procs  # noqa: E402  (stops only this tool's own processes on the target)
 
 REPO = ipc.REPO
 HAT_PROJ = REPO / "src" / "QClr.RobotHat" / "QClr.RobotHat.csproj"
@@ -135,7 +136,7 @@ i=0; while [ ! -e /dev/i2c1 -o ! -e /dev/io-gpio0 ] && [ $i -lt 10 ]; do sleep 1
                "mscorlib.pe QClr.Qnx.pe QClr.RobotHat.pe devtest.pe")
     return f"""cd {shlex.quote(REMOTE)} || exit 1
 chmod +x ./{ipc.RUNNER} ./fake_i2c {f"{ipc.MONO_REMOTE}/mono-sgen" if runtime == "mono" else ""}
-{drivers}slay -f -s KILL fake_i2c > /dev/null 2>&1
+{drivers}{qnx_procs.kill_from("KILL", REMOTE)}
 ./fake_i2c > fake.txt 2>&1 &
 FAKE=$!
 i=0; while [ ! -e /dev/qclr-i2c-fake ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
@@ -220,8 +221,9 @@ def main():
         except subprocess.TimeoutExpired as e:
             text = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
             text += "\n[DEV] check name=ssh_timeout pass=0\n"
-            subprocess.run(["ssh", *ssh, target, f"slay -f -s KILL {ipc.RUNNER}; slay -f -s KILL fake_i2c; "
-                            "slay -f -s KILL mono-sgen"], timeout=60)
+            # this test's processes only (the runner, fake_i2c, mono-sgen), by their folders: never by name
+            folders = (REMOTE, ipc.MONO_REMOTE) if runtime == "mono" else (REMOTE,)
+            subprocess.run(["ssh", *ssh, target, qnx_procs.kill_from("KILL", *folders)], timeout=60)
         (work / f"output-{runtime}.txt").write_text(text, encoding="utf-8")
         print("\n".join(l for l in text.splitlines()
                         if l.startswith(("[DEV] check", "[DEV] measure", "[DEV] summary", "[exit"))))

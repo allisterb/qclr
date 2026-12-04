@@ -31,6 +31,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # no tools/__pycache__ from the import below
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script's folder off sys.path
 import mono_eintr  # noqa: E402  (its class-library exclusions, which fit the QEMU guest's small /tmp)
+import qnx_procs  # noqa: E402  (stops only this tool's own processes on the target)
 
 REPO = Path(__file__).resolve().parent.parent
 FORK = REPO / "ext" / "nf-interpreter"
@@ -365,11 +366,12 @@ def main():
                                encoding="utf-8", errors="replace", timeout=a.timeout * 3 + 120)
             text = r.stdout + r.stderr
         except subprocess.TimeoutExpired as e:
-            # Keep what arrived, and stop the scenario's processes on the target.
+            # Keep what arrived, and stop the scenario's processes on the target: the runners, the C client and
+            # server, and mono-sgen, all run from this test's folders (never by name: other programs survive)
             text = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
             text += "\n[IPC] check name=ssh_timeout pass=0\n"
-            subprocess.run(["ssh", *ssh, target, f"slay -f -s KILL {RUNNER}; slay -f -s KILL qnx_ipc_client"
-                            + ("; slay -f -s KILL mono-sgen" if a.mono_pack else "")], timeout=60)
+            folders = (REMOTE, MONO_REMOTE) if a.mono_pack else (REMOTE,)
+            subprocess.run(["ssh", *ssh, target, qnx_procs.kill_from("KILL", *folders)], timeout=60)
         (work / f"output-{run}.txt").write_text(text, encoding="utf-8")
         print("\n".join(l for l in text.splitlines() if l.startswith(("[IPC] check", "[IPC] measure", "[IPC] summary",
                                                                        "[IPC] stats", "[exit"))))
