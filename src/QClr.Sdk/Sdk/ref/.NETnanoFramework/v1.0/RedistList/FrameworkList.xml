@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- QClr.Sdk: an empty reference-assembly layout for .NETnanoFramework v1.0 (TargetFrameworkRootPath), so MSBuild's
+     GetReferenceAssemblyPaths finds the framework. The references themselves come from the CoreLibrary package. -->
+<FileList Name=".NET nanoFramework 1.0" TargetFrameworkDirectory="" />

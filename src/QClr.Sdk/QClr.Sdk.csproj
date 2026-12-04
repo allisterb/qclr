@@ -1,0 +1,70 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Packs QClr.Sdk (ADR 0005), an MSBuild project SDK: <Project Sdk="QClr.Sdk/x.y.z">. Everything lives under Sdk/ in
+       the package (ref/ and tools/ at the package root have NuGet meanings): Sdk.props/Sdk.targets, the empty
+       .NETnanoFramework reference layout (Sdk/ref/), the .NET 10 MetadataProcessor (Sdk/tools/MetadataProcessor/) and
+       the interpreter's native_assemblies.json. The project builds no code of its own.
+
+       dotnet pack src/QClr.Sdk/QClr.Sdk.csproj -o <feed>
+         -p:QClrMetadataProcessorDir=<MetadataProcessor.Console.Net build output>  (default: ext/metadata-processor's
+                                                                                   Release net10.0 output)
+         -p:QClrInterpreterBuild=<ext/nf-interpreter build folder>                (default: build/posix-qnx-x86_64-ipc)
+         -p:Version=<x.y.z-label>                                                 (default: 0.1.0-dev.<UTC time>)
+       Build MetadataProcessor and configure the interpreter build first: the pack copies their output.
+
+       The manifest is the interpreter build QCLR ships: a Release posix build with NANO_POSIX_QNX_IPC and
+       NANO_POSIX_GC_NOGC_REGION (QClr.Qnx and QClr.Device). The pack refuses a manifest without them. A project
+       running on another build sets QClrNativeManifest. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <PackageId>QClr.Sdk</PackageId>
+    <PackageType>MSBuildSdk</PackageType>
+    <Description>MSBuild project SDK for QCLR: C# programs for QNX on nanoCLR (netnano1.0) and Mono (net10.0).</Description>
+    <PackageTags>QCLR;QNX;nanoFramework;MSBuildSdk</PackageTags>
+    <!-- QClr.Sdk is MIT; mustache-sharp, which MetadataProcessor uses, is the Unlicense (NOTICE.md) -->
+    <PackageLicenseExpression>MIT AND Unlicense</PackageLicenseExpression>
+    <!-- no lib/ folder: an MSBuild SDK package has none (NU5128), and MetadataProcessor's DLLs under Sdk/tools are a
+         tool the SDK runs, not references (NU5100) -->
+    <NoWarn>$(NoWarn);NU5128;NU5100</NoWarn>
+    <QClrMetadataProcessorDir Condition="'$(QClrMetadataProcessorDir)' == ''">$(MSBuildThisFileDirectory)..\..\ext\metadata-processor\MetadataProcessor.Console.Net\bin\Release\net10.0\</QClrMetadataProcessorDir>
+    <QClrInterpreterBuild Condition="'$(QClrInterpreterBuild)' == ''">$(MSBuildThisFileDirectory)..\..\ext\nf-interpreter\build\posix-qnx-x86_64-ipc\</QClrInterpreterBuild>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="Sdk\**" Pack="true" PackagePath="Sdk\" />
+    <None Include="NOTICE.md" Pack="true" PackagePath="" />
+    <!-- not the Windows apphost (.exe): the SDK runs the .dll with dotnet -->
+    <None Include="$(QClrMetadataProcessorDir)**" Exclude="$(QClrMetadataProcessorDir)**\*.pdb;$(QClrMetadataProcessorDir)**\*.exe"
+          Pack="true" PackagePath="Sdk\tools\MetadataProcessor\" />
+    <None Include="$(QClrInterpreterBuild)native_assemblies.json" Pack="true" PackagePath="Sdk\" />
+  </ItemGroup>
+
+  <!-- The SDK resolver uses whatever version is already in the NuGet cache, so a repacked 0.1.0 would never be seen:
+       a package version without a prerelease label gets -dev.<UTC yyyyMMddHHmmss>, -p:Version=1.0.0 included.
+       Stable versions wait for a stable nanoFramework.CoreLibrary (ADR 0005 decision 9); QClrStableRelease=true
+       allows one. Set in a target, so restore never sees a changing value. The 'o' format is ISO 8601 in every
+       culture. -->
+  <Target Name="QClrDevVersion" BeforeTargets="_GetOutputItemsFromPack;GenerateNuspec"
+          Condition="!$(PackageVersion.Contains('-')) and '$(QClrStableRelease)' != 'true'">
+    <PropertyGroup>
+      <_QClrUtc>$([System.DateTime]::UtcNow.ToString('o'))</_QClrUtc>
+      <PackageVersion>$(PackageVersion)-dev.$(_QClrUtc.Substring(0, 19).Replace('-', '').Replace(':', '').Replace('T', ''))</PackageVersion>
+    </PropertyGroup>
+  </Target>
+
+  <Target Name="QClrCheckPackInputs" BeforeTargets="GenerateNuspec">
+    <Error Condition="!Exists('$(QClrMetadataProcessorDir)nanoFramework.Tools.MetadataProcessor.dll')"
+           Text="MetadataProcessor isn't built at '$(QClrMetadataProcessorDir)' (set QClrMetadataProcessorDir)." />
+    <Error Condition="!Exists('$(QClrInterpreterBuild)native_assemblies.json')"
+           Text="No native_assemblies.json in '$(QClrInterpreterBuild)': configure that interpreter build first (tools/nf_qnx_build.py), or set QClrInterpreterBuild." />
+    <PropertyGroup>
+      <_QClrManifestText>$([System.IO.File]::ReadAllText('$(QClrInterpreterBuild)native_assemblies.json'))</_QClrManifestText>
+    </PropertyGroup>
+    <Error Condition="!$(_QClrManifestText.Contains('&quot;QClr.Qnx&quot;')) or !$(_QClrManifestText.Contains('&quot;QClr.Device&quot;'))"
+           Text="'$(QClrInterpreterBuild)native_assemblies.json' lacks QClr.Qnx or QClr.Device: pack from the interpreter build QCLR ships (NANO_POSIX_QNX_IPC and NANO_POSIX_GC_NOGC_REGION on)." />
+  </Target>
+
+</Project>

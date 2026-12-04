@@ -1,0 +1,189 @@
+<Project>
+  <!-- QClr.Sdk, nanoCLR (netnano1.0): MetadataProcessor turns the build into a .pe (and .pdbx), the references' .pe
+       files are copied beside it, and every .pe to deploy is checked against the interpreter's native_assemblies.json
+       (what nanoCLR checks at load, CLRStartup.cpp). -->
+
+  <!-- VS's fast up-to-date check must know the .pe, or a deleted .pe or a failed MetadataProcessor run would leave the
+       project "up to date" -->
+  <ItemGroup>
+    <UpToDateCheckBuilt Include="$(TargetDir)$(TargetName).pe;$(TargetDir)$(TargetName).pdbx" />
+  </ItemGroup>
+
+  <!-- NuGet copies only a package's .dll; deploy needs the .pe (and .pdbx for debugging) beside it. Covers project
+       references too: their .pe sits beside their copy-local .dll. -->
+  <Target Name="QClrCopyPeFiles" AfterTargets="ResolveReferences">
+    <ItemGroup>
+      <_QClrCopyLocalAssembly Include="@(ReferenceCopyLocalPaths)" Condition="'%(Extension)' == '.dll' or '%(Extension)' == '.exe'" />
+      <_QClrSiblingFile Include="@(_QClrCopyLocalAssembly->'%(RootDir)%(Directory)%(Filename).pe');@(_QClrCopyLocalAssembly->'%(RootDir)%(Directory)%(Filename).pdbx')"
+                        Condition="'@(_QClrCopyLocalAssembly)' != ''" />
+      <_QClrSiblingFile Remove="@(ReferenceCopyLocalPaths)" />
+      <ReferenceCopyLocalPaths Include="@(_QClrSiblingFile)" Condition="Exists('%(FullPath)')" />
+    </ItemGroup>
+  </Target>
+
+  <!-- right after the build output is copied, before IncrementalClean records FileWrites (so Clean removes the
+       .pe and .pdbx) -->
+  <Target Name="QClrMetadataProcessor" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(TargetFramework)' != ''"
+          Inputs="@(IntermediateAssembly);@(ReferencePath);$(QClrMetadataProcessor)"
+          Outputs="$(TargetDir)$(TargetName).pe;$(TargetDir)$(TargetName).pdbx">
+    <Error Condition="!Exists('$(QClrMetadataProcessor)')" Code="QCLR1010"
+           Text="MetadataProcessor not found at '$(QClrMetadataProcessor)'. Set QClrMetadataProcessor to nanoFramework.Tools.MetadataProcessor.dll." />
+    <PropertyGroup>
+      <_QClrDotnet>$(DOTNET_HOST_PATH)</_QClrDotnet>
+      <_QClrDotnet Condition="'$(_QClrDotnet)' == ''">dotnet</_QClrDotnet>
+      <_QClrLoadHints>@(ReferencePath->'-loadHints %(Filename) &quot;%(FullPath)&quot;', ' ')</_QClrLoadHints>
+    </PropertyGroup>
+    <!-- a stale .pe must not survive a failed run -->
+    <Delete Files="$(TargetDir)$(TargetName).pe;$(TargetDir)$(TargetName).pdbx" />
+    <!-- MetadataProcessor prints a version banner of about 20 lines: keep it out of normal-verbosity output -->
+    <Exec Command="&quot;$(_QClrDotnet)&quot; &quot;$(QClrMetadataProcessor)&quot; $(_QClrLoadHints) -parse &quot;$(TargetPath)&quot; -compile &quot;$(TargetDir)$(TargetName).pe&quot; false"
+          WorkingDirectory="$(TargetDir)" ConsoleToMSBuild="true" IgnoreExitCode="true"
+          StandardOutputImportance="low" StandardErrorImportance="low" EchoOff="true">
+      <Output TaskParameter="ExitCode" PropertyName="_QClrMetadataProcessorExit" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_QClrMetadataProcessorOutput" />
+    </Exec>
+    <!-- for Clean; output inference adds the items even when the target is skipped as up to date -->
+    <ItemGroup>
+      <FileWrites Include="$(TargetDir)$(TargetName).pe;$(TargetDir)$(TargetName).pdbx" />
+    </ItemGroup>
+    <Error Condition="'$(_QClrMetadataProcessorExit)' != '0' or !Exists('$(TargetDir)$(TargetName).pe')" Code="QCLR1011"
+           Text="MetadataProcessor failed on $(TargetFileName) (exit $(_QClrMetadataProcessorExit)):%0a@(_QClrMetadataProcessorOutput, '%0a')" />
+    <Message Importance="normal" Text="$(MSBuildProjectName) -> $(TargetDir)$(TargetName).pe" />
+  </Target>
+
+  <!-- the .pe files to deploy: this project's and its references' (the extension's deploy provider and the tools ask
+       for these instead of working the list out) -->
+  <Target Name="QClrGetDeployFiles" DependsOnTargets="ResolveReferences" Returns="@(QClrDeployFile)">
+    <ItemGroup>
+      <QClrDeployFile Include="@(ReferenceCopyLocalPaths->'$(TargetDir)%(DestinationSubDirectory)%(Filename)%(Extension)')"
+                      Condition="'%(Extension)' == '.pe'" />
+      <QClrDeployFile Include="$(TargetDir)$(TargetName).pe" />
+      <!-- a copy-local assembly with no .pe beside it would be missing on the target (QClrCheckInterpreter fails) -->
+      <_QClrCopyLocalPe Include="@(ReferenceCopyLocalPaths)" Condition="'%(Extension)' == '.pe'" />
+      <_QClrAssemblyWithoutPe Include="@(_QClrCopyLocalAssembly)" />
+      <_QClrAssemblyWithoutPe Remove="@(_QClrCopyLocalPe)" MatchOnMetadata="Filename" />
+    </ItemGroup>
+  </Target>
+
+  <!-- what the outer build of a multi-targeted project asks for (Sdk.targets) -->
+  <Target Name="_QClrInnerDeployFiles" DependsOnTargets="QClrGetDeployFiles" Returns="@(QClrDeployFile)" />
+
+  <!-- every copy-local assembly needs its .pe on the target; not skipped by QClrSkipInterpreterCheck -->
+  <Target Name="QClrCheckDeploySet" AfterTargets="QClrMetadataProcessor" DependsOnTargets="QClrGetDeployFiles"
+          Condition="'$(TargetFramework)' != ''">
+    <Error Condition="'@(_QClrAssemblyWithoutPe)' != ''" Code="QCLR1012"
+           Text="No .pe beside %(_QClrAssemblyWithoutPe.FullPath): nanoCLR can't load it. Reference nanoCLR packages (lib/netnano1.0 with .pe files) or QCLR projects, which build a .pe." />
+  </Target>
+
+  <!-- .pe format and native contract hashes against the interpreter (ADR 0005 decision 4). An assembly version can't
+       tell CoreLibrary previews apart (all 2.0.0.0), so this reads each .pe's header as nanoCLR does. -->
+  <Target Name="QClrCheckInterpreter" AfterTargets="QClrMetadataProcessor" DependsOnTargets="QClrGetDeployFiles"
+          Condition="'$(QClrSkipInterpreterCheck)' != 'true' and '$(TargetFramework)' != ''">
+    <Error Condition="!Exists('$(QClrNativeManifest)')" Code="QCLR1030"
+           Text="native_assemblies.json not found at '$(QClrNativeManifest)'. Set QClrNativeManifest to the one in the interpreter's build folder, or QClrSkipInterpreterCheck to true." />
+    <QClrCheckPeFiles PeFiles="@(QClrDeployFile)" Manifest="$(QClrNativeManifest)" StringTableVersion="2" />
+  </Target>
+
+  <UsingTask TaskName="QClrCheckPeFiles" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <PeFiles ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Manifest ParameterType="System.String" Required="true" />
+      <StringTableVersion ParameterType="System.Int32" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        // native_assemblies.json, schemaVersion 1: nativeAssemblies [{ name, contractHash "0x...", variant }]
+        var natives = new Dictionary<string, uint>(StringComparer.Ordinal);
+        foreach (Match entry in Regex.Matches(File.ReadAllText(Manifest), "\\{[^{}]*\\}"))
+        {
+            var name = Regex.Match(entry.Value, "\"name\"\\s*:\\s*\"([^\"]+)\"");
+            var hash = Regex.Match(entry.Value, "\"contractHash\"\\s*:\\s*\"0x([0-9A-Fa-f]{1,8})\"");
+            if (name.Success && hash.Success)
+            {
+                var value = Convert.ToUInt32(hash.Groups[1].Value, 16);
+                uint listed;
+                if (natives.TryGetValue(name.Groups[1].Value, out listed) && listed != value)
+                {
+                    Log.LogError(null, "QCLR1031", null, Manifest, 0, 0, 0, 0, Manifest + " lists " + name.Groups[1].Value
+                        + " twice, with different hashes.");
+                }
+                natives[name.Groups[1].Value] = value;
+            }
+        }
+        if (natives.Count == 0)
+        {
+            Log.LogError(null, "QCLR1031", null, Manifest, 0, 0, 0, 0, "No native assemblies in " + Manifest + ".");
+            return false;
+        }
+
+        // CLR_RECORD_ASSEMBLY (nanoCLR_Types.h): marker[8] at 0, nativeContractHash at 0x14, stringTableVersion at 0x22.
+        // nanoCLR matches natives by the assembly name in the .pe's string table; this uses the file name, which is the
+        // assembly name for MetadataProcessor's output and nanoFramework packages (TargetName = AssemblyName).
+        foreach (var item in PeFiles)
+        {
+            var path = item.GetMetadata("FullPath");
+            var name = Path.GetFileNameWithoutExtension(path);
+            if (!File.Exists(path))
+            {
+                Log.LogError(null, "QCLR1032", null, path, 0, 0, 0, 0, name + ".pe doesn't exist.");
+                continue;
+            }
+            var header = new byte[0x24];
+            using (var stream = File.OpenRead(path))
+            {
+                var read = 0;
+                while (read < header.Length)
+                {
+                    var n = stream.Read(header, read, header.Length - read);
+                    if (n == 0) break;
+                    read += n;
+                }
+                if (read < header.Length)
+                {
+                    Log.LogError(null, "QCLR1032", null, path, 0, 0, 0, 0, name + ".pe is too short to be a nanoCLR assembly.");
+                    continue;
+                }
+            }
+            var marker = Encoding.ASCII.GetString(header, 0, 7);
+            if (marker != "NFMRK2\0")
+            {
+                Log.LogError(null, "QCLR1032", null, path, 0, 0, 0, 0, marker.StartsWith("NFMRK", StringComparison.Ordinal)
+                    ? name + ".pe is in an older nanoCLR format (" + marker.TrimEnd('\0') + "); QCLR's interpreter reads NFMRK2. Use a package built for nanoFramework 2.0."
+                    : name + ".pe is not a nanoCLR assembly.");
+                continue;
+            }
+            var stringTable = BitConverter.ToUInt16(header, 0x22);
+            if (stringTable != StringTableVersion)
+            {
+                Log.LogError(null, "QCLR1033", null, path, 0, 0, 0, 0, name + ".pe has string table version " + stringTable
+                    + "; QCLR's interpreter reads version " + StringTableVersion + ". Use a package built for the same nanoFramework version.");
+                continue;
+            }
+            var contract = BitConverter.ToUInt32(header, 0x14);
+            uint expected;
+            if (contract == 0)
+            {
+                continue;
+            }
+            if (!natives.TryGetValue(name, out expected))
+            {
+                Log.LogError(null, "QCLR1034", null, path, 0, 0, 0, 0, name + " needs native code (contract 0x" + contract.ToString("X8")
+                    + ") that the interpreter doesn't include (" + Manifest + ").");
+            }
+            else if (expected != contract)
+            {
+                Log.LogError(null, "QCLR1035", null, path, 0, 0, 0, 0, name + " was built against native contract 0x" + contract.ToString("X8")
+                    + ", but the interpreter implements 0x" + expected.ToString("X8") + " (" + Manifest + "). Use the version that matches the interpreter.");
+            }
+        }
+        // RoslynCodeTaskFactory ends the fragment with "return !Log.HasLoggedErrors;"
+      ]]></Code>
+    </Task>
+  </UsingTask>
+</Project>

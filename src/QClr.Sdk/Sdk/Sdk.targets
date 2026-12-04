@@ -1,0 +1,96 @@
+<Project InitialTargets="QClrCheckRuntime">
+  <!-- QClr.Sdk (ADR 0005). The target framework picks the runtime: .NETnanoFramework (netnano1.0) is nanoCLR,
+       .NETCoreApp (net10.0) is Mono. A project may set QClrRuntime; it must agree with the framework.
+
+       Properties a project may set:
+         QClrLangVersion          C# version for every QCLR runtime (default 13.0, what CoreLibrary is built with).
+         QClrNullable             Nullable for every QCLR runtime (default disable: nanoFramework's mscorlib has no
+                                  NullableAttribute, and shared code must compile the same for both runtimes).
+         QClrMetadataProcessor    MetadataProcessor (a .NET 10 dll) that turns a nanoCLR build into a .pe.
+         QClrNativeManifest       native_assemblies.json of the interpreter the program will run on.
+         QClrSkipInterpreterCheck true skips the .pe compatibility check (for changing an assembly's natives).
+         QClrAllowNetFrameworkPackages true keeps NU1701 a warning (see below).
+
+       QClrGetDeployFiles returns the .pe files to deploy; on a multi-targeted project it asks the netnano1.0 build. -->
+
+  <PropertyGroup>
+    <_QClrRuntimeFromProject>$(QClrRuntime)</_QClrRuntimeFromProject>
+    <_QClrTargetFrameworkIdentifier Condition="'$(TargetFramework)' != ''">$([MSBuild]::GetTargetFrameworkIdentifier('$(TargetFramework)'))</_QClrTargetFrameworkIdentifier>
+    <_QClrFrameworkRuntime Condition="'$(_QClrTargetFrameworkIdentifier)' == '.NETnanoFramework'">nanoclr</_QClrFrameworkRuntime>
+    <_QClrFrameworkRuntime Condition="'$(_QClrTargetFrameworkIdentifier)' == '.NETCoreApp'">mono</_QClrFrameworkRuntime>
+    <QClrRuntime Condition="'$(QClrRuntime)' == ''">$(_QClrFrameworkRuntime)</QClrRuntime>
+
+    <QClrLangVersion Condition="'$(QClrLangVersion)' == ''">13.0</QClrLangVersion>
+    <QClrNullable Condition="'$(QClrNullable)' == ''">disable</QClrNullable>
+    <!-- unconditional: a repository's Directory.Build.props (imported before the project) must not decide these -->
+    <LangVersion>$(QClrLangVersion)</LangVersion>
+    <Nullable>$(QClrNullable)</Nullable>
+    <!-- nanoFramework packages also ship lib\net472, and Microsoft.NET.Sdk adds net461-net481 to AssetTargetFallback
+         for .NETCoreApp: an unconditional nanoFramework PackageReference would restore into the Mono build with only
+         this warning. Put nanoCLR-only packages in an ItemGroup with Condition="'$(QClrRuntime)' == 'nanoclr'".
+         A project that does want a .NET Framework-only package in its Mono build sets
+         QClrAllowNetFrameworkPackages to true. -->
+    <WarningsAsErrors Condition="'$(QClrAllowNetFrameworkPackages)' != 'true'">$(WarningsAsErrors);NU1701</WarningsAsErrors>
+  </PropertyGroup>
+
+  <!-- nanoCLR: compile against the CoreLibrary package's mscorlib, no BCL. Set before Microsoft.NET.Sdk's targets. -->
+  <PropertyGroup Condition="'$(QClrRuntime)' == 'nanoclr'">
+    <NoStdLib>true</NoStdLib>
+    <NoCompilerStandardLib>true</NoCompilerStandardLib>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
+    <RuntimeMetadataVersion>v4.0.30319</RuntimeMetadataVersion>
+    <DebugType>portable</DebugType>
+    <!-- VS's build acceleration copies a changed reference's .dll without running MSBuild, which would leave its .pe
+         stale -->
+    <AccelerateBuildsInVisualStudio>false</AccelerateBuildsInVisualStudio>
+    <!-- an empty reference-assembly layout for .NETnanoFramework v1.0 (MSB3644 otherwise): references come from
+         packages -->
+    <TargetFrameworkRootPath>$(MSBuildThisFileDirectory)ref\</TargetFrameworkRootPath>
+    <!-- nanoFramework's .nfproj defines this; NETNANOFRAMEWORK comes from the SDK -->
+    <DefineConstants>$(DefineConstants);NANOFRAMEWORK_1_0</DefineConstants>
+    <QClrMetadataProcessor Condition="'$(QClrMetadataProcessor)' == ''">$(MSBuildThisFileDirectory)tools\MetadataProcessor\nanoFramework.Tools.MetadataProcessor.dll</QClrMetadataProcessor>
+    <QClrNativeManifest Condition="'$(QClrNativeManifest)' == ''">$(MSBuildThisFileDirectory)native_assemblies.json</QClrNativeManifest>
+  </PropertyGroup>
+
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+
+  <ItemGroup>
+    <ProjectCapability Include="QClr" />
+  </ItemGroup>
+
+  <!-- an initial target: a wrong runtime would otherwise fail earlier with MSBuild's own MSB3644 -->
+  <Target Name="QClrCheckRuntime" Condition="'$(TargetFramework)' != ''">
+    <Error Condition="'$(_QClrFrameworkRuntime)' == ''" Code="QCLR1000"
+           Text="QCLR projects target netnano1.0 (nanoCLR) or net10.0 (Mono), not '$(TargetFramework)'." />
+    <Error Condition="'$(QClrRuntime)' != 'nanoclr' and '$(QClrRuntime)' != 'mono'" Code="QCLR1000"
+           Text="QClrRuntime is '$(QClrRuntime)': it must be nanoclr or mono." />
+    <Error Condition="'$(_QClrRuntimeFromProject)' != '' and '$(_QClrFrameworkRuntime)' != '' and '$(_QClrRuntimeFromProject)' != '$(_QClrFrameworkRuntime)'"
+           Code="QCLR1001"
+           Text="QClrRuntime is '$(_QClrRuntimeFromProject)', but $(TargetFramework) builds for $(_QClrFrameworkRuntime). In a multi-targeted project QClrRuntime applies to every framework; leave it unset." />
+  </Target>
+
+  <!-- QClrGetDeployFiles outside a nanoCLR build: the outer build of a multi-targeted project asks each framework's
+       build through _QClrInnerDeployFiles (with TargetFramework as the only extra property, so it reuses the
+       configuration the outer build's own dispatch uses, and its project references aren't built twice); a Mono
+       build has nothing to deploy this way, and asked directly that's QCLR1002. Both are defined before
+       QClr.NanoClr.targets is imported: a later definition of a target replaces an earlier one, so in a nanoCLR
+       build that file's win. -->
+  <Target Name="_QClrInnerDeployFiles" Returns="@(QClrDeployFile)" />
+
+  <Target Name="QClrGetDeployFiles" Returns="@(QClrDeployFile)">
+    <ItemGroup Condition="'$(TargetFramework)' == ''">
+      <_QClrFramework Include="$(TargetFrameworks)" />
+    </ItemGroup>
+    <MSBuild Condition="'@(_QClrFramework)' != ''" Projects="$(MSBuildProjectFullPath)" Targets="_QClrInnerDeployFiles"
+             Properties="TargetFramework=%(_QClrFramework.Identity)">
+      <Output TaskParameter="TargetOutputs" ItemName="QClrDeployFile" />
+    </MSBuild>
+    <Error Condition="'@(QClrDeployFile)' == ''" Code="QCLR1002"
+           Text="QClrGetDeployFiles: $(MSBuildProjectName) has no nanoCLR framework (netnano1.0), so nothing to deploy." />
+  </Target>
+
+  <Import Project="QClr.NanoClr.targets" Condition="'$(QClrRuntime)' == 'nanoclr'" />
+</Project>

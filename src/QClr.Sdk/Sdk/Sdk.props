@@ -1,0 +1,11 @@
+<Project>
+  <!-- QClr.Sdk (ADR 0005): an MSBuild project SDK on top of Microsoft.NET.Sdk for QCLR programs and libraries.
+       netnano1.0 builds for nanoCLR, net10.0 for Mono. Only settings that hold for every target framework go here;
+       per-runtime settings are in Sdk.targets, which sees the project's TargetFramework. -->
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+
+  <PropertyGroup>
+    <ImplicitUsings Condition="'$(ImplicitUsings)' == ''">disable</ImplicitUsings>
+    <UseAppHost Condition="'$(UseAppHost)' == ''">false</UseAppHost>
+  </PropertyGroup>
+</Project>
