@@ -65,7 +65,9 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
   run-arguments-artifacts  the same under UseArtifactsOutput (absolute IntermediateOutputPath): the rsp is
                    artifacts/obj/<project>/debug/qclr-run.rsp and lists artifacts/bin/<project>/debug/'s files
   run-arguments-multi  the same on the two-framework App with -p:TargetFramework=netnano1.0 (QClrRunTool set to another
-                   existing file, --arch and -v added); with net10.0 the rsp says mono and lists the Mono set; with
+                   existing file, --arch and -v added, QClrMonoRuntime set to a folder with ';' and {arch}): the
+                   netnano1.0 rsp has --interpreter and no --mono-runtime; with net10.0 the rsp says mono, has
+                   --mono-runtime <value> verbatim after --arch and no --interpreter, and lists the Mono set; with
                    net10.0 and QClrRunLocal=true RunArguments doesn't name qclr-run
   projectref       App -> Lib ProjectReference: Lib's .pe/.pdbx in App's output; QClrGetDeployFiles returns exactly
                    mscorlib.pe, SpikeLib.pe and SpikeApp.pe there
@@ -1332,24 +1334,43 @@ def check_run_arguments_artifacts(ctx):
 
 
 def check_run_arguments_multi(ctx, proj):
-    """The two-framework App with -p:TargetFramework, QClrRunTool set to another existing file, QClrArch and
-    QClrRunVerbose; then QClrRunLocal=true on net10.0 keeps the SDK's own run."""
+    """The two-framework App with -p:TargetFramework, QClrRunTool set to another existing file, QClrArch,
+    QClrRunVerbose and QClrMonoRuntime (both runtime folders set): each rsp names only its own runtime's folder,
+    --interpreter for nanoclr and --mono-runtime for mono, verbatim; then QClrRunLocal=true on net10.0 keeps the
+    SDK's own run."""
     tool = fake_tool(ctx)
     options, lines = run_options(ctx)
-    options += [f"-p:QClrRunTool={tool}", "-p:QClrArch=aarch64", "-p:QClrRunVerbose=true"]
+    interpreter_lines, targets_lines = lines[:2], lines[2:]
+    mono_runtime = f"{ctx.work / 'mono;runtime' / 'qnx-{arch}'}{os.sep}"  # ';' as %3B: -p: splits on a bare one
+    options += [f"-p:QClrRunTool={tool}", "-p:QClrArch=aarch64", "-p:QClrRunVerbose=true",
+                f"-p:QClrMonoRuntime={mono_runtime.replace(';', '%3B')}"]
 
-    def header(runtime):
+    def header(runtime, folder_lines):
         return ["run", "--runtime", runtime, "--app-name", "Multi", "--target", RUN_TARGET, "--arch", "aarch64",
-                *lines, "-v", "--env", f"{ENV_NAME}={ENV_VALUE}"]
+                *folder_lines, *targets_lines, "-v", "--env", f"{ENV_NAME}={ENV_VALUE}"]
+
+    def other_runtime(label, rsp, present, absent):
+        """The rsp's own runtime folder option is there and the other one isn't, anywhere in the file."""
+        if not rsp.is_file():
+            return []  # run_hook_problems reports it
+        got = rsp.read_text(encoding="utf-8").split("\n")
+        return ([f"{label}: no {present} line in {rsp}"] if present not in got else []) + \
+               ([f"{label}: {absent} in {rsp}, which only the other runtime takes"] if absent in got else [])
     out = proj.parent / "bin" / "Debug" / NANO
-    problems = run_hook_problems(ctx, f"run-arguments-{NANO}", proj, NANO, tool, header("nanoclr"),
+    problems = run_hook_problems(ctx, f"run-arguments-{NANO}", proj, NANO, tool,
+                                 header("nanoclr", interpreter_lines),
                                  [(norm(out / n), n) for n in ("mscorlib.pe", "Multi.pe")],
                                  f"-p:TargetFramework={NANO}", *options)
+    problems += other_runtime(f"run-arguments-{NANO}", proj.parent / "obj" / "Debug" / NANO / "qclr-run.rsp",
+                              "--interpreter", "--mono-runtime")
     if ctx.mono_set is None:
         problems.append("no Mono deploy set from the deployfiles-mono-set check to compare with")
     else:
-        problems += run_hook_problems(ctx, f"run-arguments-{NET}", proj, NET, tool, header("mono"), ctx.mono_set,
+        problems += run_hook_problems(ctx, f"run-arguments-{NET}", proj, NET, tool,
+                                      header("mono", ["--mono-runtime", mono_runtime]), ctx.mono_set,
                                       f"-p:TargetFramework={NET}", *options)
+        problems += other_runtime(f"run-arguments-{NET}", proj.parent / "obj" / "Debug" / NET / "qclr-run.rsp",
+                                  "--mono-runtime", "--interpreter")
     r = ctx.msbuild("run-arguments-local", proj, "-restore", "-t:ComputeRunArguments", "-getProperty:RunCommand",
                     "-getProperty:RunArguments", f"-p:TargetFramework={NET}", "-p:QClrRunLocal=true", *options)
     if r.rc:

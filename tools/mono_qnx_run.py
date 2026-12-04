@@ -11,6 +11,14 @@ Usage: python -I tools/mono_qnx_run.py --host HOST --known-hosts FILE --pack DIR
 Stages into <out>/stage-<arch> (default out D:\\qflat-runtime-build), copies it to /tmp/qclr-mono on the target, and
 runs  cd .../lib && MONO_PATH=. LD_LIBRARY_PATH=. ../mono-sgen [opts] <app>  with invariant
 globalization. Prints the output and the exit code.
+
+       python -I tools/mono_qnx_run.py --runtime-only --pack DIR --libs-pack DIR [--libs-rid RID]
+                                       [--exclude GLOB ...] [--build NAME] [--runtime-name NAME]
+                                       [--arch x86_64|aarch64] [--out DIR]
+stages the runtime alone (mono-sgen and lib/, no app) into <out>/runtime-<arch>, <out>/runtime-<build> with --build, or
+<out>/runtime-<NAME> with --runtime-name, and copies nothing: the folder qclr-run uploads for Mono programs
+(QClrMonoRuntime, task 0011). No app in it, so its content hash, which names its folder on the target, changes only
+with the runtime. It needs --libs-pack, and it writes a .qclr-mono-runtime marker, which qclr-run requires.
 """
 import argparse, re, shlex, shutil, subprocess, sys
 from fnmatch import fnmatch
@@ -40,8 +48,8 @@ def main():
     split = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
     argv, mono_opts = sys.argv[1:split], sys.argv[split + 1:]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--host", required=True)
-    ap.add_argument("--known-hosts", required=True, type=Path)
+    ap.add_argument("--host")
+    ap.add_argument("--known-hosts", type=Path)
     ap.add_argument("--identity", type=Path, default=Path.home() / ".ssh" / "qflat_qnx_vm")
     ap.add_argument("--pack", required=True, type=Path)
     ap.add_argument("--libs-pack", type=Path, help="take the class libraries (not CoreLib, which is runtime-specific) "
@@ -49,7 +57,7 @@ def main():
     ap.add_argument("--libs-rid", choices=("linux-x64", "linux-arm64"),
                     help="the --libs-pack's RID (default: the target's). Its libraries are IL plus ReadyToRun code "
                     "that Mono ignores, so linux-x64's serve an aarch64 target too")
-    ap.add_argument("--app", required=True, type=Path)
+    ap.add_argument("--app", type=Path)
     ap.add_argument("--app-file", action="append", type=Path, default=[], help="extra files next to the app")
     ap.add_argument("--app-file-in", action="append", default=[], metavar="DIR=FILE",
                     help="an extra file in a folder under the app's (e.g. a satellite assembly in its culture folder)")
@@ -70,12 +78,30 @@ def main():
     ap.add_argument("--no-stage", action="store_true", help="reuse the copy already on the target")
     ap.add_argument("--stage-only", action="store_true", help="stage and copy, but do not run the app (for tools that "
                     "run it themselves, e.g. nf_qnx_ipc_test.py)")
+    ap.add_argument("--runtime-only", action="store_true", help="stage the runtime alone into <out>/runtime-<arch> (or "
+                    "runtime-<build>), copy nothing (qclr-run's QClrMonoRuntime)")
+    ap.add_argument("--runtime-name", help="with --runtime-only: stage into <out>/runtime-<NAME> instead (e.g. a variant "
+                    "with --exclude for a small target)")
     a = ap.parse_args(argv)
     if a.libs_rid and not a.libs_pack:
         ap.error("--libs-rid needs --libs-pack")
+    if a.runtime_only:
+        # the android pack's own class libraries write the console through Android's log (CachedConsoleStream), so
+        # Console.WriteLine fails on QNX: a runtime for programs needs the linux pack's
+        if not a.libs_pack:
+            ap.error("--runtime-only needs --libs-pack (the linux-<arch> runtime pack): the android pack's class "
+                     "libraries can't write the console on QNX")
+        if (a.app or a.host or a.app_file or a.app_file_in or a.app_link or a.app_arg or a.env or a.no_stage
+                or a.stage_only or mono_opts):
+            ap.error("--runtime-only takes only --pack, --libs-pack, --libs-rid, --exclude, --build, --runtime-name, "
+                     "--arch and --out")
+    elif not (a.host and a.known_hosts and a.app):
+        ap.error("--host, --known-hosts and --app are required (unless --runtime-only)")
+    if a.runtime_name and not (a.runtime_only and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", a.runtime_name)):
+        ap.error("--runtime-name: with --runtime-only, a lower-case name of [a-z0-9_-]")
     if a.stage_only and (a.no_stage or a.app_link or a.app_arg or mono_opts):
         ap.error("--stage-only takes no --no-stage, --app-link, --app-arg or mono-sgen options")
-    if not re.fullmatch(r"[A-Za-z0-9.-]+", a.host):
+    if not a.runtime_only and not re.fullmatch(r"[A-Za-z0-9.-]+", a.host):
         sys.exit("--host: a host name or address")
     bad = [e for e in a.env if not ENV.fullmatch(e)]
     if bad or any(not re.fullmatch(r"--?[A-Za-z0-9_=,.:-]+", o) for o in mono_opts):
@@ -99,21 +125,20 @@ def main():
            for n, p in links):
         sys.exit(f"--app-link: NAME=PATH with a plain name and an absolute path: {a.app_link}")
     # Every native library a run can stage, not just this one's: --no-stage reuses an earlier run's folder.
-    staged_names = {f.name.lower() for f in (a.app, *a.app_file, *native_files(a.out, a.arch))} \
-        | {d.lower() for d, _ in sub_files}
+    apps = [] if a.runtime_only else [a.app, *a.app_file]
+    staged_names = {f.name.lower() for f in (*apps, *native_files(a.out, a.arch))} | {d.lower() for d, _ in sub_files}
     if any(n.lower() in staged_names or n.lower().endswith(".dll") for n, _ in links):  # each run replaces NAME
         sys.exit(f"--app-link: a NAME that is (or could be) a staged file: {a.app_link}")
-    for f in (pack / "native" / "System.Private.CoreLib.dll", mono, *natives, a.app, *a.app_file,
-              *(f for _, f in sub_files)):
+    for f in (pack / "native" / "System.Private.CoreLib.dll", mono, *natives, *apps, *(f for _, f in sub_files)):
         if not f.is_file():
             sys.exit(f"missing {f}" + (" (build it with mono_qnx_build.py --component native)" if f in natives else ""))
 
-    ssh_opts = ["-i", str(a.identity), "-o", f"UserKnownHostsFile={a.known_hosts.as_posix()}",
+    ssh_opts = ["-i", str(a.identity), "-o", f"UserKnownHostsFile={(a.known_hosts or Path()).as_posix()}",
                 "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes"]
-    target = f"root@{a.host}"
+    target = "root" + "@" + str(a.host)
 
     if not a.no_stage:
-        stage = (a.out / f"stage-{a.arch}").resolve()
+        stage = (a.out / (f"runtime-{a.runtime_name or a.build or a.arch}" if a.runtime_only else f"stage-{a.arch}")).resolve()
         if stage.parent != a.out.resolve():
             sys.exit(f"refusing to replace {stage}")
         if stage.exists():
@@ -129,11 +154,18 @@ def main():
             # CoreCLR's CoreLib is skipped (Mono's comes from --pack), as are --exclude matches.
             if dll.name != "System.Private.CoreLib.dll" and not any(fnmatch(dll.name, g) for g in a.exclude):
                 shutil.copy2(dll, stage / "lib")
-        for f in (*natives, a.app, *a.app_file):
+        for f in (*natives, *apps):
             shutil.copy2(f, stage / "lib")
         for d, f in sub_files:
             (stage / "lib" / d).mkdir(exist_ok=True)
             shutil.copy2(f, stage / "lib" / d)
+        if a.runtime_only:
+            # qclr-run accepts only folders with this marker: an ordinary stage-<arch> holds an app, so its content hash,
+            # which names the runtime's folder on the target, would change with every app
+            (stage / ".qclr-mono-runtime").write_text("runtime-only stage from mono_qnx_run.py\n")
+            size = sum(f.stat().st_size for f in stage.rglob("*") if f.is_file())
+            print(f"staged the Mono runtime in {stage} ({size >> 20} MiB); set QClrMonoRuntime to it", flush=True)
+            return
         remote = shlex.quote(REMOTE)
         r = subprocess.run(["ssh", *ssh_opts, target, f"rm -rf {remote} && sync && mkdir -p {remote}"],
                            timeout=60)  # sync: the QNX6 fs frees deleted blocks only at its next snapshot

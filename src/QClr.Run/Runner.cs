@@ -31,9 +31,38 @@ public sealed class Runner
     #endregion
 
     #region Methods
-    /// <summary>The nanoCLR command line: the PID line, then <see cref="NanoClrExec"/>.</summary>
-    public static string NanoClrCommand(string app, string runtime, IEnumerable<DeployFile> appFiles, IEnumerable<KeyValuePair<string, string>> environment) =>
-        $"cd {RemoteShell.Quote(app)} && echo QCLRPID=$$ && {NanoClrExec(app, runtime, appFiles, environment)}";
+    /// <summary>The run's command line: into the app folder, the PID line, then <see cref="Exec"/>.</summary>
+    public static string Command(RunRequest request, string app, string runtime) =>
+        $"cd {RemoteShell.Quote(app)} && echo QCLRPID=$$ && {Exec(request, app, runtime)}";
+
+    /// <summary>Execs the program on its runtime: <see cref="NanoClrExec"/> or <see cref="MonoExec"/>.</summary>
+    public static string Exec(RunRequest request, string app, string runtime) =>
+        request.Runtime == "mono" ? MonoExec(app, runtime, request.AppName, request.Environment, request.ProgramArguments)
+                                  : NanoClrExec(app, runtime, request.AppFiles, request.Environment);
+
+    /// <summary>The program a runtime folder starts, relative to it.</summary>
+    public static string ProgramOf(string runtime) => runtime == "mono" ? MonoRunner : NanoClrRunner;
+
+    /// <summary>
+    /// Execs mono-sgen by absolute path on <c>&lt;app&gt;/&lt;name&gt;.dll</c>. The app folder comes first in MONO_PATH, so its
+    /// assemblies win over the runtime's; the runtime's lib/ holds CoreLib, the class libraries and the native shims.
+    /// Globalization and time zones are invariant, as in mono_qnx_run.py and nf_qnx_ipc_test.py (no ICU or tzdata on
+    /// QNX). The user's variables come last, so they can override these; a user MONO_PATH or LD_LIBRARY_PATH is joined
+    /// in (<see cref="WithSearchPaths"/>): app, user, runtime.
+    /// </summary>
+    public static string MonoExec(string app, string runtime, string appName, IEnumerable<KeyValuePair<string, string>> environment, IEnumerable<string> arguments)
+    {
+        var lib = RemoteShell.Join(runtime, "lib");
+        var defaults = new KeyValuePair<string, string>[]
+        {
+            new("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1"), new("DOTNET_SYSTEM_TIMEZONE_INVARIANT", "1")
+        };
+        var paths = WithSearchPaths(environment, ("MONO_PATH", lib, app), ("LD_LIBRARY_PATH", lib, null)).ToList();
+        var env = paths.Take(2).Concat(defaults.Where(d => !environment.Any(e => e.Key == d.Key))).Concat(paths.Skip(2))
+                       .Select(e => $"{e.Key}={RemoteShell.Quote(e.Value)}");
+        return $"exec env {string.Join(' ', env)} {RemoteShell.Quote(RemoteShell.Join(runtime, MonoRunner))} " +
+               $"{RemoteShell.Quote(RemoteShell.Join(app, appName + ".dll"))}{string.Concat(arguments.Select(a => " " + RemoteShell.Quote(a)))}";
+    }
 
     /// <summary>Execs the runner by absolute path with every <c>.pe</c>, mscorlib first.</summary>
     public static string NanoClrExec(string app, string runtime, IEnumerable<DeployFile> appFiles, IEnumerable<KeyValuePair<string, string>> environment)
@@ -41,23 +70,41 @@ public sealed class Runner
         var pes = appFiles.Where(f => f.Relative.EndsWith(".pe", StringComparison.OrdinalIgnoreCase))
                           .OrderBy(f => f.Relative.Equals("mscorlib.pe", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
                           .Select(f => RemoteShell.Join(app, f.Relative));
-        var env = environment.Prepend(new("LD_LIBRARY_PATH", RemoteShell.Join(runtime, "lib")))
-                             .Select(e => $"{e.Key}={RemoteShell.Quote(e.Value)}");
+        var env = WithSearchPaths(environment, ("LD_LIBRARY_PATH", RemoteShell.Join(runtime, "lib"), null))
+                  .Select(e => $"{e.Key}={RemoteShell.Quote(e.Value)}");
         return $"exec env {string.Join(' ', env)} {RemoteShell.Quote(RemoteShell.Join(runtime, NanoClrRunner))} {RemoteShell.QuoteAll(pes)}";
     }
 
-    /// <summary>The <c>run.sh</c> a deploy writes: it starts the app as <c>qclr-run run</c> does, for boot scripts.</summary>
-    public static string StartScript(string appName, string app, string runtime, IEnumerable<DeployFile> appFiles, IEnumerable<KeyValuePair<string, string>> environment) =>
-        $"#!/bin/sh\n# Starts {appName} on nanoCLR. Written by qclr-run deploy; a redeploy rewrites it.\n" +
-        $"cd {RemoteShell.Quote(app)} || exit 1\n{NanoClrExec(app, runtime, appFiles, environment)}\n";
+    /// <summary>
+    /// The runtime's search paths followed by the user's variables. A user value for one of the search paths is joined
+    /// in, not substituted: the runtime folder's name holds its content hash, so a user couldn't name it to put it back.
+    /// Each path is (name, runtime part, part that goes before the user's).
+    /// </summary>
+    public static IEnumerable<KeyValuePair<string, string>> WithSearchPaths(IEnumerable<KeyValuePair<string, string>> environment,
+                                                                           params (string Name, string Runtime, string? First)[] paths)
+    {
+        var user = environment.ToList();
+        string Joined((string Name, string Runtime, string? First) p) =>
+            string.Join(':', new[] { p.First }.Concat(user.Where(e => e.Key == p.Name).Select(e => e.Value)).Append(p.Runtime)
+                                              .Where(v => !string.IsNullOrEmpty(v)));
+        return paths.Select(p => new KeyValuePair<string, string>(p.Name, Joined(p)))
+                    .Concat(user.Where(e => !paths.Any(p => p.Name == e.Key)));
+    }
 
     /// <summary>
-    /// Uploads the runtime and the app (to <c>apps/&lt;name&gt;-nanoclr</c>, or <paramref name="deployFolder"/>, checked
-    /// like a root) and writes its <c>run.sh</c> and <c>deployed</c> line; doesn't run it. Returns the folder.
+    /// The <c>run.sh</c> a deploy writes: it starts the app as <c>qclr-run run</c> does, for boot scripts. A Mono
+    /// program also gets run.sh's own arguments; the posix nanoCLR runner takes none.
+    /// </summary>
+    public static string StartScript(RunRequest request, string app, string runtime) =>
+        $"#!/bin/sh\n# Starts {request.AppName} on {(request.Runtime == "mono" ? "Mono" : "nanoCLR")}. Written by qclr-run deploy; a redeploy rewrites it.\n" +
+        $"cd {RemoteShell.Quote(app)} || exit 1\n{Exec(request with { ProgramArguments = [] }, app, runtime)}{(request.Runtime == "mono" ? " \"$@\"" : "")}\n";
+
+    /// <summary>
+    /// Uploads the runtime and the app (to <c>apps/&lt;name&gt;-&lt;runtime&gt;</c>, or <paramref name="deployFolder"/>,
+    /// checked like a root) and writes its <c>run.sh</c> and <c>deployed</c> line; doesn't run it. Returns the folder.
     /// </summary>
     public string Deploy(string physicalRoot, RunRequest request, string? deployFolder, CancellationToken cancel = default)
     {
-        if (request.Runtime != "nanoclr") throw new ToolException("Mono deploys come with task 0011 step 3");
         // the root's own folders hold apps, runtimes and bookkeeping that clean and pruning delete: checked on the path
         // as given before the folder is created, then physically
         bool Inside(string path, string root) => path == root || path.StartsWith(root.TrimEnd('/') + "/", StringComparison.Ordinal);
@@ -68,10 +115,10 @@ public sealed class Runner
         var deployer = new Deployer(session, physicalRoot, log);
         using (TargetLock.Acquire(session, physicalRoot, log, cancel: cancel))
         {
-            var app = folder ?? deployer.AppFolder($"{request.AppName}-nanoclr");
-            var runtime = deployer.EnsureRuntime("nanoclr", request.Arch, request.RuntimeFiles, forFolder: app);
+            var app = folder ?? deployer.AppFolder($"{request.AppName}-{request.Runtime}");
+            var runtime = deployer.EnsureRuntime(request.Runtime, request.Arch, request.RuntimeFiles, forFolder: app, cancel: cancel);
             cancel.ThrowIfCancellationRequested();
-            if (folder is null) deployer.UploadApp($"{request.AppName}-nanoclr", request.AppFiles);
+            if (folder is null) deployer.UploadApp($"{request.AppName}-{request.Runtime}", request.AppFiles);
             else deployer.UploadTo(folder, request.AppFiles);
             cancel.ThrowIfCancellationRequested();
             WriteStartScript(deployer, request, app, runtime);
@@ -83,7 +130,7 @@ public sealed class Runner
     // run.sh and the deployed line, together: run.sh names the runtime folder the line keeps from being pruned
     private void WriteStartScript(Deployer deployer, RunRequest request, string app, string runtime)
     {
-        session.WriteText(RemoteShell.Join(app, "run.sh"), StartScript(request.AppName, app, runtime, request.AppFiles, request.Environment), 700);
+        session.WriteText(RemoteShell.Join(app, "run.sh"), StartScript(request, app, runtime), 700);
         deployer.RecordDeployed(runtime[(runtime.LastIndexOf('/') + 1)..], app);
     }
 
@@ -95,8 +142,7 @@ public sealed class Runner
 
     public async Task<int> RunAsync(string physicalRoot, RunRequest request)
     {
-        if (request.Runtime != "nanoclr") throw new ToolException("Mono runs come with task 0011 step 3");
-        if (request.ProgramArguments.Count > 0)
+        if (request.Runtime == "nanoclr" && request.ProgramArguments.Count > 0)
             throw new ToolException("the posix nanoCLR runner takes no program arguments", "QCLR1043");
 
         Console.CancelKeyPress += OnCancel;
@@ -105,11 +151,11 @@ public sealed class Runner
             var deployer = new Deployer(session, physicalRoot, log);
             using (TargetLock.Acquire(session, physicalRoot, log, cancel: cancel.Token))
             {
-                var folder = deployer.AppFolder($"{request.AppName}-nanoclr");
+                var folder = deployer.AppFolder($"{request.AppName}-{request.Runtime}");
                 var deployed = deployer.Deployed().Any(d => d.Folder == folder);
-                var runtime = deployer.EnsureRuntime("nanoclr", request.Arch, request.RuntimeFiles, forFolder: deployed ? folder : null);
+                var runtime = deployer.EnsureRuntime(request.Runtime, request.Arch, request.RuntimeFiles, forFolder: deployed ? folder : null, cancel: cancel.Token);
                 cancel.Token.ThrowIfCancellationRequested();
-                var app = deployer.UploadApp($"{request.AppName}-nanoclr", request.AppFiles);
+                var app = deployer.UploadApp($"{request.AppName}-{request.Runtime}", request.AppFiles);
                 // a QClrDeploy'ed app in the same folder: its run.sh must start what was just uploaded
                 if (deployed) WriteStartScript(deployer, request, app, runtime);
                 log($"uploaded {deployer.UploadedBytes / 1024} KiB");
@@ -120,9 +166,10 @@ public sealed class Runner
                     if (!previous.Stop(session)) throw new ToolException($"the previous run (pid {previous.Pid}) on {session.Target.Name} won't stop");
                 }
                 cancel.Token.ThrowIfCancellationRequested();
-                await StartAsync(NanoClrCommand(app, runtime, request.AppFiles, request.Environment), RemoteShell.Join(runtime, NanoClrRunner), app);
+                await StartAsync(Command(request, app, runtime), RemoteShell.Join(runtime, ProgramOf(request.Runtime)), app);
             }
-            return await StreamAsync(physicalRoot, request.Verbose ? null : new StartupFilter());
+            // nanoCLR's own startup output is filtered; Mono prints none
+            return await StreamAsync(physicalRoot, request.Runtime == "nanoclr" && !request.Verbose ? new StartupFilter() : null);
         }
         catch (OperationCanceledException) when (execution is null)
         {
@@ -267,6 +314,8 @@ public sealed class Runner
 
     #region Fields
     public const string NanoClrRunner = "nanoFramework.nanoCLR.test";
+
+    public const string MonoRunner = "mono-sgen";
 
     private readonly TargetSession session;
 

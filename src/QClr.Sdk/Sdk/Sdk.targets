@@ -17,6 +17,7 @@
          QClrTarget              target name in the per-user targets file (else QCLR_TARGET, else its default).
          QClrArch                x86_64 or aarch64, overriding the target's.
          QClrInterpreterBuild    posix nanoCLR build folder (bin/, lib/); {arch} in it becomes the architecture.
+         QClrMonoRuntime         Mono runtime folder from mono_qnx_run.py's runtime-only mode (mono-sgen, lib/); {arch} too.
          QClrRunEnvironment      items: Include="NAME" Value="value", environment variables for the program.
          QClrRunVerbose          true shows qclr-run's progress and nanoCLR's startup output.
          QClrRunLocal            true runs a net10.0 build on this PC instead (not possible for nanoCLR).
@@ -129,7 +130,7 @@
       <_QClrRunResponseFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-run.rsp'))</_QClrRunResponseFile>
     </PropertyGroup>
     <QClrWriteResponseFile File="$(_QClrRunResponseFile)" Command="run" Runtime="$(QClrRuntime)" AppName="$(AssemblyName)"
-                           Target="$(QClrTarget)" Arch="$(QClrArch)" InterpreterBuild="$(QClrInterpreterBuild)"
+                           Target="$(QClrTarget)" Arch="$(QClrArch)" InterpreterBuild="$(QClrInterpreterBuild)" MonoRuntime="$(QClrMonoRuntime)"
                            TargetsFile="$(QClrTargetsFile)" Verbose="$(QClrRunVerbose)" Environment="@(QClrRunEnvironment)"
                            Files="@(QClrDeployFile)" />
     <PropertyGroup>
@@ -170,7 +171,7 @@
       <_QClrDeployResponseFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-deploy.rsp'))</_QClrDeployResponseFile>
     </PropertyGroup>
     <QClrWriteResponseFile File="$(_QClrDeployResponseFile)" Command="deploy" Runtime="$(QClrRuntime)" AppName="$(AssemblyName)"
-                           Target="$(QClrTarget)" Arch="$(QClrArch)" InterpreterBuild="$(QClrInterpreterBuild)"
+                           Target="$(QClrTarget)" Arch="$(QClrArch)" InterpreterBuild="$(QClrInterpreterBuild)" MonoRuntime="$(QClrMonoRuntime)"
                            TargetsFile="$(QClrTargetsFile)" Verbose="$(QClrRunVerbose)" Environment="@(QClrRunEnvironment)"
                            DeployDir="$(QClrDeployDir)" Files="@(QClrDeployFile)" />
     <!-- qclr-run prints its errors in MSBuild's canonical form, so they are the build's errors; IgnoreExitCode keeps
@@ -197,6 +198,7 @@
       <Target ParameterType="System.String" />
       <Arch ParameterType="System.String" />
       <InterpreterBuild ParameterType="System.String" />
+      <MonoRuntime ParameterType="System.String" />
       <TargetsFile ParameterType="System.String" />
       <Verbose ParameterType="System.String" />
       <DeployDir ParameterType="System.String" />
@@ -214,7 +216,9 @@
         Action<string, string> option = (name, value) => { if (!string.IsNullOrEmpty(value)) { lines.Add(name); lines.Add(value); } };
         option("--target", Target);
         option("--arch", Arch);
-        option("--interpreter", InterpreterBuild);
+        // each runtime's folder only: the other one isn't needed, and a stale value would only confuse
+        if (Runtime == "nanoclr") option("--interpreter", InterpreterBuild);
+        if (Runtime == "mono") option("--mono-runtime", MonoRuntime);
         option("--targets-file", TargetsFile);
         option("--deploy-dir", DeployDir);
         if (string.Equals(Verbose, "true", StringComparison.OrdinalIgnoreCase)) lines.Add("-v");

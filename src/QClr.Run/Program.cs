@@ -89,7 +89,7 @@ public static class Program
     // The options run and deploy share
     private static (Arguments Args, Target Target, RunRequest Request) Request(string[] args, params string[] extra)
     {
-        var a = Arguments.Parse(args, "-v").Only([.. extra, "--runtime", "--app-name", "--target", "--arch", "--interpreter", "--env", "--targets-file"]);
+        var a = Arguments.Parse(args, "-v").Only([.. extra, "--runtime", "--app-name", "--target", "--arch", "--interpreter", "--mono-runtime", "--env", "--targets-file"]);
         var runtime = a.Required("--runtime");
         if (runtime is not ("nanoclr" or "mono")) throw new ToolException($"--runtime must be nanoclr or mono, not '{runtime}'");
         var target = TargetStore.Load(a.Option("--targets-file")).Resolve(a.Option("--target"));
@@ -97,9 +97,34 @@ public static class Program
         if (!QClr.Run.Target.Architectures.Contains(arch)) throw new ToolException($"--arch must be one of {string.Join(", ", QClr.Run.Target.Architectures)}");
         var request = new RunRequest(runtime, RemoteShell.Name(a.Required("--app-name"), "--app-name"), arch,
                                      a.Positional.Select(AppFile).ToList(),
-                                     runtime == "nanoclr" ? InterpreterFiles(a.Option("--interpreter"), arch) : [],
+                                     runtime == "nanoclr" ? InterpreterFiles(a.Option("--interpreter"), arch) : MonoRuntimeFiles(a.Option("--mono-runtime"), arch),
                                      a.All("--env").Select(RemoteShell.EnvironmentVariable).ToList(), a.Program, a.Flag("-v"));
-        return request.AppFiles.Count == 0 ? throw new ToolException("no files to deploy") : (a, target, request);
+        if (request.AppFiles.Count == 0) throw new ToolException("no files to deploy");
+        if (runtime == "mono" && !request.AppFiles.Any(f => f.Relative == request.AppName + ".dll"))
+            throw new ToolException($"the deploy set has no {request.AppName}.dll at its top level, so Mono has nothing to start");
+        // the app folder comes first in MONO_PATH, so an app's own CoreLib (a self-contained build) would replace Mono's
+        if (runtime == "mono" && request.AppFiles.Any(f => f.Relative.Equals("System.Private.CoreLib.dll", StringComparison.OrdinalIgnoreCase)))
+            throw new ToolException("the deploy set has its own System.Private.CoreLib.dll, which would replace Mono's: build framework-dependent (no SelfContained or RuntimeIdentifier)");
+        return (a, target, request);
+    }
+
+    // A runtime-only Mono stage (mono_qnx_run.py --runtime-only): mono-sgen and lib/ with CoreLib, the class libraries
+    // and the native shims; "{arch}" in the path is the target's
+    private static IReadOnlyList<DeployFile> MonoRuntimeFiles(string? pattern, string arch)
+    {
+        if (string.IsNullOrWhiteSpace(pattern))
+            throw new ToolException("no Mono runtime: set QClrMonoRuntime (or --mono-runtime) to a folder from mono_qnx_run.py --runtime-only; {arch} in it becomes the target's", "QCLR1042");
+        var dir = Path.GetFullPath(pattern.Replace("{arch}", arch));
+        if (!File.Exists(Path.Combine(dir, Runner.MonoRunner)) || !File.Exists(Path.Combine(dir, "lib", "System.Private.CoreLib.dll")))
+            throw new ToolException($"no Mono runtime at {dir} (QClrMonoRuntime '{pattern}'): it needs {Runner.MonoRunner} and lib/System.Private.CoreLib.dll (mono_qnx_run.py --runtime-only)", "QCLR1042");
+        // only a runtime-only stage: an ordinary stage-<arch> has an app in it, which would change the runtime's hash
+        // (its folder name on the target) with every app
+        if (!File.Exists(Path.Combine(dir, MonoRuntimeMarker)))
+            throw new ToolException($"{dir} isn't a runtime-only Mono stage (no {MonoRuntimeMarker}): make one with mono_qnx_run.py --runtime-only", "QCLR1042");
+        return Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+                        .Where(f => Path.GetFileName(f) != MonoRuntimeMarker)
+                        .Select(f => DeployFile.Of(f, Path.GetRelativePath(dir, f).Replace('\\', '/')))
+                        .OrderBy(f => f.Relative, StringComparer.Ordinal).ToList();
     }
 
     // "local" or "local|relative": a file of the deploy set, at its file name unless a relative path is given (MSBuild's
@@ -251,11 +276,14 @@ public static class Program
     /// <summary>Exit code for the tool's own errors, as docker run uses (task 0011, "Exit codes").</summary>
     public const int ToolError = 125;
 
+    /// <summary>The file mono_qnx_run.py --runtime-only writes into a runtime-only stage.</summary>
+    public const string MonoRuntimeMarker = ".qclr-mono-runtime";
+
     const string Usage = """
         qclr-run: deploy, run and stop QCLR apps on QNX targets over SSH (task 0011).
 
-          qclr-run run     [@rsp] --runtime nanoclr --app-name NAME --interpreter DIR [--target NAME] [--arch ARCH]
-                           [--env NAME=VALUE]... [-v] FILE[|PATH]... [-- ARGS]
+          qclr-run run     [@rsp] --runtime nanoclr|mono --app-name NAME (--interpreter DIR | --mono-runtime DIR)
+                           [--target NAME] [--arch ARCH] [--env NAME=VALUE]... [-v] FILE[|PATH]... [-- ARGS (Mono only)]
           qclr-run deploy  [@rsp] (the run options) [--deploy-dir /abs/folder]: uploads and writes run.sh, doesn't run
           qclr-run target  add NAME --host HOST --identity KEY [--port 22] [--user root] [--known-hosts FILE]
                                [--arch x86_64|aarch64] [--root /tmp/qclr] [--default] [--host-key SHA256:...]
@@ -264,7 +292,7 @@ public static class Program
           qclr-run clean   TARGET --apps|--runtimes|--all
 
         The target is --target, else QCLR_TARGET, else the default in the targets file (QCLR_TARGETS_FILE or
-        --targets-file overrides its location). --interpreter may contain {arch}.
+        --targets-file overrides its location). --interpreter and --mono-runtime may contain {arch}.
 
         Exit codes: the program's status; 128+n if it ended on QNX signal n; 130 if you stopped it (Ctrl+C);
         255 if the connection was lost; 125 for qclr-run's own errors. The posix nanoCLR runner always exits 0,

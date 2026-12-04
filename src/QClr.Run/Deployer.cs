@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using Renci.SshNet.Common;
 
 /// <summary>
@@ -40,9 +41,11 @@ public sealed class Deployer
     /// </summary>
     /// <param name="forFolder">The folder that will use the runtime: its own <c>deployed</c> line is about to be replaced,
     /// so it doesn't keep its old runtime from being pruned.</param>
-    public string EnsureRuntime(string kind, string arch, IReadOnlyList<DeployFile> files, string? forFolder = null)
+    /// <param name="cancel">Checked between files: Ctrl+C stops a large (Mono) runtime upload; its .part folder goes at
+    /// the next run.</param>
+    public string EnsureRuntime(string kind, string arch, IReadOnlyList<DeployFile> files, string? forFolder = null, CancellationToken cancel = default)
     {
-        try { return UploadRuntime(kind, arch, files, forFolder); }
+        try { return UploadRuntime(kind, arch, files, forFolder, cancel); }
         catch (Exception e) when (e is SshException or IOException or ToolException) { throw UploadFailed(e); }
     }
 
@@ -59,7 +62,7 @@ public sealed class Deployer
     /// <summary>The run recorded in <paramref name="app"/>'s <c>run.pid</c>, if it names that folder and a runtime under this root.</summary>
     public AppRun? ReadRun(string app) => AppRun.Read(session, app, RuntimesFolder);
 
-    private string UploadRuntime(string kind, string arch, IReadOnlyList<DeployFile> files, string? forFolder)
+    private string UploadRuntime(string kind, string arch, IReadOnlyList<DeployFile> files, string? forFolder, CancellationToken cancel)
     {
         var name = $"{RemoteShell.Name(kind, "runtime")}-{RemoteShell.Name(arch, "architecture")}-{Manifest.RuntimeHash(files)}";
         var folder = RemoteShell.Join(RuntimesFolder, name);
@@ -77,11 +80,12 @@ public sealed class Deployer
         MakeFolders(part, files);
         foreach (var f in files)
         {
-            var path = RemoteShell.Join(part, f.Relative);
-            using (var stream = File.OpenRead(f.Local)) session.Sftp.UploadFile(stream, path, canOverride: false);
-            session.Sftp.ChangePermissions(path, 700);
+            cancel.ThrowIfCancellationRequested();
+            using (var stream = File.OpenRead(f.Local)) session.Sftp.UploadFile(stream, RemoteShell.Join(part, f.Relative), canOverride: false);
             UploadedBytes += f.Size;
         }
+        // one chmod for the whole folder, not an SFTP round trip per file
+        session.Checked($"chmod -R 700 {RemoteShell.Quote(part)}", "setting the runtime's modes");
         if (session.Run($"[ -e {RemoteShell.Quote(folder)} ]").Status == 0) session.Run($"rm -rf {RemoteShell.Quote(part)}");
         else session.Sftp.RenameFile(part, folder, isPosix: true);
         session.Run("sync");
