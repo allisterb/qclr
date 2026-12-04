@@ -38,9 +38,11 @@ public sealed class Deployer
     /// returns that folder. A new one is uploaded into a <c>.part</c> folder and renamed into place, after deleting
     /// other runtimes of the same kind and architecture that nothing refers to.
     /// </summary>
-    public string EnsureRuntime(string kind, string arch, IReadOnlyList<DeployFile> files)
+    /// <param name="forFolder">The folder that will use the runtime: its own <c>deployed</c> line is about to be replaced,
+    /// so it doesn't keep its old runtime from being pruned.</param>
+    public string EnsureRuntime(string kind, string arch, IReadOnlyList<DeployFile> files, string? forFolder = null)
     {
-        try { return UploadRuntime(kind, arch, files); }
+        try { return UploadRuntime(kind, arch, files, forFolder); }
         catch (Exception e) when (e is SshException or IOException or ToolException) { throw UploadFailed(e); }
     }
 
@@ -57,18 +59,20 @@ public sealed class Deployer
     /// <summary>The run recorded in <paramref name="app"/>'s <c>run.pid</c>, if it names that folder and a runtime under this root.</summary>
     public AppRun? ReadRun(string app) => AppRun.Read(session, app, RuntimesFolder);
 
-    private string UploadRuntime(string kind, string arch, IReadOnlyList<DeployFile> files)
+    private string UploadRuntime(string kind, string arch, IReadOnlyList<DeployFile> files, string? forFolder)
     {
         var name = $"{RemoteShell.Name(kind, "runtime")}-{RemoteShell.Name(arch, "architecture")}-{Manifest.RuntimeHash(files)}";
         var folder = RemoteShell.Join(RuntimesFolder, name);
         var q = RemoteShell.Quote(RuntimesFolder);
         session.Checked($"mkdir -p {q} {RemoteShell.Quote(AppsFolder)} && for d in {q}/.*.part; do [ -e \"$d\" ] && rm -rf \"$d\"; done; true", "preparing the runtimes folder");
+        // pruned on every run, not only before an upload: a folder moving back to a runtime that is already there
+        // otherwise leaves its previous one behind with nothing referring to it
+        Prune(keep: name, prefix: $"{kind}-{arch}-", replacing: forFolder);
         if (session.Run($"[ -d {RemoteShell.Quote(folder)} ]").Status == 0)
         {
             log($"runtime {name} is already on {session.Target.Name}");
             return folder;
         }
-        Prune(keep: name, prefix: $"{kind}-{arch}-");
         var part = RemoteShell.Join(RuntimesFolder, $".{name}.{Guid.NewGuid():N}.part");
         MakeFolders(part, files);
         foreach (var f in files)
@@ -85,9 +89,29 @@ public sealed class Deployer
         return folder;
     }
 
-    private string UploadAppFiles(string folderName, IReadOnlyList<DeployFile> files)
+    /// <summary>Uploads <paramref name="files"/> to an absolute folder (a <c>QClrDeployDir</c>) as <see cref="UploadApp"/> does.</summary>
+    public string UploadTo(string folder, IReadOnlyList<DeployFile> files)
     {
-        var app = RemoteShell.Join(AppsFolder, RemoteShell.Name(folderName, "app folder"));
+        try { return UploadFiles(RemoteShell.AbsolutePath(folder, "deploy folder"), files); }
+        catch (Exception e) when (e is SshException or IOException or ToolException) { throw UploadFailed(e); }
+    }
+
+    /// <summary>The folder <see cref="UploadApp"/> uses for <paramref name="folderName"/>.</summary>
+    public string AppFolder(string folderName) => RemoteShell.Join(AppsFolder, RemoteShell.Name(folderName, "app folder"));
+
+    /// <summary>Records in <c>deployed</c> that <paramref name="folder"/> uses <paramref name="runtimeName"/>, replacing its old line.</summary>
+    public void RecordDeployed(string runtimeName, string folder)
+    {
+        var lines = Deployed().Where(d => d.Folder != folder).Append((Runtime: runtimeName, Folder: folder)).Select(d => $"{d.Runtime} {d.Folder}\n");
+        session.WriteText(DeployedFile, string.Concat(lines));
+        session.Run("sync");
+    }
+
+    private string UploadAppFiles(string folderName, IReadOnlyList<DeployFile> files) =>
+        UploadFiles(RemoteShell.Join(AppsFolder, RemoteShell.Name(folderName, "app folder")), files);
+
+    private string UploadFiles(string app, IReadOnlyList<DeployFile> files)
+    {
         var q = RemoteShell.Quote(app);
         session.Checked($"mkdir -p {q} && for f in {q}/.*.part; do [ -e \"$f\" ] && rm -f \"$f\"; done; true", "preparing the app folder");
         var manifestPath = RemoteShell.Join(app, ManifestName);
@@ -102,7 +126,7 @@ public sealed class Deployer
         if (delete.Count > 0) session.Checked($"cd {q} && rm -f {RemoteShell.QuoteAll(delete)}", "deleting old files");
         session.WriteText(manifestPath, Manifest.Format(files));
         session.Run("sync");
-        log($"app {folderName}: {upload.Count} of {files.Count} files uploaded, {delete.Count} deleted");
+        log($"{app}: {upload.Count} of {files.Count} files uploaded, {delete.Count} deleted");
         return app;
     }
 
@@ -121,7 +145,7 @@ public sealed class Deployer
     }
 
     /// <summary>Deletes runtimes that no deployed app and no live run refers to. Returns the deleted names.</summary>
-    public IReadOnlyList<string> CleanRuntimes() => Prune(keep: null, prefix: "");
+    public IReadOnlyList<string> CleanRuntimes() => Prune(keep: null, prefix: "", replacing: null);
 
     /// <summary>The live runs recorded in <c>apps/*/run.pid</c> whose process is still the one recorded.</summary>
     public IReadOnlyList<AppRun> LiveRuns() =>
@@ -134,9 +158,9 @@ public sealed class Deployer
             .Select(l => l.Trim().Split(' ', 2)).Where(p => p.Length == 2)
             .Select(p => (p[0], p[1])).ToList();
 
-    private IReadOnlyList<string> Prune(string? keep, string prefix)
+    private IReadOnlyList<string> Prune(string? keep, string prefix, string? replacing)
     {
-        var referenced = Deployed().Select(d => d.Runtime)
+        var referenced = Deployed().Where(d => d.Folder != replacing).Select(d => d.Runtime)
             .Concat(LiveRuns().Select(r => RuntimeOf(r.Exe)).OfType<string>())
             .ToHashSet(StringComparer.Ordinal);
         var deleted = List(RuntimesFolder)
@@ -156,7 +180,9 @@ public sealed class Deployer
         string df;
         try { df = session.Run($"df -k {RemoteShell.Quote(root)}").Output.Trim(); }
         catch (Exception) { df = "(df failed too)"; }
-        return new ToolException($"uploading to {session.Target.Name} failed: {e.Message}\n{df}", inner: e);
+        // runtimes are pruned before uploading to free space, so a deployed app's run.sh may now name a deleted one
+        return new ToolException($"uploading to {session.Target.Name} failed: {e.Message}; once there is room, run or deploy again " +
+                                 $"(a deployed app's run.sh may name a runtime pruned to make space)\n{df}", inner: e);
     }
 
     private string? RuntimeOf(string exe) =>

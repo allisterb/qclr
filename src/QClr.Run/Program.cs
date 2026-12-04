@@ -14,21 +14,24 @@ public static class Program
     #region Methods
     public static async Task<int> Main(string[] args)
     {
-        if (args.Length == 0 || args[0] is "-h" or "--help")
-        {
-            Console.WriteLine(Usage);
-            return args.Length == 0 ? ToolError : 0;
-        }
         try
         {
+            // the SDK passes everything but the program's arguments in a response file, command name included
+            if (args is [var first, ..] && first.StartsWith('@'))
+                args = [.. Arguments.ReadResponseFile(first[1..]), .. args[1..]];
+            if (args.Length == 0 || args[0] is "-h" or "--help")
+            {
+                Console.WriteLine(Usage);
+                return args.Length == 0 ? ToolError : 0;
+            }
             var rest = args[1..];
             return args[0] switch
             {
                 "run" => await RunAsync(rest),
+                "deploy" => Deploy(rest),
                 "target" => Target(rest),
                 "unlock" => Unlock(rest),
                 "clean" => Clean(rest),
-                "deploy" => throw new ToolException("'deploy' comes with task 0011 step 2"),
                 var other => throw new ToolException($"unknown command '{other}' (qclr-run --help)")
             };
         }
@@ -51,34 +54,68 @@ public static class Program
 
     private static async Task<int> RunAsync(string[] args)
     {
-        var a = Arguments.Parse(args, "-v").Only("--runtime", "--app-name", "--target", "--arch", "--interpreter", "--env", "--targets-file");
+        var (a, target, request) = Request(args);
         var log = Logger(a.Flag("-v"));
-        var runtime = a.Required("--runtime");
-        if (runtime is not ("nanoclr" or "mono")) throw new ToolException($"--runtime must be nanoclr or mono, not '{runtime}'");
-        var target = TargetStore.Load(a.Option("--targets-file")).Resolve(a.Option("--target"));
-        var arch = a.Option("--arch") ?? target.Arch;
-        if (!QClr.Run.Target.Architectures.Contains(arch)) throw new ToolException($"--arch must be one of {string.Join(", ", QClr.Run.Target.Architectures)}");
-        var request = new RunRequest(runtime, RemoteShell.Name(a.Required("--app-name"), "--app-name"), arch,
-                                     a.Positional.Select(AppFile).ToList(),
-                                     runtime == "nanoclr" ? InterpreterFiles(a.Required("--interpreter"), arch) : [],
-                                     a.All("--env").Select(RemoteShell.EnvironmentVariable).ToList(), a.Program, a.Flag("-v"));
-        if (request.AppFiles.Count == 0) throw new ToolException("no files to deploy");
         using var session = TargetSession.Connect(target, log);
         var root = session.EnsureSafeFolder(target.Root);
         return await new Runner(session, log).RunAsync(root, request);
     }
 
-    // "local" or "local|relative": a file of the deploy set, at its file name unless a relative path is given
+    private static int Deploy(string[] args)
+    {
+        var (a, target, request) = Request(args, "--deploy-dir");
+        if (request.ProgramArguments.Count > 0) throw new ToolException("deploy takes no program arguments", "QCLR1043");
+        var log = Logger(a.Flag("-v"));
+        using var session = TargetSession.Connect(target, log);
+        var root = session.EnsureSafeFolder(target.Root);
+        // Ctrl+C stops between steps, so the lock is released
+        using var cancel = new System.Threading.CancellationTokenSource();
+        ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; cancel.Cancel(); };
+        Console.CancelKeyPress += onCancel;
+        try
+        {
+            var folder = new Runner(session, log).Deploy(root, request, a.Option("--deploy-dir"), cancel.Token);
+            Console.WriteLine($"deployed {request.AppName} to {target.Name}:{folder}; start it there with {folder}/run.sh");
+            return 0;
+        }
+        catch (OperationCanceledException)
+        {
+            Console.Error.WriteLine("[qclr-run] deploy stopped");
+            return 130;
+        }
+        finally { Console.CancelKeyPress -= onCancel; }
+    }
+
+    // The options run and deploy share
+    private static (Arguments Args, Target Target, RunRequest Request) Request(string[] args, params string[] extra)
+    {
+        var a = Arguments.Parse(args, "-v").Only([.. extra, "--runtime", "--app-name", "--target", "--arch", "--interpreter", "--env", "--targets-file"]);
+        var runtime = a.Required("--runtime");
+        if (runtime is not ("nanoclr" or "mono")) throw new ToolException($"--runtime must be nanoclr or mono, not '{runtime}'");
+        var target = TargetStore.Load(a.Option("--targets-file")).Resolve(a.Option("--target"));
+        var arch = a.Option("--arch") is { Length: > 0 } given ? given : target.Arch;
+        if (!QClr.Run.Target.Architectures.Contains(arch)) throw new ToolException($"--arch must be one of {string.Join(", ", QClr.Run.Target.Architectures)}");
+        var request = new RunRequest(runtime, RemoteShell.Name(a.Required("--app-name"), "--app-name"), arch,
+                                     a.Positional.Select(AppFile).ToList(),
+                                     runtime == "nanoclr" ? InterpreterFiles(a.Option("--interpreter"), arch) : [],
+                                     a.All("--env").Select(RemoteShell.EnvironmentVariable).ToList(), a.Program, a.Flag("-v"));
+        return request.AppFiles.Count == 0 ? throw new ToolException("no files to deploy") : (a, target, request);
+    }
+
+    // "local" or "local|relative": a file of the deploy set, at its file name unless a relative path is given (MSBuild's
+    // backslashes become slashes)
     private static DeployFile AppFile(string spec)
     {
         var bar = spec.IndexOf('|');
-        var (local, relative) = bar < 0 ? (spec, Path.GetFileName(spec)) : (spec[..bar], spec[(bar + 1)..]);
+        var (local, relative) = bar < 0 ? (spec, Path.GetFileName(spec)) : (spec[..bar], spec[(bar + 1)..].Replace('\\', '/'));
         return File.Exists(local) ? DeployFile.Of(local, relative) : throw new ToolException($"deploy file {local} doesn't exist");
     }
 
     // The posix runner and its library from an interpreter build folder; "{arch}" in the path is the target's
-    private static IReadOnlyList<DeployFile> InterpreterFiles(string pattern, string arch)
+    private static IReadOnlyList<DeployFile> InterpreterFiles(string? pattern, string arch)
     {
+        if (string.IsNullOrWhiteSpace(pattern))
+            throw new ToolException("no nanoCLR interpreter: set QClrInterpreterBuild (or --interpreter) to a posix nanoCLR build folder; {arch} in it becomes the target's", "QCLR1042");
         var dir = pattern.Replace("{arch}", arch);
         var runner = Path.Combine(dir, "bin", Runner.NanoClrRunner);
         var library = Path.Combine(dir, "lib", "nanoFramework.nanoCLR.so");
@@ -219,7 +256,7 @@ public static class Program
 
           qclr-run run     [@rsp] --runtime nanoclr --app-name NAME --interpreter DIR [--target NAME] [--arch ARCH]
                            [--env NAME=VALUE]... [-v] FILE[|PATH]... [-- ARGS]
-          qclr-run deploy  (task 0011 step 2)
+          qclr-run deploy  [@rsp] (the run options) [--deploy-dir /abs/folder]: uploads and writes run.sh, doesn't run
           qclr-run target  add NAME --host HOST --identity KEY [--port 22] [--user root] [--known-hosts FILE]
                                [--arch x86_64|aarch64] [--root /tmp/qclr] [--default] [--host-key SHA256:...]
           qclr-run target  list | remove NAME | default NAME | resolve [NAME]

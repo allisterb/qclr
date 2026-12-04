@@ -11,20 +11,27 @@ Usage: python -I tools/qclr_sdk_test.py [--corelib DIR] [--mdp DIR] [--interpret
 Setup, all in --work and from a local feed only (nuget.config clears every source; nothing comes from nuget.org):
 packs QClr.Sdk at a unique version (0.1.0-test.<timestamp>), so no cached SDK is used; packs a CoreLibrary-like
 package (lib/netnano1.0/mscorlib.*), a meta package depending on it for netnano1.0, a "net472 too" variant shaped
-like nanoFramework.CoreLibrary, and a package whose lib/netnano1.0 has a .dll and no .pe; pins the SDK in global.json
-(fixtures say Sdk="QClr.Sdk"); builds a baseline nfdebug.pe from tests/nfdebug/DebugTarget.cs the way
+like nanoFramework.CoreLibrary, a package whose lib/netnano1.0 has a .dll and no .pe, and a net10.0 package with
+portable, runtimes/unix/lib and runtimes/win/lib variants of one assembly (dotnet pack of a nuspec); pins the SDK in
+global.json (fixtures say Sdk="QClr.Sdk"); builds a baseline nfdebug.pe from tests/nfdebug/DebugTarget.cs the way
 tools/nf_debug_test.py does (net10.0 + NoStdLib, MDP by hand).
 
+Nothing here connects to a QNX target: the run and deploy checks stop at the response file or an MSBuild error.
+
 Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
-  pack             the package holds the SDK files, MDP (no .exe apphost) and the interpreter's native_assemblies.json;
-                   licence expression "MIT AND Unlicense"; every MDP file matches a NOTICE.md table row
+  pack             the package holds the SDK files, MDP (no .exe apphost), qclr-run and the interpreter's
+                   native_assemblies.json; licence expression "MIT AND Unlicense"; every MDP file and every third-party
+                   qclr-run file matches a NOTICE.md table row
   pack-refused     packing with a manifest that lacks QClr.Qnx fails with the SDK's message
   pack-dev-version packing with no -p:Version gives QClr.Sdk.<x.y.z>-dev.<UTC yyyyMMddHHmmss>.nupkg
   nano             netnano1.0 Exe: no warnings; nfdebug.pe identical to the baseline; .pdbx; mscorlib.pe/.pdbx beside it
   both             netnano1.0;net10.0 with the CoreLibrary reference conditioned on QClrRuntime: no warnings; the .pe
                    identical to the baseline; net10.0 has nfdebug.dll and runtimeconfig.json and no .pe
-  deployfiles-outer  QClrGetDeployFiles on the two-framework project's outer build returns its netnano1.0 .pe files
-  deployfiles-mono QClrGetDeployFiles on a net10.0-only project fails with QCLR1002
+  deployfiles-outer  QClrGetDeployFiles on the two-framework project's outer build merges both legs: the netnano1.0
+                   .pe files (TargetFramework netnano1.0, QClrRuntime nanoclr) and the net10.0 .dll and .pdb (net10.0,
+                   mono), each with its QClrRelativePath
+  deployfiles-mono QClrGetDeployFiles on a net10.0-only project (TargetFramework, and a one-item TargetFrameworks) returns
+                   the .dll, and the .pdb when built, tagged net10.0/mono
   root-props       nano and both under a copy of the repo's Directory.Build.props: no warnings, lock files written,
                    .pe identical; LangVersion 13.0 and Nullable disable for both frameworks despite preview/enable
   symbols          NETNANOFRAMEWORK and NANOFRAMEWORK_1_0 defined for netnano1.0 only
@@ -37,13 +44,38 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    that doesn't exist); QCLR1012 again with QClrSkipInterpreterCheck=true (it doesn't skip that);
                    these must succeed: a crafted QClr.Device.pe with the manifest's hash, the NFMRK1 fixture with
                    QClrSkipInterpreterCheck=true, and the NU1701 project with QClrAllowNetFrameworkPackages=true
-                   (NU1701 back to a warning)
+                   (NU1701 back to a warning);
+                   run and deploy (task 0011): QCLR1041 (QClrRunLocal=true on netnano1.0, -t:ComputeRunArguments),
+                   QCLR1045 (-t:QClrDeploy with a QClrRunTool that isn't an assembly, so `dotnet exec` fails without
+                   a canonical error line; no MSB3073; the deploy rsp starts deploy ... --deploy-dir), QCLR1046 (QClrDeployDir on a two-framework -t:QClrDeploy without -f), QCLR1047 (a QClrRunTool that
+                   doesn't exist, from -t:ComputeRunArguments and from -t:QClrDeploy)
+  deployfiles-mono-set  a netnano1.0;net10.0 App's net10.0 QClrGetDeployFiles: the app .dll/.pdb, a ProjectReference
+                   library's .dll, the app's own satellite (de/<App>.resources.dll), a CopyToOutputDirectory file at
+                   data/settings.txt, exactly one UnixAsset.dll (the runtimes/unix one, at the root; not the portable or
+                   win one), no .deps.json or .runtimeconfig.json, nothing else (the library's .pdb and satellite are
+                   allowed), every file existing and tagged net10.0/mono
+  deployfiles-mono-references  the library's .pdb and satellite (de/MonoLib.resources.dll), which the build copies,
+                   are in the set from QClrGetDeployFiles alone (what dotnet run's ComputeRunArguments sees) and from
+                   Build;QClrGetDeployFiles (what QClrDeploy sees), and the two sets are equal
+  run-arguments    -t:ComputeRunArguments on a netnano1.0 App (default QClrRunTool, the packed qclr-run.dll):
+                   RunCommand the dotnet host, RunArguments exec "<tool>" "@<rsp>" --; the rsp in obj/Debug/<tfm>/
+                   holds one argument per line (UTF-8, no BOM, LF): run, --runtime, --app-name, --target,
+                   --interpreter ({arch} kept), --targets-file, --env NAME=value with ';', '$', quotes and '\' verbatim,
+                   then each deploy file as <full path>|<relative path>
+  run-arguments-artifacts  the same under UseArtifactsOutput (absolute IntermediateOutputPath): the rsp is
+                   artifacts/obj/<project>/debug/qclr-run.rsp and lists artifacts/bin/<project>/debug/'s files
+  run-arguments-multi  the same on the two-framework App with -p:TargetFramework=netnano1.0 (QClrRunTool set to another
+                   existing file, --arch and -v added); with net10.0 the rsp says mono and lists the Mono set; with
+                   net10.0 and QClrRunLocal=true RunArguments doesn't name qclr-run
   projectref       App -> Lib ProjectReference: Lib's .pe/.pdbx in App's output; QClrGetDeployFiles returns exactly
                    mscorlib.pe, SpikeLib.pe and SpikeApp.pe there
   release          the same in Release, with Debug.WriteLine kept (DEBUG defined by the App)
+  publish          dotnet publish -c Release of that App: the publish folder holds every deploy file (SpikeApp.pe,
+                   SpikeLib.pe, mscorlib.pe) and SpikeApp.pdbx
   deployfiles-outer-projectref  a netnano1.0;net10.0 App with a nanoCLR-only ProjectReference to the Lib:
                    Build;QClrGetDeployFiles on the outer build returns mscorlib.pe, SpikeLib.pe and SpikeBothApp.pe from
-                   bin/Debug/netnano1.0; Lib's QClrMetadataProcessor appears once in the log (not built twice); no
+                   bin/Debug/netnano1.0 (netnano1.0/nanoclr) and SpikeBothApp.dll and .pdb from bin/Debug/net10.0
+                   (net10.0/mono); Lib's QClrMetadataProcessor appears once in the log (not built twice); no
                    _QClrDeployFilesFromOuterBuild
   incremental      a rebuild skips QClrMetadataProcessor for both projects and still runs QClrCheckInterpreter; after
                    deleting SpikeApp.pe, or only SpikeApp.pdbx, MDP runs for the App only and the file comes back
@@ -67,20 +99,31 @@ DEFAULT_INTERPRETER = REPO / "ext" / "nf-interpreter" / "build" / "posix-qnx-x86
 DEFAULT_WORK = Path(tempfile.gettempdir()) / "qclr-sdktest"
 MDP_DLL = "nanoFramework.Tools.MetadataProcessor.dll"
 MDP_IN_PACKAGE = "Sdk/tools/MetadataProcessor/"
+RUN_DLL = "qclr-run.dll"
+RUN_IN_PACKAGE = "Sdk/tools/QClr.Run/"
 MARKER_FILE = ".qclr-sdktest"  # --work is emptied only when it holds this (or is empty)
 NANO, NET = "netnano1.0", "net10.0"
 PKG_VERSION = "0.0.1"
 CORELIB_PKG, META_PKG, NET472_PKG, NOPE_PKG = ("QClr.Test.CoreLibrary", "QClr.Test.Meta", "QClr.Test.CoreLibraryNet472",
                                               "QClr.Test.NoPe")
 NOPE_ASSEMBLY = "QClr.SdkTest.NoPe"
+UNIX_PKG, UNIX_ASSEMBLY = "QClr.Test.UnixAsset", "UnixAsset"
+# the package's three UnixAsset.dll variants: the classlib's bytes plus a suffix, so each is recognisable
+UNIX_SUFFIX = {"lib": b"", "unix": b"QCLR-UNIX-ASSET", "win": b"QCLR-WIN-ASSET"}
 NANOCLR_ONLY = "'$(QClrRuntime)' == 'nanoclr'"
+MONO_ONLY = "'$(QClrRuntime)' == 'mono'"
+# a QClrRunEnvironment value that MSBuild or a shell would mangle: ';' (item separator), '$', both quotes, '\'
+ENV_NAME, ENV_VALUE = "QCLR_SDKTEST_ENV", "semi;colon $HOME 'single' \"double\" back\\slash"
+RUN_TARGET = "sdktest-target"
+MONO_REFERENCE_RELATED = ("MonoLib.pdb", "de/MonoLib.resources.dll")  # the ProjectReference's related files
 LICENSE = "MIT AND Unlicense"
 REFUSED_TEXT = "lacks QClr.Qnx or QClr.Device"
 # CLR_RECORD_ASSEMBLY (nanoCLR_Types.h): marker[8] at 0, nativeContractHash u32 at 0x14, stringTableVersion u16 at 0x22
 PE_MARKER, PE_HASH, PE_STRINGS = 0, 0x14, 0x22
 WARNING = re.compile(r":\s*warning\s*([A-Za-z]*[0-9]*)\s*:")
 ERROR_CODE = re.compile(r":\s*error\s*([A-Za-z]*[0-9]*)\s*:")
-EXPECTED = 33  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 18 errors.*, projectref, release,
+EXPECTED = 44  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
+#                deployfiles-mono-references, 3 run-arguments, projectref, release, publish,
 #                deployfiles-outer-projectref, incremental, clean
 
 MAIN_CS = """namespace QClr.SdkTest
@@ -147,6 +190,43 @@ namespace SpikeBothApp
     }
 }
 """ % APP_TEXT
+UNIX_ASSET_CS = """namespace UnixAsset
+{
+    public static class Asset
+    {
+        public static string Which => "portable";
+    }
+}
+"""
+MONO_LIB_CS = """namespace MonoLib
+{
+    public static class Greeter
+    {
+        public static string Greet(string name) => "hello " + name;
+    }
+}
+"""
+MULTI_CS = """namespace Multi
+{
+    public static class Program
+    {
+#if NETNANOFRAMEWORK
+        public static void Main() => System.Diagnostics.Debug.WriteLine("multi on nanoCLR");
+#else
+        public static void Main() => System.Console.WriteLine(MonoLib.Greeter.Greet("mono") + " " + UnixAsset.Asset.Which);
+#endif
+    }
+}
+"""
+RESX = """<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Hello" xml:space="preserve"><value>%s</value></data>
+</root>
+"""
 
 
 def fail(msg):
@@ -201,6 +281,7 @@ class Context:
                     **english, "NUGET_PACKAGES": str(self.packages)}
         self.runs = 0
         self.version = self.baseline = self.manifest = None
+        self.unix = self.mono_set = None  # UnixAsset.dll variants; the deployfiles-mono-set check's set
 
     def run(self, label, args, cwd, env=None):
         self.runs += 1
@@ -277,6 +358,24 @@ def norm(p):
 def deploy_files(r):
     """The Identity of each item QClrGetDeployFiles returned (-getTargetResult)."""
     return [i["Identity"] for i in r.json()["TargetResults"]["QClrGetDeployFiles"].get("Items", [])]
+
+
+def deploy_items(r):
+    """(normalised path, QClrRelativePath with '/', TargetFramework, QClrRuntime) of each QClrGetDeployFiles item,
+    sorted."""
+    return sorted((norm(i["Identity"]), i.get("QClrRelativePath", "").replace("\\", "/"), i.get("TargetFramework"),
+                   i.get("QClrRuntime")) for i in r.json()["TargetResults"]["QClrGetDeployFiles"].get("Items", []))
+
+
+def leg(folder, framework, names):
+    """The deploy_items entries expected for names in one framework's output folder."""
+    runtime = "nanoclr" if framework == NANO else "mono"
+    return [(norm(folder / n), n, framework, runtime) for n in names]
+
+
+def built_pdb(folder, name):
+    """[name.pdb] if the build left one: the Mono set holds the .pdb only when it exists."""
+    return [f"{name}.pdb"] if (folder / f"{name}.pdb").is_file() else []
 
 
 def target_runs(out, target):
@@ -425,6 +524,42 @@ def pack_nope(ctx):
     nupkg(ctx.feed, NOPE_PKG, [dependencies([CORELIB_PKG])], {f"lib/{NANO}/{NOPE_ASSEMBLY}.dll": dll})
 
 
+def pack_unix_asset(ctx):
+    """A net10.0 package with lib/, runtimes/unix/lib/ and runtimes/win/lib/ variants of UnixAsset.dll (the classlib's
+    bytes plus UNIX_SUFFIX's), packed by dotnet pack from a nuspec. Returns {variant: bytes}."""
+    lib = write_project(ctx.work / "unixasset", UNIX_ASSEMBLY, dict(TargetFramework=NET, ImplicitUsings="disable"),
+                        files={"Asset.cs": UNIX_ASSET_CS}, sdk="Microsoft.NET.Sdk")
+    r = ctx.build("unixasset-build", lib, "-c", "Release", verbosity="q")
+    dll = lib.parent / "bin" / "Release" / NET / f"{UNIX_ASSEMBLY}.dll"
+    if r.rc or not dll.is_file():
+        fail(f"{UNIX_ASSEMBLY} did not compile (log {r.log})")
+    folder = ctx.work / "unixasset-pkg"
+    variants = {k: dll.read_bytes() + suffix for k, suffix in UNIX_SUFFIX.items()}
+    for k, where in (("lib", f"lib/{NET}"), ("unix", f"runtimes/unix/lib/{NET}"), ("win", f"runtimes/win/lib/{NET}")):
+        (folder / where).mkdir(parents=True)
+        (folder / where / f"{UNIX_ASSEMBLY}.dll").write_bytes(variants[k])
+    package = ET.Element("package")
+    metadata = ET.SubElement(package, "metadata")
+    for k, v in (("id", UNIX_PKG), ("version", PKG_VERSION), ("authors", "qclr-sdktest"),
+                 ("description", "portable, runtimes/unix and runtimes/win variants of one assembly")):
+        ET.SubElement(metadata, k).text = v
+    files = ET.SubElement(package, "files")
+    for d in ("lib", "runtimes"):
+        ET.SubElement(files, "file", src=f"{d}\\**", target=d)
+    ET.indent(package)
+    (folder / f"{UNIX_PKG}.nuspec").write_text(xml(package), encoding="utf-8")
+    # NU5128: the nuspec has no dependency groups for lib/net10.0
+    pack = write_project(folder, "pack", dict(TargetFramework=NET, IncludeBuildOutput="false",
+                                              NuspecFile=f"{UNIX_PKG}.nuspec",
+                                              NuspecBasePath="$(MSBuildThisFileDirectory)", NoWarn="NU5128"),
+                         sdk="Microsoft.NET.Sdk")
+    r = ctx.run("unixasset-pack", ["dotnet", "pack", str(pack), "-nologo", "-tl:off", "-nodeReuse:false", "-o",
+                                   str(ctx.feed)], folder)
+    if r.rc or not (ctx.feed / f"{UNIX_PKG}.{PKG_VERSION}.nupkg").is_file():
+        fail(f"dotnet pack of {UNIX_PKG} failed (exit {r.rc}, log {r.log})")
+    return variants
+
+
 def read_manifest(path):
     data = json.loads(path.read_text(encoding="utf-8"))
     return {e["name"]: int(e["contractHash"], 16) for e in data.get("nativeAssemblies", [])}
@@ -465,7 +600,8 @@ def check_pack(ctx, nupkg_path):
     with zipfile.ZipFile(nupkg_path) as z:
         names = {n for n in z.namelist() if not n.endswith("/")}
         need = ["Sdk/Sdk.props", "Sdk/Sdk.targets", "Sdk/QClr.NanoClr.targets", "Sdk/native_assemblies.json",
-                MDP_IN_PACKAGE + MDP_DLL, "Sdk/ref/.NETnanoFramework/v1.0/RedistList/FrameworkList.xml", "NOTICE.md"]
+                MDP_IN_PACKAGE + MDP_DLL, "Sdk/ref/.NETnanoFramework/v1.0/RedistList/FrameworkList.xml", "NOTICE.md",
+                "Sdk/QClr.Mono.targets", RUN_IN_PACKAGE + RUN_DLL]
         problems += [f"{n} missing from the package" for n in need if n not in names]
         if "Sdk/native_assemblies.json" in names and \
                 z.read("Sdk/native_assemblies.json") != (ctx.a.interpreter_build / "native_assemblies.json").read_bytes():
@@ -489,13 +625,20 @@ def check_pack(ctx, nupkg_path):
     if notice.replace("\r\n", "\n") != NOTICE.read_text(encoding="utf-8").replace("\r\n", "\n"):
         problems.append("the package's NOTICE.md differs from src/QClr.Sdk/NOTICE.md")
     patterns = notice_patterns(notice)
-    tools = sorted(n[len(MDP_IN_PACKAGE):] for n in names if n.startswith(MDP_IN_PACKAGE))
-    uncovered = [t for t in tools if not any(fnmatch.fnmatchcase(t if "/" in p else t.rsplit("/", 1)[-1], p)
-                                             for p in patterns)]
+
+    def uncovered(prefix, own=()):
+        """Files under prefix, other than QCLR's own (glob patterns), that match no NOTICE.md pattern."""
+        tools = sorted(n[len(prefix):] for n in names if n.startswith(prefix))
+        return [t for t in tools if not any(fnmatch.fnmatchcase(t, o) for o in own) and
+                not any(fnmatch.fnmatchcase(t if "/" in p else t.rsplit("/", 1)[-1], p) for p in patterns)]
     if not patterns:
         problems.append("no file patterns found in NOTICE.md's table")
-    elif uncovered:
-        problems.append(f"MDP files with no NOTICE.md row: {uncovered}")
+    else:
+        if mdp := uncovered(MDP_IN_PACKAGE):
+            problems.append(f"MDP files with no NOTICE.md row: {mdp}")
+        # qclr-run.dll and its .deps.json/.runtimeconfig.json are QCLR's own (NOTICE.md's opening paragraph)
+        if run := uncovered(RUN_IN_PACKAGE, own=("qclr-run.*",)):
+            problems.append(f"qclr-run files with no NOTICE.md row: {run}")
     return problems
 
 
@@ -568,19 +711,22 @@ def both_outputs(ctx, proj):
 
 
 def check_deployfiles_outer(ctx):
+    """The outer build merges both legs' sets, each item tagged with its framework and runtime (both check built it)."""
     proj = ctx.plain / "Both" / "Both.csproj"
     r = ctx.msbuild("deployfiles-outer", proj, "-t:QClrGetDeployFiles", "-getTargetResult:QClrGetDeployFiles")
     if r.rc:
         return [f"QClrGetDeployFiles on the outer build failed (exit {r.rc}, errors {r.errors}, log {r.log})"]
-    got = deploy_files(r)
-    out = proj.parent / "bin" / "Debug" / NANO
-    if sorted(map(norm, got)) != sorted(norm(out / f) for f in ("mscorlib.pe", "nfdebug.pe")):
-        return [f"returned {got}, expected mscorlib.pe and nfdebug.pe in {out} (log {r.log})"]
+    bin_ = proj.parent / "bin" / "Debug"
+    want = sorted(leg(bin_ / NANO, NANO, ["mscorlib.pe", "nfdebug.pe"]) +
+                  leg(bin_ / NET, NET, ["nfdebug.dll", "nfdebug.pdb"]))
+    if (got := deploy_items(r)) != want:
+        return [f"returned {got}, expected {want} (log {r.log})"]
     return []
 
 
 def check_deployfiles_mono(ctx):
-    """A net10.0-only project, as TargetFramework (SymNet) and as a one-item TargetFrameworks."""
+    """A net10.0-only project, as TargetFramework (SymNet, built by the symbols check) and as a one-item
+    TargetFrameworks (MonoOnly, not built): the app's .dll, and its .pdb when the build left one."""
     problems = []
     plural = write_project(ctx.plain / "MonoOnly", "MonoOnly", dict(OutputType="Exe", TargetFrameworks=NET), [],
                            {"Program.cs": MAIN_CS})
@@ -591,14 +737,15 @@ def check_deployfiles_mono(ctx):
             continue
         r = ctx.msbuild("deployfiles-mono", proj, "-restore", "-t:QClrGetDeployFiles",
                         "-getTargetResult:QClrGetDeployFiles")
-        if not r.rc:
-            try:
-                got = deploy_files(r)
-            except (ValueError, KeyError) as e:
-                got = repr(e)
-            problems.append(f"{label}: QClrGetDeployFiles succeeded, returning {got} (log {r.log})")
-        elif r.errors != ["QCLR1002"]:
-            problems.append(f"{label}: error codes {r.errors}, expected [QCLR1002] (log {r.log})")
+        if r.rc:
+            problems.append(f"{label}: QClrGetDeployFiles failed (exit {r.rc}, errors {r.errors}, log {r.log})")
+            continue
+        out, name = proj.parent / "bin" / "Debug" / NET, proj.stem
+        want = sorted(leg(out, NET, [f"{name}.dll", *built_pdb(out, name)]))
+        if (got := deploy_items(r)) != want:
+            problems.append(f"{label}: returned {got}, expected {want} (log {r.log})")
+    if not (ctx.plain / "SymNet" / "bin" / "Debug" / NET / "SymNet.pdb").is_file():
+        problems.append("SymNet has no .pdb: the symbols check's build should have left one")
     return problems
 
 
@@ -795,6 +942,56 @@ def error_cases(ctx):
             problems, "the NFMRK1 fixture with QClrSkipInterpreterCheck=true", warnings=False)
         return problems
 
+    # run and deploy (task 0011): MSBuild's own errors, all before qclr-run would start. A qclr-run that doesn't exist
+    # and a targets file that doesn't exist keep any regression from reaching a real target.
+    no_tool = f"-p:QClrRunTool={ctx.work / 'missing' / RUN_DLL}"
+    no_targets = f"-p:QClrTargetsFile={ctx.work / 'missing' / 'targets.json'}"
+
+    def response_files(proj):
+        return sorted(str(p) for p in (proj.parent / "obj").rglob("qclr-*.rsp"))
+
+    def written_nothing(problems, proj):
+        if not problems and (rsp := response_files(proj)):
+            problems.append(f"a response file was written: {rsp}")
+        return problems
+
+    def run_local_nano():
+        proj = nano_fixture(ctx, "RunLocalNano")
+        return only(expect_error(ctx, "qclr1041", proj, "QCLR1041", ["QClrRunLocal"], "-t:ComputeRunArguments",
+                                 "-p:QClrRunLocal=true", no_targets))
+
+    def deploy_dir_multi():
+        proj = write_project(ctx.errors / "DeployDirMulti", "DeployDirMulti",
+                             dict(OutputType="Exe", TargetFrameworks=f"{NANO};{NET}"),
+                             [(NANOCLR_ONLY, [pkg(META_PKG)])], {"Program.cs": MAIN_CS})
+        return written_nothing(only(expect_error(ctx, "qclr1046", proj, "QCLR1046", ["pick one with -f"], "-t:QClrDeploy",
+                                                 "-p:QClrDeployDir=/tmp/qclr-sdktest", f"-p:QClrTarget={RUN_TARGET}",
+                                                 no_tool, no_targets)), proj)
+
+    def deploy_failed():
+        """A qclr-run that exits nonzero without a canonical error line (dotnet exec of a non-assembly): QCLR1045
+        alone, no MSB3073; the deploy rsp was written first."""
+        proj = nano_fixture(ctx, "DeployFailed")
+        targets = str(ctx.work / "missing" / "targets.json")
+        problems, r = expect_error(ctx, "qclr1045", proj, "QCLR1045", ["qclr-run deploy failed (exit"], "-t:QClrDeploy",
+                                   f"-p:QClrRunTool={fake_tool(ctx)}", f"-p:QClrTarget={RUN_TARGET}",
+                                   "-p:QClrDeployDir=/tmp/qclr-sdktest", f"-p:QClrTargetsFile={targets}")
+        rsp = proj.parent / "obj" / "Debug" / NANO / "qclr-deploy.rsp"
+        header = ["deploy", "--runtime", "nanoclr", "--app-name", "DeployFailed", "--target", RUN_TARGET,
+                  "--targets-file", targets, "--deploy-dir", "/tmp/qclr-sdktest"]
+        if not rsp.is_file():
+            problems.append(f"no {rsp}")
+        elif (lines := rsp.read_text(encoding="utf-8").split("\n"))[:len(header)] != header:
+            problems.append(f"the deploy rsp starts {lines[:len(header)]}, expected {header}")
+        return problems
+
+    def missing_tool(label, target):
+        def run():
+            proj = nano_fixture(ctx, "MissingRunTool")
+            return written_nothing(only(expect_error(ctx, label, proj, "QCLR1047", ["qclr-run not found at"], target,
+                                                     f"-p:QClrTarget={RUN_TARGET}", no_tool, no_targets)), proj)
+        return run
+
     return [
         ("errors.qclr1000", net472),
         ("errors.qclr1001", mismatch),
@@ -815,6 +1012,11 @@ def error_cases(ctx):
         ("errors.qclr1035", crafted("WrongHash", "System.Math", "QCLR1035", f"0x{math:08X}", hash_=math ^ 0xFFFFFFFF)),
         ("errors.device-ok", device_ok),
         ("errors.skip-check", skip_check),
+        ("errors.qclr1041", run_local_nano),
+        ("errors.qclr1045", deploy_failed),
+        ("errors.qclr1046", deploy_dir_multi),
+        ("errors.qclr1047", missing_tool("qclr1047", "-t:ComputeRunArguments")),
+        ("errors.qclr1047-deploy", missing_tool("qclr1047-deploy", "-t:QClrDeploy")),
     ]
 
 
@@ -862,7 +1064,7 @@ def check_release(ctx, lib, app):
 
 def check_deployfiles_outer_projectref(ctx, lib):
     """A two-framework App with a ProjectReference (nanoCLR only) to the netnano1.0 Lib: Build;QClrGetDeployFiles on
-    the outer build returns the netnano1.0 deploy set, and Lib is built once (no second build configuration)."""
+    the outer build returns both legs' deploy sets, and Lib is built once (no second build configuration)."""
     app = write_project(ctx.root / "AppBoth", "AppBoth",
                         dict(OutputType="Exe", TargetFrameworks=f"{NANO};{NET}", AssemblyName="SpikeBothApp"),
                         [(NANOCLR_ONLY, [pkg(META_PKG), ("ProjectReference", {"Include": str(lib)})])],
@@ -878,10 +1080,11 @@ def check_deployfiles_outer_projectref(ctx, lib):
         return [f"no detailed log at {detailed}"]
     log = detailed.read_text(encoding="utf-8", errors="replace")
     problems = []
-    out = app.parent / "bin" / "Debug" / NANO
-    got = deploy_files(r)
-    if sorted(map(norm, got)) != sorted(norm(out / f) for f in ("mscorlib.pe", "SpikeLib.pe", "SpikeBothApp.pe")):
-        problems.append(f"returned {got}, expected mscorlib.pe, SpikeLib.pe and SpikeBothApp.pe in {out} (log {r.log})")
+    bin_ = app.parent / "bin" / "Debug"
+    want = sorted(leg(bin_ / NANO, NANO, ["mscorlib.pe", "SpikeLib.pe", "SpikeBothApp.pe"]) +
+                  leg(bin_ / NET, NET, ["SpikeBothApp.dll", "SpikeBothApp.pdb"]))
+    if (got := deploy_items(r)) != want:
+        problems.append(f"returned {got}, expected {want} (log {r.log})")
     if (runs := target_runs(log, "QClrMetadataProcessor")).get("AppBoth.csproj") != ["ran"]:  # the log is complete
         problems.append(f"the App's QClrMetadataProcessor isn't in the detailed log once: {runs} ({detailed})")
     if len(lib_runs := runs.get("Lib.csproj", [])) != 1:
@@ -931,6 +1134,234 @@ def check_clean(ctx, lib, app):
     return [f"-t:Clean left {f.name}" for f in files if f.exists()]
 
 
+def check_publish(ctx, app):
+    """dotnet publish of the nanoCLR App holds the full deploy set and the App's .pdbx (the release check built it)."""
+    out, bin_ = ctx.work / "publish" / "App", app.parent / "bin" / "Release" / NANO
+    r = ctx.run("publish", ["dotnet", "publish", str(app), "-nologo", "-tl:off", "-nodeReuse:false", "-v:m", "-c",
+                            "Release", "-o", str(out)], app.parent)
+    problems = []
+    if not r.built(problems, "dotnet publish -c Release of the App"):
+        return problems
+    names = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
+    for n in ("SpikeApp.pe", "SpikeApp.pdbx", "SpikeLib.pe", "mscorlib.pe"):
+        if n not in names:
+            problems.append(f"no {n} in the publish folder (it has {names}, log {r.log})")
+        elif not same(out / n, bin_ / n):
+            problems.append(f"the published {n} differs from bin/Release/{NANO}'s")
+    return problems
+
+
+def fake_tool(ctx):
+    """An existing QClrRunTool that isn't an assembly: the hook checks only that it exists (QCLR1047), and
+    `dotnet exec` of it fails at once, before anything could connect to a target."""
+    tool = ctx.work / "fake-tool" / "qclr-run-fake.dll"
+    tool.parent.mkdir(exist_ok=True)
+    tool.write_bytes(b"not a real qclr-run\n")
+    return tool
+
+
+def env_item():
+    return ("QClrRunEnvironment", {"Include": ENV_NAME, "Value": ENV_VALUE})
+
+
+def multi_project(ctx):
+    """A netnano1.0;net10.0 App. Its Mono leg has a ProjectReference to a plain net10.0 library, the UnixAsset
+    package, a neutral and a German resx (a satellite) and a CopyToOutputDirectory file in a subfolder; both legs
+    have a QClrRunEnvironment item."""
+    lib = write_project(ctx.plain / "MonoLib", "MonoLib", dict(TargetFramework=NET, ImplicitUsings="disable"),
+                        files={"Greeter.cs": MONO_LIB_CS, "LibStrings.resx": RESX % "Hello",
+                               "LibStrings.de.resx": RESX % "Hallo"}, sdk="Microsoft.NET.Sdk")
+    folder = ctx.plain / "Multi"
+    (folder / "data").mkdir(parents=True)
+    (folder / "data" / "settings.txt").write_text("setting=1\n", encoding="utf-8")
+    return write_project(folder, "Multi", dict(OutputType="Exe", TargetFrameworks=f"{NANO};{NET}"), [
+        (None, [env_item()]),
+        (NANOCLR_ONLY, [pkg(META_PKG), ("EmbeddedResource", {"Remove": "*.resx"})]),
+        (MONO_ONLY, [pkg(UNIX_PKG), ("ProjectReference", {"Include": str(lib)}),
+                     ("None", {"Update": "data\\settings.txt", "CopyToOutputDirectory": "PreserveNewest"})])],
+        {"Program.cs": MULTI_CS, "Strings.resx": RESX % "Hello", "Strings.de.resx": RESX % "Hallo"})
+
+
+def check_deployfiles_mono_set(ctx, proj):
+    """The Mono leg's QClrGetDeployFiles after a build: exactly the files Mono needs, laid out as the app folder."""
+    problems = []
+    if not ctx.build("multi", proj).built(problems, "the two-framework App with the Mono extras"):
+        return problems
+    r = ctx.msbuild("deployfiles-mono-set", proj, f"-p:TargetFramework={NET}", "-t:QClrGetDeployFiles",
+                    "-getTargetResult:QClrGetDeployFiles")
+    if r.rc:
+        return [f"QClrGetDeployFiles for {NET} failed (exit {r.rc}, errors {r.errors}, log {r.log})"]
+    items = r.json()["TargetResults"]["QClrGetDeployFiles"].get("Items", [])
+    rel = sorted(i.get("QClrRelativePath", "").replace("\\", "/") for i in items)
+    out = proj.parent / "bin" / "Debug" / NET
+    # MonoLib's .pdb and satellite are deployfiles-mono-references' subject: allowed here, not required
+    want = sorted(["Multi.dll", "Multi.pdb", "MonoLib.dll", "de/Multi.resources.dll", "data/settings.txt",
+                   f"{UNIX_ASSEMBLY}.dll", *(n for n in MONO_REFERENCE_RELATED if n in rel)])
+    if rel != want:
+        problems.append(f"relative paths {rel}, expected {want} (log {r.log})")
+    if leaked := [n for n in rel if n.endswith((".deps.json", ".runtimeconfig.json"))]:
+        problems.append(f"the set holds {leaked}, which Mono doesn't read")
+    if untagged := [(i.get("QClrRelativePath"), i.get("TargetFramework"), i.get("QClrRuntime")) for i in items
+                    if (i.get("TargetFramework"), i.get("QClrRuntime")) != (NET, "mono")]:
+        problems.append(f"items not tagged {NET}/mono: {untagged}")
+    if missing := [i["Identity"] for i in items if not Path(i["Identity"]).is_file()]:
+        problems.append(f"files that don't exist: {missing}")
+    for i in items:  # the app's own files come from its output folder
+        r_path = i.get("QClrRelativePath", "").replace("\\", "/")
+        if r_path in ("Multi.dll", "Multi.pdb", "de/Multi.resources.dll") and norm(i["Identity"]) != norm(out / r_path):
+            problems.append(f"{r_path} comes from {i['Identity']}, not {out}")
+    assets = [i for i in items if Path(i["Identity"]).name.lower() == f"{UNIX_ASSEMBLY}.dll".lower()]
+    paths = [i["Identity"] for i in assets]
+    if len(assets) != 1:
+        problems.append(f"{len(assets)} {UNIX_ASSEMBLY}.dll items, expected one (the unix asset): {paths}")
+    for i in assets:
+        data = Path(i["Identity"]).read_bytes() if Path(i["Identity"]).is_file() else b""
+        which = next((k for k, v in ctx.unix.items() if v == data), "unknown")
+        if which != "unix":
+            problems.append(f"{UNIX_ASSEMBLY}.dll is the {which} variant ({i['Identity']}), expected runtimes/unix's")
+    if win := [i["Identity"] for i in items if "/runtimes/win/" in i["Identity"].replace("\\", "/").lower()]:
+        problems.append(f"runtimes/win assets in the set: {win}")
+    ctx.mono_set = sorted((norm(i["Identity"]), i.get("QClrRelativePath", "").replace("\\", "/")) for i in items)
+    return problems
+
+
+def check_deployfiles_mono_references(ctx, proj):
+    """A ProjectReference's .pdb and satellite (ReferenceCopyLocalPaths files, which the build copies) are in the Mono
+    set when QClrGetDeployFiles runs on its own, as dotnet run's ComputeRunArguments and the VS extension run it, and
+    that set equals the one from Build;QClrGetDeployFiles in one invocation, as QClrDeploy runs it. ResolveAssembly-
+    References finds related files and satellites only when BuildingProject is true (Microsoft.Common's
+    ResolveAssemblyReferencesFindRelatedFiles/-Satellites default), i.e. inside a Build."""
+    out = proj.parent / "bin" / "Debug" / NET
+    problems = [f"the build left no {n} in {out}" for n in MONO_REFERENCE_RELATED if not (out / n).is_file()]
+    sets = {}
+    for label, targets in (("alone", "QClrGetDeployFiles"), ("with-build", "Build;QClrGetDeployFiles")):
+        r = ctx.msbuild(f"deployfiles-mono-references-{label}", proj, f"-p:TargetFramework={NET}", f"-t:{targets}",
+                        "-getTargetResult:QClrGetDeployFiles")
+        if r.rc:
+            return problems + [f"-t:{targets} failed (exit {r.rc}, errors {r.errors}, log {r.log})"]
+        sets[label] = deploy_items(r)
+        rel = [item[1] for item in sets[label]]
+        if missing := [n for n in MONO_REFERENCE_RELATED if n not in rel]:
+            problems.append(f"-t:{targets}: {missing} missing from the set (log {r.log})")
+    if sets["alone"] != sets["with-build"]:
+        only = sorted(set(sets["with-build"]) ^ set(sets["alone"]))
+        problems.append(f"QClrGetDeployFiles alone and after Build differ: {only}")
+    return problems
+
+
+def run_hook_problems(ctx, label, proj, framework, tool, header, files, *extra, rsp=None):
+    """-t:ComputeRunArguments (nothing runs): RunCommand is the dotnet host, RunArguments is exec "<tool>" "@<rsp>" --,
+    and the rsp (default obj/Debug/<framework>/qclr-run.rsp) is UTF-8 without BOM, one argument per LF-ended line:
+    header, then a <full path>|<relative path> line for each of files ((normalised path, relative path) pairs, in any
+    order)."""
+    r = ctx.msbuild(label, proj, "-restore", "-t:ComputeRunArguments", "-getProperty:RunCommand",
+                    "-getProperty:RunArguments", "-getProperty:RunWorkingDirectory", *extra)
+    if r.rc:
+        return [f"{label}: -t:ComputeRunArguments failed (exit {r.rc}, errors {r.errors}, log {r.log})"]
+    problems = []
+    p = r.json()["Properties"]
+    rsp = rsp or proj.parent / "obj" / "Debug" / framework / "qclr-run.rsp"
+    if Path(p.get("RunCommand") or "x").stem.lower() != "dotnet":
+        problems.append(f"{label}: RunCommand is {p.get('RunCommand')!r}, not the dotnet host")
+    if not (m := re.fullmatch(r'exec "([^"]+)" "@([^"]+)" --', p.get("RunArguments") or "")):
+        problems.append(f'{label}: RunArguments is {p.get("RunArguments")!r}, expected exec "<tool>" "@<rsp>" --')
+    elif norm(m[1]) != norm(tool) or norm(m[2]) != norm(rsp):
+        problems.append(f"{label}: RunArguments names {m[1]} and {m[2]}, expected {tool} and {rsp}")
+    if norm(p.get("RunWorkingDirectory") or "x") != norm(proj.parent):
+        problems.append(f"{label}: RunWorkingDirectory is {p.get('RunWorkingDirectory')!r}, not the project's folder")
+    if not rsp.is_file():
+        return problems + [f"{label}: no {rsp}"]
+    raw = rsp.read_bytes()
+    if raw.startswith(b"\xef\xbb\xbf") or b"\r" in raw or not raw.endswith(b"\n"):
+        problems.append(f"{label}: {rsp} is not BOM-less text with LF line ends")
+    lines = raw.decode("utf-8", errors="replace").replace("\r", "")[:-1].split("\n")
+    if lines[:len(header)] != header:
+        problems.append(f"{label}: the rsp starts {lines[:len(header)]}, expected {header} ({rsp})")
+    file_lines = lines[len(header):]
+    if bare := [line for line in file_lines if "|" not in line]:
+        problems.append(f"{label}: file lines without |<relative path>: {bare}")
+    got = sorted((norm(path), relative.replace("\\", "/")) for path, _, relative in
+                 (line.partition("|") for line in file_lines))
+    if got != sorted(files):
+        problems.append(f"{label}: the rsp lists {got}, expected {sorted(files)} ({rsp})")
+    return problems
+
+
+def run_options(ctx):
+    """The -p: options every run-hook check passes, and the rsp lines they give (after --target)."""
+    interpreter = f"{ctx.work / 'interpreter' / 'posix-qnx-{arch}-ipc'}{os.sep}"
+    targets = str(ctx.work / "missing" / "targets.json")
+    return ([f"-p:QClrTarget={RUN_TARGET}", f"-p:QClrInterpreterBuild={interpreter}", f"-p:QClrTargetsFile={targets}"],
+            ["--interpreter", interpreter, "--targets-file", targets])
+
+
+def check_run_arguments(ctx):
+    """A single-targeted netnano1.0 App with the SDK's own qclr-run."""
+    proj = write_project(ctx.plain / "RunNano", "RunNano", dict(OutputType="Exe", TargetFramework=NANO),
+                         [(None, [pkg(META_PKG), env_item()])], {"Program.cs": MAIN_CS})
+    tool = ctx.packages / "qclr.sdk" / ctx.version.lower() / "Sdk" / "tools" / "QClr.Run" / RUN_DLL
+    options, lines = run_options(ctx)
+    header = ["run", "--runtime", "nanoclr", "--app-name", "RunNano", "--target", RUN_TARGET, *lines,
+              "--env", f"{ENV_NAME}={ENV_VALUE}"]
+    out = proj.parent / "bin" / "Debug" / NANO
+    files = [(norm(out / n), n) for n in ("mscorlib.pe", "RunNano.pe")]
+    problems = run_hook_problems(ctx, "run-arguments", proj, NANO, tool, header, files, *options)
+    if not tool.is_file():
+        problems.append(f"the default QClrRunTool, {tool}, isn't in the restored SDK")
+    return problems
+
+
+def check_run_arguments_artifacts(ctx):
+    """A netnano1.0 App under UseArtifactsOutput (a Directory.Build.props beside it), where IntermediateOutputPath is
+    absolute: the rsp goes to artifacts/obj/<project>/debug/."""
+    folder = ctx.plain / "RunArtifacts"
+    folder.mkdir(parents=True)
+    (folder / "Directory.Build.props").write_text(
+        "<Project>\n  <PropertyGroup>\n    <UseArtifactsOutput>true</UseArtifactsOutput>\n  </PropertyGroup>\n"
+        "</Project>\n", encoding="utf-8")
+    proj = write_project(folder, "RunArtifacts", dict(OutputType="Exe", TargetFramework=NANO),
+                         [(None, [pkg(META_PKG), env_item()])], {"Program.cs": MAIN_CS})
+    tool = ctx.packages / "qclr.sdk" / ctx.version.lower() / "Sdk" / "tools" / "QClr.Run" / RUN_DLL
+    options, lines = run_options(ctx)
+    header = ["run", "--runtime", "nanoclr", "--app-name", "RunArtifacts", "--target", RUN_TARGET, *lines,
+              "--env", f"{ENV_NAME}={ENV_VALUE}"]
+    out = folder / "artifacts" / "bin" / "RunArtifacts" / "debug"
+    return run_hook_problems(ctx, "run-arguments-artifacts", proj, NANO, tool, header,
+                             [(norm(out / n), n) for n in ("mscorlib.pe", "RunArtifacts.pe")], *options,
+                             rsp=folder / "artifacts" / "obj" / "RunArtifacts" / "debug" / "qclr-run.rsp")
+
+
+def check_run_arguments_multi(ctx, proj):
+    """The two-framework App with -p:TargetFramework, QClrRunTool set to another existing file, QClrArch and
+    QClrRunVerbose; then QClrRunLocal=true on net10.0 keeps the SDK's own run."""
+    tool = fake_tool(ctx)
+    options, lines = run_options(ctx)
+    options += [f"-p:QClrRunTool={tool}", "-p:QClrArch=aarch64", "-p:QClrRunVerbose=true"]
+
+    def header(runtime):
+        return ["run", "--runtime", runtime, "--app-name", "Multi", "--target", RUN_TARGET, "--arch", "aarch64",
+                *lines, "-v", "--env", f"{ENV_NAME}={ENV_VALUE}"]
+    out = proj.parent / "bin" / "Debug" / NANO
+    problems = run_hook_problems(ctx, f"run-arguments-{NANO}", proj, NANO, tool, header("nanoclr"),
+                                 [(norm(out / n), n) for n in ("mscorlib.pe", "Multi.pe")],
+                                 f"-p:TargetFramework={NANO}", *options)
+    if ctx.mono_set is None:
+        problems.append("no Mono deploy set from the deployfiles-mono-set check to compare with")
+    else:
+        problems += run_hook_problems(ctx, f"run-arguments-{NET}", proj, NET, tool, header("mono"), ctx.mono_set,
+                                      f"-p:TargetFramework={NET}", *options)
+    r = ctx.msbuild("run-arguments-local", proj, "-restore", "-t:ComputeRunArguments", "-getProperty:RunCommand",
+                    "-getProperty:RunArguments", f"-p:TargetFramework={NET}", "-p:QClrRunLocal=true", *options)
+    if r.rc:
+        problems.append(f"QClrRunLocal=true on {NET} failed (exit {r.rc}, errors {r.errors}, log {r.log})")
+    else:
+        p = r.json()["Properties"]
+        text = f"{p.get('RunCommand')} {p.get('RunArguments')}"
+        if "qclr-run.rsp" in text or tool.name in text:
+            problems.append(f"QClrRunLocal=true on {NET} still runs qclr-run: {text} (log {r.log})")
+    return problems
+
+
 def main():
     started = time.monotonic()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -959,6 +1390,7 @@ def main():
     write_config(ctx)
     build_baseline(ctx)
     pack_nope(ctx)
+    ctx.unix = pack_unix_asset(ctx)
     print(f"setup: QClr.Sdk {ctx.version}, baseline {ctx.baseline} ({ctx.baseline.stat().st_size} bytes), "
           f"{time.monotonic() - started:.0f} s", flush=True)
 
@@ -982,9 +1414,16 @@ def main():
     run("capability", check_capability, ctx)
     for name, func in error_cases(ctx):
         run(name, func)
+    multi = multi_project(ctx)
+    run("deployfiles-mono-set", check_deployfiles_mono_set, ctx, multi)
+    run("deployfiles-mono-references", check_deployfiles_mono_references, ctx, multi)  # after the build above
+    run("run-arguments", check_run_arguments, ctx)
+    run("run-arguments-artifacts", check_run_arguments_artifacts, ctx)
+    run("run-arguments-multi", check_run_arguments_multi, ctx, multi)  # uses deployfiles-mono-set's set
     lib, app = app_projects(ctx)
     run("projectref", check_projectref, ctx, lib, app)
     run("release", check_release, ctx, lib, app)
+    run("publish", check_publish, ctx, app)  # uses the release check's build
     run("deployfiles-outer-projectref", check_deployfiles_outer_projectref, ctx, lib)
     run("incremental", check_incremental, ctx, lib, app)
     run("clean", check_clean, ctx, lib, app)

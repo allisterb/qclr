@@ -11,7 +11,21 @@
          QClrSkipInterpreterCheck true skips the .pe compatibility check (for changing an assembly's natives).
          QClrAllowNetFrameworkPackages true keeps NU1701 a warning (see below).
 
-       QClrGetDeployFiles returns the .pe files to deploy; on a multi-targeted project it asks the netnano1.0 build. -->
+       Running and deploying on a QNX target over SSH (task 0011; qclr-run, shipped in tools/QClr.Run):
+         dotnet run [-f netnano1.0|net10.0]   builds, deploys and runs on the target, streaming its output.
+         dotnet build -t:QClrDeploy            deploys with a run.sh to start it, doesn't run it.
+         QClrTarget              target name in the per-user targets file (else QCLR_TARGET, else its default).
+         QClrArch                x86_64 or aarch64, overriding the target's.
+         QClrInterpreterBuild    posix nanoCLR build folder (bin/, lib/); {arch} in it becomes the architecture.
+         QClrRunEnvironment      items: Include="NAME" Value="value", environment variables for the program.
+         QClrRunVerbose          true shows qclr-run's progress and nanoCLR's startup output.
+         QClrRunLocal            true runs a net10.0 build on this PC instead (not possible for nanoCLR).
+         QClrDeployDir           absolute folder on the target for QClrDeploy (default <root>/apps/<name>-<runtime>).
+         QClrTargetsFile         another targets file.
+         QClrRunTool             qclr-run.dll (default: the SDK's).
+
+       QClrGetDeployFiles returns the files to deploy, each with QClrRelativePath, TargetFramework and QClrRuntime
+       metadata; on a multi-targeted project it asks each framework's build. -->
 
   <PropertyGroup>
     <_QClrRuntimeFromProject>$(QClrRuntime)</_QClrRuntimeFromProject>
@@ -31,6 +45,18 @@
          A project that does want a .NET Framework-only package in its Mono build sets
          QClrAllowNetFrameworkPackages to true. -->
     <WarningsAsErrors Condition="'$(QClrAllowNetFrameworkPackages)' != 'true'">$(WarningsAsErrors);NU1701</WarningsAsErrors>
+
+    <!-- imported by path inside the QCLR repository (ADR 0005 decision 6), recognised by the pack project beside Sdk/:
+         the repository's own builds of qclr-run and the interpreter -->
+    <_QClrInRepo Condition="Exists('$(MSBuildThisFileDirectory)..\QClr.Sdk.csproj')">true</_QClrInRepo>
+    <_QClrRepoRoot Condition="'$(_QClrInRepo)' == 'true'">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\..\'))</_QClrRepoRoot>
+    <QClrRunTool Condition="'$(QClrRunTool)' == '' and Exists('$(MSBuildThisFileDirectory)tools\QClr.Run\qclr-run.dll')">$(MSBuildThisFileDirectory)tools\QClr.Run\qclr-run.dll</QClrRunTool>
+    <QClrRunTool Condition="'$(QClrRunTool)' == '' and '$(_QClrInRepo)' == 'true' and Exists('$(_QClrRepoRoot)src\QClr.Run\bin\Release\net10.0\qclr-run.dll')">$(_QClrRepoRoot)src\QClr.Run\bin\Release\net10.0\qclr-run.dll</QClrRunTool>
+    <QClrRunTool Condition="'$(QClrRunTool)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)src\QClr.Run\bin\Debug\net10.0\qclr-run.dll</QClrRunTool>
+    <QClrRunTool Condition="'$(QClrRunTool)' == ''">$(MSBuildThisFileDirectory)tools\QClr.Run\qclr-run.dll</QClrRunTool>
+    <QClrInterpreterBuild Condition="'$(QClrInterpreterBuild)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)ext\nf-interpreter\build\posix-qnx-{arch}-ipc\</QClrInterpreterBuild>
+    <_QClrDotnet>$(DOTNET_HOST_PATH)</_QClrDotnet>
+    <_QClrDotnet Condition="'$(_QClrDotnet)' == ''">dotnet</_QClrDotnet>
   </PropertyGroup>
 
   <!-- nanoCLR: compile against the CoreLibrary package's mscorlib, no BCL. Set before Microsoft.NET.Sdk's targets. -->
@@ -72,12 +98,11 @@
            Text="QClrRuntime is '$(_QClrRuntimeFromProject)', but $(TargetFramework) builds for $(_QClrFrameworkRuntime). In a multi-targeted project QClrRuntime applies to every framework; leave it unset." />
   </Target>
 
-  <!-- QClrGetDeployFiles outside a nanoCLR build: the outer build of a multi-targeted project asks each framework's
-       build through _QClrInnerDeployFiles (with TargetFramework as the only extra property, so it reuses the
-       configuration the outer build's own dispatch uses, and its project references aren't built twice); a Mono
-       build has nothing to deploy this way, and asked directly that's QCLR1002. Both are defined before
-       QClr.NanoClr.targets is imported: a later definition of a target replaces an earlier one, so in a nanoCLR
-       build that file's win. -->
+  <!-- QClrGetDeployFiles in the outer build of a multi-targeted project: asks each framework's build through
+       _QClrInnerDeployFiles (with TargetFramework as the only extra property, so it reuses the configuration the outer
+       build's own dispatch uses, and its project references aren't built twice). Both are defined before the runtime
+       targets are imported: a later definition of a target replaces an earlier one, so in a framework's build those
+       files' win. -->
   <Target Name="_QClrInnerDeployFiles" Returns="@(QClrDeployFile)" />
 
   <Target Name="QClrGetDeployFiles" Returns="@(QClrDeployFile)">
@@ -89,8 +114,142 @@
       <Output TaskParameter="TargetOutputs" ItemName="QClrDeployFile" />
     </MSBuild>
     <Error Condition="'@(QClrDeployFile)' == ''" Code="QCLR1002"
-           Text="QClrGetDeployFiles: $(MSBuildProjectName) has no nanoCLR framework (netnano1.0), so nothing to deploy." />
+           Text="QClrGetDeployFiles: $(MSBuildProjectName) has nothing to deploy in any of its frameworks." />
   </Target>
 
+  <!-- dotnet run: after the build, qclr-run deploys and runs the program on the QNX target. Its arguments go in a
+       response file (one per line, written by a task, so MSBuild never splits a value on ';' or escapes it); the
+       program's own arguments follow the double-dash separator at the end of RunArguments. -->
+  <Target Name="QClrComputeRunArguments" AfterTargets="ComputeRunArguments" DependsOnTargets="QClrGetDeployFiles"
+          Condition="'$(TargetFramework)' != '' and ('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe') and '$(QClrRunLocal)' != 'true'">
+    <Error Condition="!Exists('$(QClrRunTool)')" Code="QCLR1047"
+           Text="qclr-run not found at '$(QClrRunTool)'. Set QClrRunTool to qclr-run.dll (src/QClr.Run's build output inside the QCLR repository)." />
+    <PropertyGroup>
+      <!-- NormalizePath: IntermediateOutputPath is absolute with UseArtifactsOutput -->
+      <_QClrRunResponseFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-run.rsp'))</_QClrRunResponseFile>
+    </PropertyGroup>
+    <QClrWriteResponseFile File="$(_QClrRunResponseFile)" Command="run" Runtime="$(QClrRuntime)" AppName="$(AssemblyName)"
+                           Target="$(QClrTarget)" Arch="$(QClrArch)" InterpreterBuild="$(QClrInterpreterBuild)"
+                           TargetsFile="$(QClrTargetsFile)" Verbose="$(QClrRunVerbose)" Environment="@(QClrRunEnvironment)"
+                           Files="@(QClrDeployFile)" />
+    <PropertyGroup>
+      <RunCommand>$(_QClrDotnet)</RunCommand>
+      <RunArguments>exec "$(QClrRunTool)" "@$(_QClrRunResponseFile)" --</RunArguments>
+      <RunWorkingDirectory>$(MSBuildProjectDirectory)</RunWorkingDirectory>
+    </PropertyGroup>
+  </Target>
+
+  <Target Name="QClrCheckRunLocal" AfterTargets="ComputeRunArguments"
+          Condition="'$(QClrRunLocal)' == 'true' and '$(QClrRuntime)' == 'nanoclr'">
+    <Error Code="QCLR1041" Text="QClrRunLocal: nanoCLR programs run only on a QNX target; leave QClrRunLocal unset, or run the net10.0 framework." />
+  </Target>
+
+  <!-- dotnet build -t:QClrDeploy: deploys each framework's build (or the one -f names) without running it -->
+  <Target Name="QClrDeploy" DependsOnTargets="_QClrDeployFrameworks;_QClrCheckDeployable;_QClrDeployOne" />
+
+  <!-- before the build: only a program can be deployed -->
+  <Target Name="_QClrCheckDeployable" Condition="'$(TargetFramework)' != ''">
+    <Error Condition="'$(OutputType)' != 'Exe' and '$(OutputType)' != 'WinExe'" Code="QCLR1048"
+           Text="QClrDeploy deploys programs; $(MSBuildProjectName) is a library (OutputType $(OutputType)). Deploy the program that references it." />
+  </Target>
+
+  <Target Name="_QClrDeployFrameworks" Condition="'$(TargetFramework)' == ''">
+    <ItemGroup>
+      <_QClrDeployFramework Include="$(TargetFrameworks)" />
+    </ItemGroup>
+    <Error Condition="'$(QClrDeployDir)' != '' and '@(_QClrDeployFramework->Count())' &gt; 1" Code="QCLR1046"
+           Text="QClrDeployDir with several frameworks would deploy them all to one folder: pick one with -f." />
+    <MSBuild Condition="'@(_QClrDeployFramework)' != ''" Projects="$(MSBuildProjectFullPath)" Targets="QClrDeploy"
+             Properties="TargetFramework=%(_QClrDeployFramework.Identity)" />
+  </Target>
+
+  <Target Name="_QClrDeployOne" Condition="'$(TargetFramework)' != ''" DependsOnTargets="Build;QClrGetDeployFiles">
+    <Error Condition="!Exists('$(QClrRunTool)')" Code="QCLR1047"
+           Text="qclr-run not found at '$(QClrRunTool)'. Set QClrRunTool to qclr-run.dll (src/QClr.Run's build output inside the QCLR repository)." />
+    <PropertyGroup>
+      <_QClrDeployResponseFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-deploy.rsp'))</_QClrDeployResponseFile>
+    </PropertyGroup>
+    <QClrWriteResponseFile File="$(_QClrDeployResponseFile)" Command="deploy" Runtime="$(QClrRuntime)" AppName="$(AssemblyName)"
+                           Target="$(QClrTarget)" Arch="$(QClrArch)" InterpreterBuild="$(QClrInterpreterBuild)"
+                           TargetsFile="$(QClrTargetsFile)" Verbose="$(QClrRunVerbose)" Environment="@(QClrRunEnvironment)"
+                           DeployDir="$(QClrDeployDir)" Files="@(QClrDeployFile)" />
+    <!-- qclr-run prints its errors in MSBuild's canonical form, so they are the build's errors; IgnoreExitCode keeps
+         Exec from adding MSB3073 on top, and QCLR1045 covers only a failure that printed no error line -->
+    <Exec Command="&quot;$(_QClrDotnet)&quot; exec &quot;$(QClrRunTool)&quot; &quot;@$(_QClrDeployResponseFile)&quot;"
+          IgnoreExitCode="true" StandardOutputImportance="high" StandardErrorImportance="high" EchoOff="true" ConsoleToMSBuild="true">
+      <Output TaskParameter="ExitCode" PropertyName="_QClrDeployExit" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_QClrDeployOutput" />
+    </Exec>
+    <PropertyGroup>
+      <_QClrDeployText>@(_QClrDeployOutput, '%0a')</_QClrDeployText>
+    </PropertyGroup>
+    <Error Condition="'$(_QClrDeployExit)' != '0' and !$(_QClrDeployText.Contains('qclr-run : error'))" Code="QCLR1045"
+           Text="qclr-run deploy failed (exit $(_QClrDeployExit))." />
+  </Target>
+
+  <UsingTask TaskName="QClrWriteResponseFile" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <File ParameterType="System.String" Required="true" />
+      <Command ParameterType="System.String" Required="true" />
+      <Runtime ParameterType="System.String" Required="true" />
+      <AppName ParameterType="System.String" Required="true" />
+      <Target ParameterType="System.String" />
+      <Arch ParameterType="System.String" />
+      <InterpreterBuild ParameterType="System.String" />
+      <TargetsFile ParameterType="System.String" />
+      <Verbose ParameterType="System.String" />
+      <DeployDir ParameterType="System.String" />
+      <Environment ParameterType="Microsoft.Build.Framework.ITaskItem[]" />
+      <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        // One argument per line: a line can't hold a newline
+        var lines = new List<string> { Command, "--runtime", Runtime, "--app-name", AppName };
+        Action<string, string> option = (name, value) => { if (!string.IsNullOrEmpty(value)) { lines.Add(name); lines.Add(value); } };
+        option("--target", Target);
+        option("--arch", Arch);
+        option("--interpreter", InterpreterBuild);
+        option("--targets-file", TargetsFile);
+        option("--deploy-dir", DeployDir);
+        if (string.Equals(Verbose, "true", StringComparison.OrdinalIgnoreCase)) lines.Add("-v");
+        foreach (var e in Environment ?? new Microsoft.Build.Framework.ITaskItem[0])
+        {
+            if (e.ItemSpec.Contains("="))
+            {
+                Log.LogError(null, "QCLR1043", null, File, 0, 0, 0, 0, "QClrRunEnvironment '" + e.ItemSpec + "': write Include=\"NAME\" Value=\"value\", not NAME=value.");
+                continue;
+            }
+            lines.Add("--env");
+            lines.Add(e.ItemSpec + "=" + e.GetMetadata("Value"));
+        }
+        foreach (var f in Files)
+        {
+            var relative = f.GetMetadata("QClrRelativePath");
+            lines.Add(f.GetMetadata("FullPath") + (relative.Length > 0 ? "|" + relative : ""));
+        }
+        foreach (var line in lines)
+        {
+            if (line.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
+            {
+                Log.LogError(null, "QCLR1043", null, File, 0, 0, 0, 0, "A qclr-run argument contains a newline or NUL: " + line.Replace("\r", "\\r").Replace("\n", "\\n"));
+            }
+        }
+        if (!Log.HasLoggedErrors)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(File)));
+            System.IO.File.WriteAllText(File, string.Join("\n", lines) + "\n", new UTF8Encoding(false));
+        }
+        // RoslynCodeTaskFactory ends the fragment with "return !Log.HasLoggedErrors;"
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
   <Import Project="QClr.NanoClr.targets" Condition="'$(QClrRuntime)' == 'nanoclr'" />
+  <Import Project="QClr.Mono.targets" Condition="'$(QClrRuntime)' == 'mono'" />
 </Project>

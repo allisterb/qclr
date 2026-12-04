@@ -34,12 +34,7 @@ public sealed class Arguments
     public static Arguments Parse(IEnumerable<string> args, params string[] flagNames)
     {
         var list = args.ToList();
-        if (list is [var first, ..] && first.StartsWith('@'))
-        {
-            var path = first[1..];
-            if (!File.Exists(path)) throw new ToolException($"response file '{path}' doesn't exist");
-            list = [.. File.ReadAllLines(path).Where(l => l.Length > 0), .. list.Skip(1)];
-        }
+        if (list is [var first, ..] && first.StartsWith('@')) list = [.. ReadResponseFile(first[1..]), .. list.Skip(1)];
         var split = list.IndexOf("--");
         var (own, program) = split < 0 ? (list, new List<string>()) : (list[..split], list[(split + 1)..]);
         var positional = new List<string>();
@@ -59,6 +54,11 @@ public sealed class Arguments
         }
         return new(positional, options, flags, program);
     }
+
+    /// <summary>A response file's arguments: one per line, read verbatim (UTF-8), empty lines skipped.</summary>
+    public static IReadOnlyList<string> ReadResponseFile(string path) =>
+        File.Exists(path) ? File.ReadAllLines(path).Select(l => l.TrimEnd('\r')).Where(l => l.Length > 0).ToList()
+                          : throw new ToolException($"response file '{path}' doesn't exist");
 
     public string? Option(string name) => options.TryGetValue(name, out var v) ? v[^1] : null;
 

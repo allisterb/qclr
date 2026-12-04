@@ -29,8 +29,6 @@
     <Error Condition="!Exists('$(QClrMetadataProcessor)')" Code="QCLR1010"
            Text="MetadataProcessor not found at '$(QClrMetadataProcessor)'. Set QClrMetadataProcessor to nanoFramework.Tools.MetadataProcessor.dll." />
     <PropertyGroup>
-      <_QClrDotnet>$(DOTNET_HOST_PATH)</_QClrDotnet>
-      <_QClrDotnet Condition="'$(_QClrDotnet)' == ''">dotnet</_QClrDotnet>
       <_QClrLoadHints>@(ReferencePath->'-loadHints %(Filename) &quot;%(FullPath)&quot;', ' ')</_QClrLoadHints>
     </PropertyGroup>
     <!-- a stale .pe must not survive a failed run -->
@@ -62,6 +60,16 @@
       <_QClrCopyLocalPe Include="@(ReferenceCopyLocalPaths)" Condition="'%(Extension)' == '.pe'" />
       <_QClrAssemblyWithoutPe Include="@(_QClrCopyLocalAssembly)" />
       <_QClrAssemblyWithoutPe Remove="@(_QClrCopyLocalPe)" MatchOnMetadata="Filename" />
+      <!-- where each goes on the target, and which build it came from (a multi-targeted outer build merges them) -->
+      <QClrDeployFile QClrRelativePath="%(Filename)%(Extension)" TargetFramework="$(TargetFramework)" QClrRuntime="$(QClrRuntime)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- dotnet publish: the app's own .pe and .pdbx (the references' .pe files are copy-local, so already published) -->
+  <Target Name="QClrPublishPeFiles" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(TargetFramework)' != ''">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="$(TargetDir)$(TargetName).pe" RelativePath="$(TargetName).pe" CopyToPublishDirectory="PreserveNewest" />
+      <ResolvedFileToPublish Include="$(TargetDir)$(TargetName).pdbx" RelativePath="$(TargetName).pdbx" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
   </Target>
 

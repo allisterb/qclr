@@ -1,0 +1,44 @@
+<Project>
+  <!-- QClr.Sdk, Mono (net10.0): the files to deploy to a QNX target (task 0011, "SDK integration"). Mono reads no
+       .deps.json or .runtimeconfig.json, so the deploy set is the assemblies and content laid out as the app folder:
+       - the app's .dll and .pdb;
+       - copy-local .dll/.pdb files, satellite assemblies in their culture folders;
+       - CopyToOutputDirectory items at their relative paths;
+       - runtimes/unix/lib managed assets in place of the portable assembly of the same name (QNX is a Unix, and
+         without deps.json Mono would load the portable one); other runtimes/ assets (Windows, native) are left out. -->
+
+  <!-- BuildOnlySettings: outside a Build, ResolveAssemblyReferences skips references' related files and satellites
+       (they key on BuildingProject), so dotnet run's query would miss a referenced project's .pdb and de/ resources.
+       PrepareResourceNames assigns the resources' cultures, which ComputeIntermediateSatelliteAssemblies reads. -->
+  <Target Name="QClrGetDeployFiles"
+          DependsOnTargets="BuildOnlySettings;ResolveReferences;PrepareResourceNames;ComputeIntermediateSatelliteAssemblies;GetCopyToOutputDirectoryItems"
+          Returns="@(QClrDeployFile)">
+    <ItemGroup>
+      <QClrDeployFile Include="$(TargetDir)$(TargetFileName)" QClrRelativePath="$(TargetFileName)" />
+      <QClrDeployFile Include="$(TargetDir)$(TargetName).pdb" QClrRelativePath="$(TargetName).pdb" Condition="Exists('$(TargetDir)$(TargetName).pdb')" />
+      <!-- the app's own satellite assemblies (<culture>\<name>.resources.dll) -->
+      <_QClrOwnSatellite Include="@(IntermediateSatelliteAssembliesWithTargetPath->'$(TargetDir)%(TargetPath)')" />
+      <QClrDeployFile Include="@(_QClrOwnSatellite)" QClrRelativePath="%(_QClrOwnSatellite.TargetPath)" />
+
+      <!-- RuntimeTargetsCopyLocalItems are the runtimes/<rid>/ assets, also listed in ReferenceCopyLocalPaths -->
+      <_QClrMonoCopyLocal Include="@(ReferenceCopyLocalPaths)" Condition="'%(Extension)' == '.dll' or '%(Extension)' == '.pdb'" />
+      <_QClrMonoCopyLocal Remove="@(RuntimeTargetsCopyLocalItems)" />
+      <_QClrUnixAsset Include="@(RuntimeTargetsCopyLocalItems)" Condition="'%(RuntimeTargetsCopyLocalItems.AssetType)' == 'runtime' and '%(RuntimeTargetsCopyLocalItems.RuntimeIdentifier)' == 'unix'" />
+      <_QClrMonoCopyLocal Remove="@(_QClrUnixAsset)" MatchOnMetadata="Filename;Extension" />
+
+      <QClrDeployFile Include="@(_QClrMonoCopyLocal)" QClrRelativePath="%(_QClrMonoCopyLocal.DestinationSubDirectory)%(_QClrMonoCopyLocal.Filename)%(_QClrMonoCopyLocal.Extension)" />
+      <QClrDeployFile Include="@(_QClrUnixAsset)" QClrRelativePath="%(_QClrUnixAsset.Filename)%(_QClrUnixAsset.Extension)" />
+      <!-- the copy-to-output list includes the app's .deps.json and .runtimeconfig.json, which Mono doesn't read -->
+      <_QClrNotForMono Include="deps" TargetPath="$(TargetName).deps.json" />
+      <_QClrNotForMono Include="runtimeconfig" TargetPath="$(TargetName).runtimeconfig.json" />
+      <_QClrCopyToOutput Include="@(AllItemsFullPathWithTargetPath)" />
+      <_QClrCopyToOutput Remove="@(_QClrNotForMono)" MatchOnMetadata="TargetPath" />
+      <QClrDeployFile Include="@(_QClrCopyToOutput)" QClrRelativePath="%(_QClrCopyToOutput.TargetPath)" />
+
+      <QClrDeployFile TargetFramework="$(TargetFramework)" QClrRuntime="$(QClrRuntime)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- what the outer build of a multi-targeted project asks for (Sdk.targets) -->
+  <Target Name="_QClrInnerDeployFiles" DependsOnTargets="QClrGetDeployFiles" Returns="@(QClrDeployFile)" />
+</Project>

@@ -31,16 +31,60 @@ public sealed class Runner
     #endregion
 
     #region Methods
-    /// <summary>The nanoCLR command line: the PID line, then the runner by absolute path with every <c>.pe</c>, mscorlib first.</summary>
-    public static string NanoClrCommand(string app, string runtime, IEnumerable<DeployFile> appFiles, IEnumerable<KeyValuePair<string, string>> environment)
+    /// <summary>The nanoCLR command line: the PID line, then <see cref="NanoClrExec"/>.</summary>
+    public static string NanoClrCommand(string app, string runtime, IEnumerable<DeployFile> appFiles, IEnumerable<KeyValuePair<string, string>> environment) =>
+        $"cd {RemoteShell.Quote(app)} && echo QCLRPID=$$ && {NanoClrExec(app, runtime, appFiles, environment)}";
+
+    /// <summary>Execs the runner by absolute path with every <c>.pe</c>, mscorlib first.</summary>
+    public static string NanoClrExec(string app, string runtime, IEnumerable<DeployFile> appFiles, IEnumerable<KeyValuePair<string, string>> environment)
     {
         var pes = appFiles.Where(f => f.Relative.EndsWith(".pe", StringComparison.OrdinalIgnoreCase))
                           .OrderBy(f => f.Relative.Equals("mscorlib.pe", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
                           .Select(f => RemoteShell.Join(app, f.Relative));
         var env = environment.Prepend(new("LD_LIBRARY_PATH", RemoteShell.Join(runtime, "lib")))
                              .Select(e => $"{e.Key}={RemoteShell.Quote(e.Value)}");
-        return $"cd {RemoteShell.Quote(app)} && echo QCLRPID=$$ && exec env {string.Join(' ', env)} " +
-               $"{RemoteShell.Quote(RemoteShell.Join(runtime, NanoClrRunner))} {RemoteShell.QuoteAll(pes)}";
+        return $"exec env {string.Join(' ', env)} {RemoteShell.Quote(RemoteShell.Join(runtime, NanoClrRunner))} {RemoteShell.QuoteAll(pes)}";
+    }
+
+    /// <summary>The <c>run.sh</c> a deploy writes: it starts the app as <c>qclr-run run</c> does, for boot scripts.</summary>
+    public static string StartScript(string appName, string app, string runtime, IEnumerable<DeployFile> appFiles, IEnumerable<KeyValuePair<string, string>> environment) =>
+        $"#!/bin/sh\n# Starts {appName} on nanoCLR. Written by qclr-run deploy; a redeploy rewrites it.\n" +
+        $"cd {RemoteShell.Quote(app)} || exit 1\n{NanoClrExec(app, runtime, appFiles, environment)}\n";
+
+    /// <summary>
+    /// Uploads the runtime and the app (to <c>apps/&lt;name&gt;-nanoclr</c>, or <paramref name="deployFolder"/>, checked
+    /// like a root) and writes its <c>run.sh</c> and <c>deployed</c> line; doesn't run it. Returns the folder.
+    /// </summary>
+    public string Deploy(string physicalRoot, RunRequest request, string? deployFolder, CancellationToken cancel = default)
+    {
+        if (request.Runtime != "nanoclr") throw new ToolException("Mono deploys come with task 0011 step 3");
+        // the root's own folders hold apps, runtimes and bookkeeping that clean and pruning delete: checked on the path
+        // as given before the folder is created, then physically
+        bool Inside(string path, string root) => path == root || path.StartsWith(root.TrimEnd('/') + "/", StringComparison.Ordinal);
+        ToolException InsideRoot() => new($"QClrDeployDir {deployFolder} is inside the target's QCLR root {session.Target.Root}; choose a folder outside it, or leave QClrDeployDir unset");
+        if (deployFolder is not null && Inside(deployFolder, session.Target.Root)) throw InsideRoot();
+        var folder = deployFolder is null ? null : session.EnsureSafeFolder(deployFolder);
+        if (folder is not null && Inside(folder, physicalRoot)) throw InsideRoot();
+        var deployer = new Deployer(session, physicalRoot, log);
+        using (TargetLock.Acquire(session, physicalRoot, log, cancel: cancel))
+        {
+            var app = folder ?? deployer.AppFolder($"{request.AppName}-nanoclr");
+            var runtime = deployer.EnsureRuntime("nanoclr", request.Arch, request.RuntimeFiles, forFolder: app);
+            cancel.ThrowIfCancellationRequested();
+            if (folder is null) deployer.UploadApp($"{request.AppName}-nanoclr", request.AppFiles);
+            else deployer.UploadTo(folder, request.AppFiles);
+            cancel.ThrowIfCancellationRequested();
+            WriteStartScript(deployer, request, app, runtime);
+            log($"uploaded {deployer.UploadedBytes / 1024} KiB");
+            return app;
+        }
+    }
+
+    // run.sh and the deployed line, together: run.sh names the runtime folder the line keeps from being pruned
+    private void WriteStartScript(Deployer deployer, RunRequest request, string app, string runtime)
+    {
+        session.WriteText(RemoteShell.Join(app, "run.sh"), StartScript(request.AppName, app, runtime, request.AppFiles, request.Environment), 700);
+        deployer.RecordDeployed(runtime[(runtime.LastIndexOf('/') + 1)..], app);
     }
 
     /// <summary>The tool's exit code for a finished run (task 0011, "Exit codes").</summary>
@@ -61,9 +105,13 @@ public sealed class Runner
             var deployer = new Deployer(session, physicalRoot, log);
             using (TargetLock.Acquire(session, physicalRoot, log, cancel: cancel.Token))
             {
-                var runtime = deployer.EnsureRuntime("nanoclr", request.Arch, request.RuntimeFiles);
+                var folder = deployer.AppFolder($"{request.AppName}-nanoclr");
+                var deployed = deployer.Deployed().Any(d => d.Folder == folder);
+                var runtime = deployer.EnsureRuntime("nanoclr", request.Arch, request.RuntimeFiles, forFolder: deployed ? folder : null);
                 cancel.Token.ThrowIfCancellationRequested();
                 var app = deployer.UploadApp($"{request.AppName}-nanoclr", request.AppFiles);
+                // a QClrDeploy'ed app in the same folder: its run.sh must start what was just uploaded
+                if (deployed) WriteStartScript(deployer, request, app, runtime);
                 log($"uploaded {deployer.UploadedBytes / 1024} KiB");
                 cancel.Token.ThrowIfCancellationRequested();
                 if (deployer.ReadRun(app) is { } previous && previous.IsLive(session))
