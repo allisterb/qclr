@@ -1,0 +1,161 @@
+namespace QClr.Run;
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+/// <summary>A QNX target reached over SSH (task 0011, "Targets").</summary>
+public sealed record Target(string Name, string Host, int Port, string User, string Identity, string? KnownHosts, string Arch,
+                            string Root, bool IsDefault)
+{
+    #region Properties
+    public static IReadOnlyList<string> Architectures { get; } = ["x86_64", "aarch64"];
+
+    /// <summary>The known_hosts file: the target's own, or <c>~/.ssh/known_hosts</c>.</summary>
+    public string KnownHostsFile => TargetStore.ExpandHome(KnownHosts ?? "~/.ssh/known_hosts");
+
+    public string IdentityFile => TargetStore.ExpandHome(Identity);
+    #endregion
+
+    #region Methods
+    /// <summary>Checks every field, throwing <see cref="ToolException"/> on the first bad one.</summary>
+    public Target Validated()
+    {
+        RemoteShell.Name(Name, "target name");
+        if (Uri.CheckHostName(Host) == UriHostNameType.Unknown) throw new ToolException($"target '{Name}': '{Host}' is not a host name or address");
+        if (Port is < 1 or > 65535) throw new ToolException($"target '{Name}': port {Port} is not 1-65535");
+        RemoteShell.Name(User, $"target '{Name}': user");
+        if (!Architectures.Contains(Arch)) throw new ToolException($"target '{Name}': architecture '{Arch}' is not one of {string.Join(", ", Architectures)}");
+        RemoteShell.AbsolutePath(Root, $"target '{Name}': root");
+        return string.IsNullOrWhiteSpace(Identity) ? throw new ToolException($"target '{Name}' has no identity file") : this;
+    }
+    #endregion
+}
+
+/// <summary>
+/// The per-user targets file, shared with the QCLR VS extension: <c>%APPDATA%\QClr\targets.json</c> on Windows,
+/// <c>~/.config/qclr/targets.json</c> elsewhere, or <c>QCLR_TARGETS_FILE</c>. Properties the tool doesn't know (the
+/// extension's <c>debug</c> object) survive a rewrite. Writes go to a temp file and are renamed into place.
+/// </summary>
+public sealed class TargetStore
+{
+    #region Constructors
+    private TargetStore(string path, JsonObject document)
+    {
+        Path = path;
+        this.document = document;
+    }
+    #endregion
+
+    #region Properties
+    public string Path { get; }
+
+    public static string DefaultPath =>
+        Environment.GetEnvironmentVariable("QCLR_TARGETS_FILE") is { Length: > 0 } overridden ? overridden
+        : OperatingSystem.IsWindows() ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "QClr", "targets.json")
+        : ExpandHome("~/.config/qclr/targets.json");
+
+    public IReadOnlyList<Target> Targets => TargetNodes.Select(ToTarget).ToList();
+
+    private JsonArray TargetNodes => document["targets"] as JsonArray ?? throw new ToolException($"{Path}: 'targets' is not an array");
+    #endregion
+
+    #region Methods
+    public static TargetStore Load(string? path = null)
+    {
+        path ??= DefaultPath;
+        if (!File.Exists(path)) return new(path, new JsonObject { ["version"] = 1, ["targets"] = new JsonArray() });
+        try
+        {
+            return JsonNode.Parse(File.ReadAllText(path)) is JsonObject o && o["targets"] is JsonArray ? new(path, o)
+                 : throw new ToolException($"{path} has no 'targets' array");
+        }
+        catch (JsonException e) { throw new ToolException($"{path} is not valid JSON: {e.Message}"); }
+    }
+
+    public static string ExpandHome(string path) =>
+        path == "~" || path.StartsWith("~/") || path.StartsWith("~\\")
+            ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), path.Length > 2 ? path[2..] : "")
+            : path;
+
+    /// <summary>The target to use: <paramref name="name"/>, else <c>QCLR_TARGET</c>, else the default one.</summary>
+    public Target Resolve(string? name)
+    {
+        name = name is { Length: > 0 } ? name : Environment.GetEnvironmentVariable("QCLR_TARGET") is { Length: > 0 } env ? env : null;
+        if (name is null)
+            return Targets.FirstOrDefault(t => t.IsDefault)?.Validated()
+                ?? throw new ToolException($"no QNX target: add one with 'qclr-run target add', or pass -p:QClrTarget (targets file {Path})", "QCLR1040");
+        return Find(name)?.Validated() ?? throw new ToolException($"target '{name}' is not in {Path}", "QCLR1044");
+    }
+
+    public Target? Find(string name) => Targets.FirstOrDefault(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Adds or replaces a target, keeping properties of an existing entry that the tool doesn't know.</summary>
+    public void Put(Target target)
+    {
+        target.Validated();
+        var node = NodeOf(target.Name) ?? new JsonObject();
+        node["name"] = target.Name;
+        node["host"] = target.Host;
+        node["port"] = target.Port;
+        node["user"] = target.User;
+        node["identity"] = target.Identity;
+        node["knownHosts"] = target.KnownHosts;
+        node["arch"] = target.Arch;
+        node["root"] = target.Root;
+        if (NodeOf(target.Name) is null) TargetNodes.Add(node);
+        if (target.IsDefault) SetDefault(target.Name);
+        else node["default"] = false;
+    }
+
+    public bool Remove(string name) => NodeOf(name) is { } node && TargetNodes.Remove(node);
+
+    public void SetDefault(string name)
+    {
+        if (NodeOf(name) is null) throw new ToolException($"target '{name}' is not in {Path}", "QCLR1044");
+        foreach (var node in TargetNodes.OfType<JsonObject>())
+            node["default"] = string.Equals((string?)node["name"], name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Writes the file atomically: a temp file beside it, then a rename.</summary>
+    public void Save()
+    {
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(Path))!);
+        var temp = $"{Path}.{Guid.NewGuid():N}.tmp";
+        File.WriteAllText(temp, document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        File.Move(temp, Path, overwrite: true);
+    }
+
+    /// <summary>One target as indented JSON, unknown properties included.</summary>
+    public string Describe(string name) =>
+        NodeOf(name)?.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) ?? throw new ToolException($"target '{name}' is not in {Path}", "QCLR1044");
+
+    private JsonObject? NodeOf(string name) =>
+        TargetNodes.OfType<JsonObject>().FirstOrDefault(n => string.Equals((string?)n["name"], name, StringComparison.OrdinalIgnoreCase));
+
+    private Target ToTarget(JsonNode? node)
+    {
+        try
+        {
+            return node is JsonObject o
+                ? new((string?)o["name"] ?? "", (string?)o["host"] ?? "", (int?)o["port"] ?? 22, (string?)o["user"] ?? "root",
+                      (string?)o["identity"] ?? "", (string?)o["knownHosts"], (string?)o["arch"] ?? "x86_64",
+                      (string?)o["root"] ?? DefaultRoot, (bool?)o["default"] ?? false)
+                : throw new ToolException($"{Path}: a target is not an object");
+        }
+        catch (Exception e) when (e is InvalidOperationException or FormatException)
+        {
+            throw new ToolException($"{Path}: a target has a property of the wrong type ({e.Message})");
+        }
+    }
+    #endregion
+
+    #region Fields
+    public const string DefaultRoot = "/tmp/qclr";
+
+    private readonly JsonObject document;
+    #endregion
+}

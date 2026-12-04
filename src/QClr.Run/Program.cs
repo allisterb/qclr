@@ -1,0 +1,237 @@
+namespace QClr.Run;
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Renci.SshNet;
+using Renci.SshNet.Common;
+
+/// <summary>qclr-run: deploy, run and stop QCLR apps on QNX targets over SSH (task 0011).</summary>
+public static class Program
+{
+    #region Methods
+    public static async Task<int> Main(string[] args)
+    {
+        if (args.Length == 0 || args[0] is "-h" or "--help")
+        {
+            Console.WriteLine(Usage);
+            return args.Length == 0 ? ToolError : 0;
+        }
+        try
+        {
+            var rest = args[1..];
+            return args[0] switch
+            {
+                "run" => await RunAsync(rest),
+                "target" => Target(rest),
+                "unlock" => Unlock(rest),
+                "clean" => Clean(rest),
+                "deploy" => throw new ToolException("'deploy' comes with task 0011 step 2"),
+                var other => throw new ToolException($"unknown command '{other}' (qclr-run --help)")
+            };
+        }
+        catch (ToolException e)
+        {
+            Console.Error.WriteLine(e.CanonicalLine);
+            return ToolError;
+        }
+        catch (Exception e) when (e is SshException or IOException or UnauthorizedAccessException or System.Net.Sockets.SocketException)
+        {
+            Console.Error.WriteLine($"qclr-run : error : {e.Message}");
+            return ToolError;
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine($"qclr-run : error : internal error, {e.GetType().Name}: {e.Message}");
+            return ToolError;
+        }
+    }
+
+    private static async Task<int> RunAsync(string[] args)
+    {
+        var a = Arguments.Parse(args, "-v").Only("--runtime", "--app-name", "--target", "--arch", "--interpreter", "--env", "--targets-file");
+        var log = Logger(a.Flag("-v"));
+        var runtime = a.Required("--runtime");
+        if (runtime is not ("nanoclr" or "mono")) throw new ToolException($"--runtime must be nanoclr or mono, not '{runtime}'");
+        var target = TargetStore.Load(a.Option("--targets-file")).Resolve(a.Option("--target"));
+        var arch = a.Option("--arch") ?? target.Arch;
+        if (!QClr.Run.Target.Architectures.Contains(arch)) throw new ToolException($"--arch must be one of {string.Join(", ", QClr.Run.Target.Architectures)}");
+        var request = new RunRequest(runtime, RemoteShell.Name(a.Required("--app-name"), "--app-name"), arch,
+                                     a.Positional.Select(AppFile).ToList(),
+                                     runtime == "nanoclr" ? InterpreterFiles(a.Required("--interpreter"), arch) : [],
+                                     a.All("--env").Select(RemoteShell.EnvironmentVariable).ToList(), a.Program, a.Flag("-v"));
+        if (request.AppFiles.Count == 0) throw new ToolException("no files to deploy");
+        using var session = TargetSession.Connect(target, log);
+        var root = session.EnsureSafeFolder(target.Root);
+        return await new Runner(session, log).RunAsync(root, request);
+    }
+
+    // "local" or "local|relative": a file of the deploy set, at its file name unless a relative path is given
+    private static DeployFile AppFile(string spec)
+    {
+        var bar = spec.IndexOf('|');
+        var (local, relative) = bar < 0 ? (spec, Path.GetFileName(spec)) : (spec[..bar], spec[(bar + 1)..]);
+        return File.Exists(local) ? DeployFile.Of(local, relative) : throw new ToolException($"deploy file {local} doesn't exist");
+    }
+
+    // The posix runner and its library from an interpreter build folder; "{arch}" in the path is the target's
+    private static IReadOnlyList<DeployFile> InterpreterFiles(string pattern, string arch)
+    {
+        var dir = pattern.Replace("{arch}", arch);
+        var runner = Path.Combine(dir, "bin", Runner.NanoClrRunner);
+        var library = Path.Combine(dir, "lib", "nanoFramework.nanoCLR.so");
+        return File.Exists(runner) && File.Exists(library)
+            ? [DeployFile.Of(runner, Runner.NanoClrRunner), DeployFile.Of(library, "lib/nanoFramework.nanoCLR.so")]
+            : throw new ToolException($"no posix nanoCLR build at {dir} (QClrInterpreterBuild '{pattern}'): it needs bin/{Runner.NanoClrRunner} and lib/nanoFramework.nanoCLR.so", "QCLR1042");
+    }
+
+    private static int Target(string[] args)
+    {
+        var a = Arguments.Parse(args, "--default", "-v");
+        var store = TargetStore.Load(a.Option("--targets-file"));
+        var name = a.Positional.ElementAtOrDefault(1);
+        switch (a.Positional.ElementAtOrDefault(0))
+        {
+            case "add":
+                return AddTarget(a.Only("--host", "--port", "--user", "--identity", "--known-hosts", "--arch", "--root", "--host-key", "--targets-file"),
+                                 store, name ?? throw new ToolException("target add NAME --host HOST --identity KEY …"));
+            case "list":
+                foreach (var t in store.Targets)
+                    Console.WriteLine($"{(t.IsDefault ? "*" : " ")} {t.Name,-16} {t.User}@{t.Host}:{t.Port}  {t.Arch,-8} {t.Root}");
+                if (store.Targets.Count == 0) Console.WriteLine($"no targets in {store.Path}");
+                return 0;
+            case "remove":
+                if (!store.Remove(name ?? throw new ToolException("target remove NAME"))) throw new ToolException($"target '{name}' is not in {store.Path}", "QCLR1044");
+                store.Save();
+                return 0;
+            case "default":
+                store.SetDefault(name ?? throw new ToolException("target default NAME"));
+                store.Save();
+                return 0;
+            case "resolve":
+                Console.WriteLine(name is null ? store.Describe(store.Resolve(null).Name) : store.Describe(name));
+                return 0;
+            default:
+                throw new ToolException("target add|list|remove|default|resolve");
+        }
+    }
+
+    // Saves a target only after connecting to it with a host key that known_hosts trusts, or that --host-key names
+    // (then added to known_hosts). The architecture comes from the target's uname -p unless --arch is given (QNX's
+    // uname -m is the machine, e.g. x86pc; -p is the processor, x86_64 or aarch64le).
+    private static int AddTarget(Arguments a, TargetStore store, string name)
+    {
+        var log = Logger(a.Flag("-v"));
+        var target = new Target(name, a.Required("--host"), int.TryParse(a.Option("--port") ?? "22", out var port) ? port : 0,
+                                a.Option("--user") ?? "root", a.Required("--identity"), a.Option("--known-hosts"),
+                                a.Option("--arch") ?? "x86_64", a.Option("--root") ?? TargetStore.DefaultRoot,
+                                a.Flag("--default") || store.Targets.Count == 0 || store.Find(name)?.IsDefault == true).Validated();
+        var knownHosts = KnownHosts.Load(target.KnownHostsFile);
+        var algorithms = knownHosts.AlgorithmsFor(target.Host, target.Port);
+        byte[]? offered = null;
+        var verdict = HostKeyVerdict.UnknownHost;
+        var trusted = false;
+        var pinned = a.Option("--host-key");
+        using var ssh = new SshClient(TargetSession.ConnectionInfoFor(target, algorithms.Count > 0 ? algorithms : null));
+        ssh.HostKeyReceived += (_, e) =>
+        {
+            offered = e.HostKey;
+            verdict = knownHosts.Verify(target.Host, target.Port, e.HostKey);
+            e.CanTrust = trusted = verdict == HostKeyVerdict.Trusted || (verdict == HostKeyVerdict.UnknownHost && pinned == KnownHosts.Fingerprint(e.HostKey));
+        };
+        try { ssh.Connect(); }
+        catch (SshConnectionException) when (offered is not null && !trusted)
+        {
+            var fingerprint = $"{KnownHosts.KeyTypeOf(offered)} {KnownHosts.Fingerprint(offered)}";
+            throw new ToolException(verdict switch
+            {
+                HostKeyVerdict.Revoked => $"{target.Host} offered {fingerprint}, which {target.KnownHostsFile} revokes",
+                HostKeyVerdict.Mismatch => $"{target.Host} offered {fingerprint}, which differs from its key in {target.KnownHostsFile}; if the target was reinstalled, remove its old line there first",
+                _ when pinned is not null => $"{target.Host} offered {fingerprint}, not {pinned}",
+                _ => $"{target.Host} offered {fingerprint}, which {target.KnownHostsFile} doesn't list. Check it on the target's console " +
+                     "(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub, or the key file your image uses), then rerun with --host-key " + KnownHosts.Fingerprint(offered)
+            });
+        }
+        catch (Exception e) when (e is SshException or System.Net.Sockets.SocketException)
+        {
+            throw new ToolException($"cannot connect to {target.User}@{target.Host}:{target.Port}: {e.Message}");
+        }
+        if (verdict == HostKeyVerdict.UnknownHost && offered is not null)
+        {
+            var file = target.KnownHostsFile;
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file))!);
+            var separator = File.Exists(file) && new FileInfo(file).Length > 0 && !File.ReadAllText(file).EndsWith('\n') ? "\n" : "";
+            File.AppendAllText(file, separator + KnownHosts.Line(target.Host, target.Port, offered) + "\n");
+            Console.WriteLine($"added {KnownHosts.Fingerprint(offered)} for {KnownHosts.HostName(target.Host, target.Port)} to {file}");
+        }
+        if (a.Option("--arch") is null)
+        {
+            using var c = ssh.RunCommand("uname -p");
+            var processor = c.Result.Trim();
+            target = target with { Arch = processor.StartsWith("aarch64") ? "aarch64" : processor.StartsWith("x86_64") ? "x86_64" : throw new ToolException($"unknown processor '{processor}' from uname -p; pass --arch") };
+        }
+        log($"connected: {ssh.ConnectionInfo.ServerVersion}");
+        store.Put(target);
+        store.Save();
+        Console.WriteLine($"target {target.Name}: {target.User}@{target.Host}:{target.Port}, {target.Arch}, root {target.Root}{(target.IsDefault ? ", default" : "")} ({store.Path})");
+        return 0;
+    }
+
+    private static int Unlock(string[] args)
+    {
+        var a = Arguments.Parse(args, "-v").Only("--targets-file");
+        var target = TargetStore.Load(a.Option("--targets-file")).Resolve(a.Positional.ElementAtOrDefault(0) ?? throw new ToolException("unlock TARGET"));
+        using var session = TargetSession.Connect(target, Logger(a.Flag("-v")));
+        Console.WriteLine(TargetLock.Break(session, session.EnsureSafeFolder(target.Root)) is { } removed
+            ? $"removed the lock on {target.Name}, {removed}" : $"{target.Name} is not locked");
+        return 0;
+    }
+
+    private static int Clean(string[] args)
+    {
+        var a = Arguments.Parse(args, "--apps", "--runtimes", "--all", "-v").Only("--targets-file");
+        var (apps, runtimes) = (a.Flag("--apps") || a.Flag("--all"), a.Flag("--runtimes") || a.Flag("--all"));
+        if (!apps && !runtimes) throw new ToolException("clean TARGET --apps|--runtimes|--all");
+        var target = TargetStore.Load(a.Option("--targets-file")).Resolve(a.Positional.ElementAtOrDefault(0) ?? throw new ToolException("clean TARGET --apps|--runtimes|--all"));
+        var log = Logger(a.Flag("-v"));
+        using var session = TargetSession.Connect(target, log);
+        var root = session.EnsureSafeFolder(target.Root);
+        using var _ = TargetLock.Acquire(session, root, log);
+        var deployer = new Deployer(session, root, log);
+        if (apps) foreach (var n in deployer.CleanApps()) Console.WriteLine($"deleted app {n}");
+        if (runtimes) foreach (var n in deployer.CleanRuntimes()) Console.WriteLine($"deleted runtime {n}");
+        return 0;
+    }
+
+    // Warnings and notes always reach stderr; the rest only with -v
+    private static Action<string> Logger(bool verbose) =>
+        s => { if (verbose || s.StartsWith("warning:")) Console.Error.WriteLine($"[qclr-run] {s}"); };
+    #endregion
+
+    #region Fields
+    /// <summary>Exit code for the tool's own errors, as docker run uses (task 0011, "Exit codes").</summary>
+    public const int ToolError = 125;
+
+    const string Usage = """
+        qclr-run: deploy, run and stop QCLR apps on QNX targets over SSH (task 0011).
+
+          qclr-run run     [@rsp] --runtime nanoclr --app-name NAME --interpreter DIR [--target NAME] [--arch ARCH]
+                           [--env NAME=VALUE]... [-v] FILE[|PATH]... [-- ARGS]
+          qclr-run deploy  (task 0011 step 2)
+          qclr-run target  add NAME --host HOST --identity KEY [--port 22] [--user root] [--known-hosts FILE]
+                               [--arch x86_64|aarch64] [--root /tmp/qclr] [--default] [--host-key SHA256:...]
+          qclr-run target  list | remove NAME | default NAME | resolve [NAME]
+          qclr-run unlock  TARGET
+          qclr-run clean   TARGET --apps|--runtimes|--all
+
+        The target is --target, else QCLR_TARGET, else the default in the targets file (QCLR_TARGETS_FILE or
+        --targets-file overrides its location). --interpreter may contain {arch}.
+
+        Exit codes: the program's status; 128+n if it ended on QNX signal n; 130 if you stopped it (Ctrl+C);
+        255 if the connection was lost; 125 for qclr-run's own errors. The posix nanoCLR runner always exits 0,
+        even after an unhandled exception.
+        """;
+    #endregion
+}

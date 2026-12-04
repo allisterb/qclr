@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- qclr-run: deploys QCLR apps to QNX targets over SSH, runs them and streams their output (task 0011). QClr.Sdk
+       packs its publish output into Sdk/tools/QClr.Run/ and runs it with dotnet, as it does MetadataProcessor.
+
+       Standalone on purpose: no reference to QClr.Runtime, whose Microsoft.Extensions.Logging.Abstractions 10.0.2 would
+       lift SSH.NET's 8.0.3 dependency out of the vetted set. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>qclr-run</AssemblyName>
+    <RootNamespace>QClr.Run</RootNamespace>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <!-- SSH.NET brings Microsoft.Extensions.Logging.Abstractions, whose [LoggerMessage] source generator nothing here
+         uses -->
+    <DisableMicrosoftExtensionsLoggingSourceGenerator>true</DisableMicrosoftExtensionsLoggingSourceGenerator>
+  </PropertyGroup>
+
+  <!-- Package added by the user (CLAUDE.md "Adding a NuGet package", step 2), vetted 2026-12-04 with its three
+       dependencies (docs/internal/agent/spikes/0002-sshnet-deploy):-->
+  <ItemGroup>
+    <PackageReference Include="SSH.NET" Version="2026.0.1" />
+  </ItemGroup>
+</Project>
