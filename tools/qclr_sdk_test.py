@@ -74,6 +74,20 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    qclr-run finds every deploy file it names, stopping at a local target whose known_hosts file is
                    empty ("has no key in"; nothing connects), with no "doesn't exist", QCLR1045 or MSB3073
   clean-response-files  dotnet clean of that App deletes obj/Debug/netnano1.0/qclr-run.rsp and qclr-deploy.rsp
+  native-*         QClrNativeLibrary (task 0012), with tests/QClr.Run.Tests/Fixtures' probe libraries copied under that
+                   folder; dotnet run uses a QClrRunTool that dotnet exec rejects, so nothing runs or connects:
+                   native-rsp: a net10.0 App's items (a relative wildcard for x86_64, two aarch64 items, one with
+                   TargetName) become --native-file ARCH|<full path>[|TargetName] lines in dotnet run's rsp, the
+                   name only where set; the build copies none of them into bin/.
+                   native-qclr1050: an item without Arch and one with Arch="arm" give one QCLR1050 naming both
+                   ('<Include> (Arch "<value>")'), from dotnet build and from dotnet run, before anything is compiled
+                   (no obj/**/<App>.dll).
+                   native-arch-case: Arch="X86_64" is refused the same way (Arch is matched case-sensitively).
+                   native-multi: a netnano1.0;net10.0 App with unconditional items builds; dotnet run -f netnano1.0's
+                   rsp has no --native-file, -f net10.0's has both items.
+                   native-no-build: dotnet run --no-build after native-rsp's build, with an item edited to
+                   Arch="arm": the response-file task's QCLR1050, one per bad item (logged against the rsp, not
+                   QClr.Mono.targets), stops it, and the old rsp isn't rewritten
   projectref       App -> Lib ProjectReference: Lib's .pe/.pdbx in App's output; QClrGetDeployFiles returns exactly
                    mscorlib.pe, SpikeLib.pe and SpikeApp.pe there
   release          the same in Release, with Debug.WriteLine kept (DEBUG defined by the App)
@@ -123,6 +137,8 @@ MONO_ONLY = "'$(QClrRuntime)' == 'mono'"
 ENV_NAME, ENV_VALUE = "QCLR_SDKTEST_ENV", "semi;colon $HOME 'single' \"double\" back\\slash"
 RUN_TARGET = "sdktest-target"
 UNICODE_FOLDER = "Prüf Ordner"  # a space and a non-ASCII letter, for the rsp writer, RunArguments and Exec
+NATIVE_FIXTURES = REPO / "tests" / "QClr.Run.Tests" / "Fixtures"  # <arch>/*.so.1: tiny QNX probe libraries (task 0012)
+NATIVE_ARCHS = ("x86_64", "aarch64")
 MONO_REFERENCE_RELATED = ("MonoLib.pdb", "de/MonoLib.resources.dll")  # the ProjectReference's related files
 LICENSE = "MIT AND Unlicense"
 REFUSED_TEXT = "lacks QClr.Qnx or QClr.Device"
@@ -130,9 +146,9 @@ REFUSED_TEXT = "lacks QClr.Qnx or QClr.Device"
 PE_MARKER, PE_HASH, PE_STRINGS = 0, 0x14, 0x22
 WARNING = re.compile(r":\s*warning\s*([A-Za-z]*[0-9]*)\s*:")
 ERROR_CODE = re.compile(r":\s*error\s*([A-Za-z]*[0-9]*)\s*:")
-EXPECTED = 47  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
-#                deployfiles-mono-references, 4 run-arguments, deploy-unicode, clean-response-files, projectref,
-#                release, publish, deployfiles-outer-projectref, incremental, clean
+EXPECTED = 52  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
+#                deployfiles-mono-references, 4 run-arguments, deploy-unicode, clean-response-files, 5 native-*,
+#                projectref, release, publish, deployfiles-outer-projectref, incremental, clean
 
 MAIN_CS = """namespace QClr.SdkTest
 {
@@ -1434,6 +1450,162 @@ def check_deploy_unicode(ctx, proj):
     return problems
 
 
+def copy_native_fixtures(ctx):
+    """The QNX probe libraries (tests/QClr.Run.Tests/Fixtures/<arch>/*.so.1) under UNICODE_FOLDER/natives; returns it."""
+    folder = ctx.plain / UNICODE_FOLDER / "natives"
+    for arch in NATIVE_ARCHS:
+        (folder / arch).mkdir(parents=True, exist_ok=True)
+        for f in sorted((NATIVE_FIXTURES / arch).glob("*.so.1")):
+            shutil.copyfile(f, folder / arch / f.name)
+    return folder
+
+
+def native_item(include, arch=None, name=None):
+    return ("QClrNativeLibrary", {"Include": include, **({"Arch": arch} if arch is not None else {}),
+                                  **({"TargetName": name} if name else {})})
+
+
+def native_lines(rsp):
+    """The rsp's --native-file values as (arch, normalised path, name or None) in file order, and problems with their
+    form (an option line with no value after it, or a value that isn't ARCH|PATH[|NAME])."""
+    lines = rsp.read_text(encoding="utf-8").split("\n") if rsp.is_file() else []
+    values, problems = [], []
+    for i, line in enumerate(lines):
+        if line != "--native-file":
+            continue
+        value = lines[i + 1] if i + 1 < len(lines) else ""
+        parts = value.split("|")
+        if len(parts) not in (2, 3) or not all(parts):
+            problems.append(f"--native-file value {value!r} isn't ARCH|PATH or ARCH|PATH|NAME")
+            continue
+        values.append((parts[0], norm(parts[1]), parts[2] if len(parts) == 3 else None))
+    return values, problems
+
+
+def dotnet_run(ctx, label, proj, *extra):
+    """dotnet run with QClrRunTool a file dotnet exec rejects at once: the hook writes the rsp, nothing connects."""
+    return ctx.run(label, ["dotnet", "run", "--project", str(proj), f"-p:QClrRunTool={fake_tool(ctx)}",
+                           *run_options(ctx)[0], *extra], proj.parent)
+
+
+def native_app(ctx, name, items, frameworks=NET):
+    """A Mono (or two-framework) App in UNICODE_FOLDER with QClrNativeLibrary items."""
+    props = dict(OutputType="Exe")
+    props["TargetFrameworks" if ";" in frameworks else "TargetFramework"] = frameworks
+    groups = [(None, items)] + ([(NANOCLR_ONLY, [pkg(META_PKG)])] if NANO in frameworks else [])
+    return write_project(ctx.plain / UNICODE_FOLDER / name, name, props, groups, {"Program.cs": MAIN_CS})
+
+
+def check_native_rsp(ctx, natives):
+    """A net10.0 App's QClrNativeLibrary items become --native-file ARCH|<full path>[|TargetName] lines in dotnet run's
+    rsp: a relative wildcard item expanded to each x86_64 library, two aarch64 items, TargetName only where it is set;
+    every path under UNICODE_FOLDER. The build doesn't copy them into bin/."""
+    x86 = sorted((natives / "x86_64").glob("*.so.1"))
+    proj = native_app(ctx, "NativeApp", [
+        native_item("..\\natives\\x86_64\\*.so.1", "x86_64"),
+        native_item("..\\natives\\aarch64\\libqclra-plain.so.1", "aarch64", "libqclra.so"),
+        native_item("..\\natives\\aarch64\\libqclrb.so.1", "aarch64")])
+    ctx.native_app = proj
+    r = dotnet_run(ctx, "native-rsp", proj)
+    rsp = proj.parent / "obj" / "Debug" / NET / "qclr-run.rsp"
+    got, problems = native_lines(rsp)
+    want = sorted([("x86_64", norm(f), None) for f in x86] +
+                  [("aarch64", norm(natives / "aarch64" / "libqclra-plain.so.1"), "libqclra.so"),
+                   ("aarch64", norm(natives / "aarch64" / "libqclrb.so.1"), None)])
+    if not rsp.is_file() or re.search(r"error\s+(QCLR|CS|MSB)", r.out):
+        return [f"dotnet run didn't get as far as the rsp (exit {r.rc}, errors {r.errors}, log {r.log})"]
+    if sorted(got) != want or len(x86) != 5:
+        problems.append(f"--native-file values {got}, expected {want} (rsp {rsp})")
+    bin_ = proj.parent / "bin" / "Debug" / NET
+    if copied := sorted(p.name for p in bin_.rglob("*.so*")):
+        problems.append(f"the build copied native libraries into bin/: {copied}")
+    return problems
+
+
+def native_bad_problems(ctx, label, items, bad):
+    """A net10.0 App whose items include bad ones: dotnet build and dotnet run each fail with one QCLR1050, from
+    _QClrCheckNativeLibraries (BeforeBuild), whose message names every bad item as '<Include> (Arch "<value>")'
+    (bad: (Include, Arch) pairs), before anything compiles (no obj/**/<App>.dll)."""
+    proj = native_app(ctx, label, items)
+    problems = []
+    for how, r in (("dotnet build", ctx.build(f"{label}-build", proj)),
+                   ("dotnet run", dotnet_run(ctx, f"{label}-run", proj))):
+        # MSBuild repeats an error in its summary: the distinct messages
+        messages = sorted(set(re.findall(r"error QCLR1050: (QClrNativeLibrary items need [^\[\n]*?)\s*(?:\[|$)",
+                                         r.out, re.M)))
+        named = [f'{include} (Arch "{arch}")' for include, arch in bad]
+        if r.rc == 0 or r.errors != ["QCLR1050"] or len(messages) != 1 or \
+                not all(n in messages[0] for n in named):
+            problems.append(f"{how}: exit {r.rc}, errors {r.errors}, QCLR1050 messages {messages}; expected one naming "
+                            f"{named} (log {r.log})")
+        if compiled := [str(p) for p in proj.parent.glob(f"obj/**/{proj.stem}.dll")]:
+            problems.append(f"{how}: compiled before QCLR1050: {compiled}")
+    return problems
+
+
+def check_native_qclr1050(ctx, natives):
+    """An item without Arch and one with Arch="arm" (beside a good one): one QCLR1050 naming both."""
+    no_arch, arm = "..\\natives\\x86_64\\libqclrb.so.1", "..\\natives\\aarch64\\libqclrb.so.1"
+    return native_bad_problems(ctx, "NativeBad", [native_item(no_arch), native_item(arm, "arm"),
+                                                  native_item("..\\natives\\aarch64\\libqclra-plain.so.1", "aarch64")],
+                               [(no_arch, ""), (arm, "arm")])
+
+
+def check_native_arch_case(ctx, natives):
+    """Arch="X86_64" is refused before the build too (the check is a case-sensitive regex, as qclr-run's, not a
+    condition's case-insensitive !=)."""
+    item = "..\\natives\\x86_64\\libqclrb.so.1"
+    return native_bad_problems(ctx, "NativeCase", [native_item(item, "X86_64")], [(item, "X86_64")])
+
+
+def check_native_multi(ctx, natives):
+    """A netnano1.0;net10.0 App with unconditional QClrNativeLibrary items: both legs build, the netnano1.0 leg's rsp
+    has no --native-file and the net10.0 leg's has both items."""
+    proj = native_app(ctx, "NativeMulti", [native_item("..\\natives\\x86_64\\libqclrb.so.1", "x86_64"),
+                                           native_item("..\\natives\\aarch64\\libqclrb.so.1", "aarch64")],
+                      f"{NANO};{NET}")
+    problems = []
+    if not ctx.build("native-multi-build", proj).built(problems, "the two-framework App with native items"):
+        return problems
+    for fw, want in ((NANO, []), (NET, sorted([("x86_64", norm(natives / "x86_64" / "libqclrb.so.1"), None),
+                                                 ("aarch64", norm(natives / "aarch64" / "libqclrb.so.1"), None)]))):
+        r = dotnet_run(ctx, f"native-multi-{fw}", proj, "-f", fw)
+        rsp = proj.parent / "obj" / "Debug" / fw / "qclr-run.rsp"
+        got, bad = native_lines(rsp)
+        if not rsp.is_file() or re.search(r"error\s+(QCLR|CS|MSB)", r.out):
+            problems.append(f"{fw}: dotnet run didn't get as far as the rsp (exit {r.rc}, log {r.log})")
+        elif sorted(got) != want or bad:
+            problems.append(f"{fw}: --native-file values {got} {bad}, expected {want} ({rsp})")
+    return problems
+
+
+def check_native_no_build(ctx):
+    """dotnet run --no-build after native-rsp's good build, with an item edited to Arch="arm": BeforeBuild doesn't run,
+    so the response-file task's own QCLR1050 stops the run (logged against the rsp), and the old rsp isn't rewritten."""
+    proj = getattr(ctx, "native_app", None)
+    rsp = proj.parent / "obj" / "Debug" / NET / "qclr-run.rsp" if proj else None
+    if not proj or not rsp.is_file() or not list(proj.parent.glob(f"bin/Debug/{NET}/{proj.stem}.dll")):
+        return ["no build from the native-rsp check to run without building"]
+    before = rsp.read_bytes()
+    text = proj.read_text(encoding="utf-8")
+    proj.write_text(text.replace('Arch="aarch64" TargetName="libqclra.so"', 'Arch="arm" TargetName="libqclra.so"'),
+                    encoding="utf-8")
+    if proj.read_text(encoding="utf-8") == text:
+        return [f"couldn't edit an item's Arch in {proj}"]
+    r = dotnet_run(ctx, "native-no-build", proj, "--no-build")
+    lines = [l for l in r.out.splitlines() if "error QCLR1050" in l]
+    distinct = {l.split("error QCLR1050:", 1)[1].strip() for l in lines}  # MSBuild repeats it in its summary
+    problems = []
+    if r.rc == 0 or len(distinct) != 1 or not all("qclr-run.rsp" in l and "not 'arm'" in l for l in lines):
+        problems.append(f"exit {r.rc}, QCLR1050 lines {lines[:2]}: expected the rsp task's, for Arch 'arm' "
+                        f"(log {r.log})")
+    if any("QClr.Mono.targets" in l for l in lines):  # where _QClrCheckNativeLibraries (BeforeBuild) logs its error
+        problems.append(f"the BeforeBuild check ran under --no-build: {lines[:2]}")
+    if rsp.read_bytes() != before:
+        problems.append(f"{rsp} was rewritten despite the error")
+    return problems
+
+
 def check_clean_response_files(ctx, proj):
     """dotnet clean deletes obj/.../qclr-run.rsp and qclr-deploy.rsp (_QClrCleanResponseFiles)."""
     rsps = [proj.parent / "obj" / "Debug" / NANO / n for n in ("qclr-run.rsp", "qclr-deploy.rsp")]
@@ -1508,6 +1680,12 @@ def main():
     run("run-arguments-unicode", check_run_arguments_unicode, ctx, unicode)
     run("deploy-unicode", check_deploy_unicode, ctx, unicode)
     run("clean-response-files", check_clean_response_files, ctx, unicode)  # the two checks above made them
+    natives = copy_native_fixtures(ctx)
+    run("native-rsp", check_native_rsp, ctx, natives)
+    run("native-qclr1050", check_native_qclr1050, ctx, natives)
+    run("native-arch-case", check_native_arch_case, ctx, natives)
+    run("native-multi", check_native_multi, ctx, natives)
+    run("native-no-build", check_native_no_build, ctx)  # edits native-rsp's App: after it
     lib, app = app_projects(ctx)
     run("projectref", check_projectref, ctx, lib, app)
     run("release", check_release, ctx, lib, app)

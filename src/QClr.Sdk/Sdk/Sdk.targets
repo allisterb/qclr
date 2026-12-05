@@ -19,6 +19,11 @@
          QClrInterpreterBuild    posix nanoCLR build folder (bin/, lib/); {arch} in it becomes the architecture.
          QClrMonoRuntime         Mono runtime folder from mono_qnx_run.py's runtime-only mode (mono-sgen, lib/); {arch} too.
          QClrRunEnvironment      items: Include="NAME" Value="value", environment variables for the program.
+         QClrNativeLibrary       items (Mono only; task 0012): Include="file or wildcard" Arch="x86_64|aarch64" and an
+                                 optional TargetName. QNX builds of the app's native libraries: the target architecture's
+                                 go to <app>/native under TargetName, else their SONAME, else their file name, and that folder is put first on
+                                 LD_LIBRARY_PATH. TargetName is needed for the library DllImport names when its SONAME is
+                                 versioned (DllImport("x") tries x, x.so and libx.so only). A netnano1.0 build ignores them.
          QClrRunVerbose          true shows qclr-run's progress and nanoCLR's startup output.
          QClrRunLocal            true runs a net10.0 build on this PC instead (not possible for nanoCLR).
          QClrDeployDir           absolute folder on the target for QClrDeploy (default <root>/apps/<name>-<runtime>).
@@ -136,7 +141,7 @@
     <QClrWriteResponseFile File="$(_QClrRunResponseFile)" Command="run" Runtime="$(QClrRuntime)" AppName="$(AssemblyName)"
                            Target="$(QClrTarget)" Arch="$(QClrArch)" InterpreterBuild="$(QClrInterpreterBuild)" MonoRuntime="$(QClrMonoRuntime)"
                            TargetsFile="$(QClrTargetsFile)" Verbose="$(QClrRunVerbose)" Environment="@(QClrRunEnvironment)"
-                           Files="@(QClrDeployFile)" />
+                           NativeLibraries="@(QClrNativeLibrary)" Files="@(QClrDeployFile)" />
     <PropertyGroup>
       <RunCommand>$(_QClrDotnet)</RunCommand>
       <RunArguments>exec "$(QClrRunTool)" "@$(_QClrRunResponseFile)" --</RunArguments>
@@ -177,7 +182,7 @@
     <QClrWriteResponseFile File="$(_QClrDeployResponseFile)" Command="deploy" Runtime="$(QClrRuntime)" AppName="$(AssemblyName)"
                            Target="$(QClrTarget)" Arch="$(QClrArch)" InterpreterBuild="$(QClrInterpreterBuild)" MonoRuntime="$(QClrMonoRuntime)"
                            TargetsFile="$(QClrTargetsFile)" Verbose="$(QClrRunVerbose)" Environment="@(QClrRunEnvironment)"
-                           DeployDir="$(QClrDeployDir)" Files="@(QClrDeployFile)" />
+                           DeployDir="$(QClrDeployDir)" NativeLibraries="@(QClrNativeLibrary)" Files="@(QClrDeployFile)" />
     <!-- qclr-run prints its errors in MSBuild's canonical form, so they are the build's errors; IgnoreExitCode keeps
          Exec from adding MSB3073 on top, and QCLR1045 covers only a failure that printed no error line -->
     <Exec Command="&quot;$(_QClrDotnet)&quot; exec &quot;$(QClrRunTool)&quot; &quot;@$(_QClrDeployResponseFile)&quot;"
@@ -212,6 +217,7 @@
       <Verbose ParameterType="System.String" />
       <DeployDir ParameterType="System.String" />
       <Environment ParameterType="Microsoft.Build.Framework.ITaskItem[]" />
+      <NativeLibraries ParameterType="Microsoft.Build.Framework.ITaskItem[]" />
       <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
     </ParameterGroup>
     <Task>
@@ -240,6 +246,20 @@
             }
             lines.Add("--env");
             lines.Add(e.ItemSpec + "=" + e.GetMetadata("Value"));
+        }
+        // ARCH|PATH[|NAME]: qclr-run picks the target's architecture (only it knows the target's); Mono only, since
+        // nanoCLR has no P/Invoke, so a multi-targeted project's netnano1.0 leg passes none
+        foreach (var n in Runtime == "mono" ? NativeLibraries ?? new Microsoft.Build.Framework.ITaskItem[0] : new Microsoft.Build.Framework.ITaskItem[0])
+        {
+            var arch = n.GetMetadata("Arch");
+            if (arch != "x86_64" && arch != "aarch64")
+            {
+                Log.LogError(null, "QCLR1050", null, File, 0, 0, 0, 0, "QClrNativeLibrary '" + n.ItemSpec + "' needs Arch=\"x86_64\" or Arch=\"aarch64\", not '" + arch + "'.");
+                continue;
+            }
+            var name = n.GetMetadata("TargetName");
+            lines.Add("--native-file");
+            lines.Add(arch + "|" + n.GetMetadata("FullPath") + (name.Length > 0 ? "|" + name : ""));
         }
         foreach (var f in Files)
         {

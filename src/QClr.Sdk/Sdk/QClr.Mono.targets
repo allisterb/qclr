@@ -41,4 +41,16 @@
 
   <!-- what the outer build of a multi-targeted project asks for (Sdk.targets) -->
   <Target Name="_QClrInnerDeployFiles" DependsOnTargets="QClrGetDeployFiles" Returns="@(QClrDeployFile)" />
+
+  <!-- QClrNativeLibrary (task 0012): items without a valid Arch fail before the build, not after it, all in one error;
+       the response file task checks again for dotnet run's no-build mode. A regex, not a condition's != (which ignores
+       case), so X86_64 is refused here as it is by qclr-run. -->
+  <Target Name="_QClrCheckNativeLibraries" BeforeTargets="BeforeBuild" Condition="'@(QClrNativeLibrary)' != ''">
+    <ItemGroup>
+      <_QClrBadNativeLibrary Include="@(QClrNativeLibrary)"
+                             Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('%(QClrNativeLibrary.Arch)', '^(x86_64|aarch64)$'))" />
+    </ItemGroup>
+    <Error Condition="'@(_QClrBadNativeLibrary)' != ''" Code="QCLR1050"
+           Text="QClrNativeLibrary items need Arch=&quot;x86_64&quot; or Arch=&quot;aarch64&quot;: @(_QClrBadNativeLibrary->'%(Identity) (Arch &quot;%(Arch)&quot;)', ', ')." />
+  </Target>
 </Project>
