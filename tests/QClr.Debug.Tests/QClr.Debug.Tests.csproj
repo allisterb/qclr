@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Unit tests for src/QClr.Debug (qclr-debug, task 0013 step 2): DAP framing, launch configurations and the session
+       against a fake IDebugger. The tests against a QNX target are tools/qclr_debug_test.py. xunit v3 test projects are
+       executables. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>QClr.Debug.Tests</RootNamespace>
+    <!-- As in QClr.Run.Tests: a VSTest project, because Microsoft.Testing.Platform.MSBuild 2.5.2 fails VSTest for an MTP
+         app on the .NET 10 SDK -->
+    <IsTestingPlatformApplication>false</IsTestingPlatformApplication>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\QClr.Debug\QClr.Debug.csproj" />
+  </ItemGroup>
+
+  <!-- Microsoft.Testing.Platform's telemetry extension registers itself through this build hook (see QClr.Run.Tests) -->
+  <ItemGroup>
+    <TestingPlatformBuilderHook Remove="98058041-B5B6-4A75-9834-58E6DF796A22" />
+  </ItemGroup>
+
+  <!-- QCLR (task 0013): the test packages, added by the user -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="xunit.v3" Version="4.0.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" />
+  </ItemGroup>
+
+</Project>

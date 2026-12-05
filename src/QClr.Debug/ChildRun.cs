@@ -1,6 +1,7 @@
 namespace QClr.Debug;
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -39,7 +40,7 @@ public sealed partial class ChildRun : IDisposable
 
     #region Methods
     /// <summary>Starts <c>dotnet</c> with <paramref name="arguments"/> in <paramref name="folder"/>; handlers must be added before <see cref="Begin"/>.</summary>
-    public static ChildRun Start(string dotnet, System.Collections.Generic.IEnumerable<string> arguments, string folder)
+    public static ChildRun Start(string dotnet, IEnumerable<string> arguments, string folder)
     {
         var info = new ProcessStartInfo(dotnet)
         {
@@ -72,11 +73,12 @@ public sealed partial class ChildRun : IDisposable
         catch (Exception e) when (e is IOException or InvalidOperationException or ObjectDisposedException) { }
     }
 
-    /// <summary>Kills dotnet and qclr-run outright: for a stop before the program starts, or as a last resort.</summary>
+    /// <summary>Kills dotnet and qclr-run outright, the last resort: qclr-run can't then release the target's lock or stop the program.</summary>
     public void Kill()
     {
+        // a tree kill racing the child's own exit fails with "Access is denied" wrapped in an AggregateException
         try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
     }
 
     /// <summary>The port in qclr-run's ready line (<c>[qclr-run] debugger: 127.0.0.1:N</c>), or null.</summary>
@@ -90,13 +92,16 @@ public sealed partial class ChildRun : IDisposable
     {
         while (await reader.ReadLineAsync() is { } line)
         {
+            if (ErrorPattern().IsMatch(line)) LastError = line.Trim();
+            // a failing handler (the DAP pipe gone) mustn't stop the draining, or the child blocks on a full pipe
+            try { Output?.Invoke(category, line); }
+            catch (Exception e) when (e is not OutOfMemoryException) { }
+            // after the line is relayed, so it comes before whatever the attach reports
             if (category == "stderr" && !IsReady && ReadyPort(line) is { } port)
             {
                 IsReady = true;
                 Ready?.Invoke(port);
             }
-            if (ErrorPattern().IsMatch(line)) LastError = line.Trim();
-            Output?.Invoke(category, line);
         }
     });
 

@@ -3,6 +3,7 @@ namespace QClr.Debug;
 using System;
 using System.IO;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 /// <summary>
@@ -21,7 +22,10 @@ public sealed class DapStream
     #endregion
 
     #region Methods
-    /// <summary>The next message, or null at the end of the input. A malformed header or body is an <see cref="InvalidDataException"/>.</summary>
+    /// <summary>
+    /// The next message, or null at the end of the input. A malformed header or body is an <see cref="InvalidDataException"/>;
+    /// input ending inside a body is an <see cref="EndOfStreamException"/>.
+    /// </summary>
     public JsonObject? Read()
     {
         int? length = null;
@@ -34,7 +38,8 @@ public sealed class DapStream
                 input.ReadExactly(body);
                 var json = Encoding.UTF8.GetString(body);
                 trace?.Invoke("<- " + json);
-                return JsonNode.Parse(json) as JsonObject ?? throw new InvalidDataException("a DAP message that isn't a JSON object");
+                try { return JsonNode.Parse(json) as JsonObject ?? throw new InvalidDataException("a DAP message that isn't a JSON object"); }
+                catch (JsonException e) { throw new InvalidDataException($"a DAP message that isn't JSON ({e.Message})", e); }
             }
             var colon = line.IndexOf(':');
             if (colon > 0 && line[..colon].Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase))

@@ -15,26 +15,38 @@ public static class Program
             Console.WriteLine(Usage);
             return 0;
         }
-        var logPath = args is ["--log", var file] ? file : args.Length == 0 ? null : throw new ArgumentException(Usage);
+        if (args is not ([] or ["--log", _]))
+        {
+            Console.Error.WriteLine(Usage);
+            return 2;
+        }
         // stdout is the DAP channel: kept for DAP before anything else can write to it, and Console.Out sent elsewhere,
-        // since debugger-libs writes to it (DebuggerLoggingService, Connection's receiver thread)
+        // since debugger-libs writes to it (DebuggerLoggingService, Connection's receiver thread). Without --log, nothing
+        // is kept: a host may never read the adapter's stderr
         var dapOut = Console.OpenStandardOutput();
-        using var logWriter = logPath is null ? null : new StreamWriter(logPath, append: false) { AutoFlush = true };
-        Console.SetOut(logWriter ?? Console.Error);
-        Action<string> log = logWriter is null ? _ => { } : line => { lock (logWriter) logWriter.WriteLine($"{DateTime.Now:HH:mm:ss.fff} {line}"); };
+        TextWriter logWriter;
+        try { logWriter = args is [_, var logPath] ? TextWriter.Synchronized(new StreamWriter(logPath, append: false) { AutoFlush = true }) : TextWriter.Null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            Console.Error.WriteLine($"qclr-debug: can't write the log: {e.Message}");
+            return 2;
+        }
+        Console.SetOut(logWriter);
+        Action<string> log = line => logWriter.WriteLine($"{DateTime.Now:HH:mm:ss.fff} {line}");
         Mono.Debugging.Client.DebuggerLoggingService.CustomLogger = new Logger(log);
 
         var dap = new DapStream(Console.OpenStandardInput(), dapOut, log);
-        using var debugger = new SoftDebugger(log);
-        var session = new DebugSession(dap, debugger);
+        // the session disposes the debugger, once the program is stopped or detached
+        var session = new DebugSession(dap, new SoftDebugger(log));
         var reader = new Thread(() =>
         {
             try { session.Run(); }
-            catch (Exception e) when (e is InvalidDataException or IOException) { log("reader: " + e.Message); }
+            catch (Exception e) when (e is not OutOfMemoryException) { log("reader: " + e.Message); }
         }) { IsBackground = true, Name = "dap-reader" };
         reader.Start();
         // ends when the session does (after disconnect, or the client closing stdin); the reader may still block on stdin
         session.Finished.Wait();
+        logWriter.Flush();
         return 0;
     }
     #endregion
@@ -49,7 +61,9 @@ public static class Program
 
         public void LogAndShowException(string message, Exception ex) => log($"debugger-libs error: {message} {ex}");
 
-        public void LogMessage(string messageFormat, params object[] args) => log("debugger-libs: " + string.Format(messageFormat, args));
+        // some callers pass text already formatted, braces and all
+        public void LogMessage(string messageFormat, params object[] args) =>
+            log("debugger-libs: " + (args.Length == 0 ? messageFormat : string.Format(messageFormat, args)));
     }
     #endregion
 

@@ -19,14 +19,19 @@ public sealed partial record LaunchConfig(string Project, string? Target, string
     public static LaunchConfig Parse(JsonObject? arguments)
     {
         var a = arguments ?? [];
-        string? Text(string name) => a[name] is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : null;
+        string? Text(string name) => a[name] switch
+        {
+            null => null,
+            JsonValue v when v.TryGetValue<string>(out var s) => s.Length > 0 ? s : null,
+            _ => throw new ArgumentException($"\"{name}\" must be a string")
+        };
         var project = Text("project") ?? throw new ArgumentException("the launch configuration needs \"project\": the app's .csproj");
         if (!Path.IsPathFullyQualified(project))
             throw new ArgumentException($"\"project\" must be an absolute path (Visual Studio's DebugAdapterHost.Launch doesn't expand ${{workspaceFolder}}): {project}");
         if (!File.Exists(project)) throw new ArgumentException($"\"project\" {project} doesn't exist");
         var target = Text("target");
         if (target is not null && !NamePattern().IsMatch(target))
-            throw new ArgumentException($"\"target\" '{target}' must be a target name ([A-Za-z0-9._+-])");
+            throw new ArgumentException($"\"target\" '{target}' must be a target name ([A-Za-z0-9._+-], starting with a letter or digit)");
         var framework = Text("framework");
         if (framework is not null && !NamePattern().IsMatch(framework))
             throw new ArgumentException($"\"framework\" '{framework}' isn't a target framework name");
@@ -39,7 +44,12 @@ public sealed partial record LaunchConfig(string Project, string? Target, string
                                                  : throw new ArgumentException("\"args\" must be an array of strings")).ToList(),
             _ => throw new ArgumentException("\"args\" must be an array of strings")
         };
-        var noBuild = a["noBuild"] is JsonValue nb && nb.TryGetValue<bool>(out var b) && b;
+        var noBuild = a["noBuild"] switch
+        {
+            null => false,
+            JsonValue nb when nb.TryGetValue<bool>(out var b) => b,
+            _ => throw new ArgumentException("\"noBuild\" must be true or false")
+        };
         return new(Path.GetFullPath(project), target, framework, configuration, args, noBuild,
                    Text("assemblyName") ?? Path.GetFileNameWithoutExtension(project));
     }
@@ -57,8 +67,8 @@ public sealed partial record LaunchConfig(string Project, string? Target, string
         .. Args.Count > 0 ? ["--", .. Args] : Array.Empty<string>()
     ];
 
-    // Names that reach MSBuild's -p: and -f/-c unquoted: no ';', '=', spaces or quotes
-    [GeneratedRegex(@"^[A-Za-z0-9._+-]+\z")]
+    // Names that reach MSBuild's -p: and -f/-c unquoted: no ';', '=', spaces or quotes, and no leading '-' (an option)
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._+-]*\z")]
     private static partial Regex NamePattern();
     #endregion
 }

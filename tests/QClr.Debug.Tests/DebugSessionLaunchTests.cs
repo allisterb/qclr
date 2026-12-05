@@ -1,0 +1,541 @@
+namespace QClr.Debug.Tests;
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using Xunit;
+
+/// <summary>
+/// <see cref="DebugSession"/>'s launch mode (task 0013, "The child"): the child is a real <c>cmd.exe</c> standing in for
+/// <c>dotnet run</c> (Windows only), printing qclr-run's ready line to stderr and treating its stdin as the stop channel:
+/// it exits 42 only when its stdin closes, so an exit code of 42 means it was stopped, not killed.
+/// </summary>
+public sealed class DebugSessionLaunchTests : IAsyncDisposable
+{
+    public DebugSessionLaunchTests()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("launch tests run cmd.exe as the child");
+        h = new SessionHarness((args, folder) =>
+        {
+            startedWith = (args, folder);
+            if (startFailure is { } e) throw e;
+            return child = Cmd.Start(script, folder);
+        });
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        // the harness's disconnect makes the session stop the child through its stdin and wait for it to exit. Killing
+        // the child here as well raced that exit: Kill on a tree that is exiting can throw AggregateException ("Access is
+        // denied"), which ChildRun.Kill doesn't catch, so the kill is only a last resort
+        h?.Dispose();
+        if (h is not null && await Task.WhenAny(h.Session.Finished, Task.Delay(Waits.Long)) != h.Session.Finished) child?.Kill();
+        temp.Dispose();
+    }
+
+    private const int Stopped = 42;
+
+    private readonly TempProject temp = new();
+
+    private readonly SessionHarness h = null!;
+
+    private string script = Cmd.ReadyThenWait;
+
+    private Exception? startFailure;
+
+    private ChildRun? child;
+
+    private (IReadOnlyList<string> Args, string Folder)? startedWith;
+
+    private static async Task Ended(Task task) => await task.WaitAsync(Waits.Long, TestContext.Current.CancellationToken);
+
+    private async Task<int> ChildExit() => await child!.Exited.WaitAsync(Waits.Long, TestContext.Current.CancellationToken);
+
+    private string LaunchArguments(string members = "") =>
+        $$"""{"project":{{JsonValue.Create(temp.Project).ToJsonString()}}{{(members.Length > 0 ? "," + members : "")}}}""";
+
+    private void Initialize(bool progress)
+    {
+        h.Call("initialize", $$"""{"supportsProgressReporting":{{(progress ? "true" : "false")}}}""");
+        SessionHarness.AssertEvent(h.Next(), "initialized");
+    }
+
+    // The program connects as soon as Connect is called; gives the Ready handler's task, whose result is the debugger's
+    // disposal count as the handler returns
+    private TaskCompletionSource<Task<int>> ConnectRaisesReady()
+    {
+        var ready = new TaskCompletionSource<Task<int>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Debugger.OnConnect = (_, _, _) => ready.TrySetResult(h.Debugger.RaiseReady(() => h.Debugger.Disposals));
+        return ready;
+    }
+
+    // Launches, waits for the launch's success, and returns the Ready handler's task (still holding the program)
+    private async Task<Task<int>> LaunchedAndHeld(string members = "")
+    {
+        var ready = ConnectRaisesReady();
+        var request = h.Send("launch", LaunchArguments(members));
+        SessionHarness.AssertResponse(h.Until(m => SessionHarness.IsResponse(m, "launch"))[^1], request);
+        return await ready.Task.WaitAsync(Waits.Long, TestContext.Current.CancellationToken);
+    }
+
+    // Launched, configured and running
+    private async Task Launched(string members = "")
+    {
+        var ready = await LaunchedAndHeld(members);
+        h.Call("configurationDone");
+        await Ended(ready);
+    }
+
+    private static string Describe(IEnumerable<JsonObject> messages) => string.Join(" | ", messages.Select(m => m.ToJsonString()));
+
+    private static void AssertNoExited(List<JsonObject> seen) =>
+        Assert.True(!seen.Any(m => SessionHarness.IsEvent(m, "exited")), Describe(seen.Where(m => SessionHarness.IsEvent(m, "exited"))));
+
+    // qclr-run's ready line, relayed as output before ChildRun raises Ready, so before anything the attach reports
+    private static bool IsReadyLineOutput(JsonObject m) =>
+        SessionHarness.IsEvent(m, "output") && (string?)m["body"]!["output"] == Cmd.ReadyLine + "\n";
+
+    // The ready line's output came, once, before the first message that matches
+    private static void AssertReadyLineBefore(List<JsonObject> seen, Func<JsonObject, bool> later)
+    {
+        var ready = seen.FindIndex(IsReadyLineOutput);
+        Assert.True(ready >= 0, "no ready line output: " + Describe(seen));
+        Assert.Equal(1, seen.Count(IsReadyLineOutput));
+        Assert.True(ready < seen.FindIndex(m => later(m)), Describe(seen));
+    }
+
+    // Each entry is in the timeline before the debugger's Dispose, which End does before it completes Finished: so they were
+    // written before the adapter could exit
+    private void AssertWrittenBeforeTheEnd(params string[] entries)
+    {
+        var timeline = h.Timeline.ToList();
+        var order = string.Join(" | ", timeline);
+        var disposed = timeline.IndexOf("Dispose()");
+        Assert.True(disposed >= 0, order);
+        Assert.All(entries, e => Assert.True(timeline.IndexOf(e) is var i && i >= 0 && i < disposed, $"{e}: {order}"));
+    }
+
+    private const string WrongProgramMessage = "another program on the target is using the debugger port";
+
+    [Fact]
+    public void Launch_StartsDotnetRunWithTheConfigsArgumentsInTheProjectsFolder()
+    {
+        h.Send("launch", LaunchArguments("\"target\":\"qemu\",\"args\":[\"a b\"]"));
+
+        Assert.NotNull(startedWith);
+        Assert.Equal(LaunchConfig.Parse(JsonNode.Parse(LaunchArguments("\"target\":\"qemu\",\"args\":[\"a b\"]"))!.AsObject()).DotnetArguments(),
+                     startedWith.Value.Args);
+        Assert.Equal(temp.Folder, startedWith.Value.Folder);
+    }
+
+    [Fact]
+    public void Launch_BadConfiguration_FailsWithoutStartingAnything()
+    {
+        var request = h.Send("launch", """{"project":"App.csproj"}""");
+
+        var response = h.Next();
+
+        SessionHarness.AssertResponse(response, request, success: false);
+        Assert.StartsWith("\"project\" must be an absolute path", (string?)response["message"]);
+        Assert.Null(startedWith);
+        h.AssertQuiet();
+    }
+
+    [Fact]
+    public void Launch_ChildThatCannotStart_FailsTheLaunchAndClosesTheProgress()
+    {
+        startFailure = new InvalidOperationException("couldn't start dotnet");
+        Initialize(progress: true);
+
+        var request = h.Send("launch", LaunchArguments());
+
+        SessionHarness.AssertEvent(h.Next(), "progressStart");
+        SessionHarness.AssertEvent(h.Next(), "progressEnd");
+        var response = h.Next();
+        SessionHarness.AssertResponse(response, request, success: false);
+        Assert.Equal("couldn't start dotnet", (string?)response["message"]);
+        h.AssertQuiet();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("App")]
+    [InlineData("app")]
+    [InlineData("APP")]
+    public async Task Launch_ReadyLine_ConnectsToItsPortAndAnswersWhenTheProgramIsReady(string? entry)
+    {
+        h.Debugger.EntryAssemblyName = entry;
+        var ready = ConnectRaisesReady();
+        Initialize(progress: false);
+
+        var request = h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsResponse(m, "launch"));
+
+        SessionHarness.AssertResponse(seen[^1], request);
+        Assert.Equal((IPAddress.Loopback, 5555, TimeSpan.FromSeconds(30)), h.Debugger.Connected);
+        AssertReadyLineBefore(seen, m => SessionHarness.IsResponse(m, "launch"));
+        Assert.Equal("stderr", (string?)seen.Single(IsReadyLineOutput)["body"]!["category"]);
+        Assert.DoesNotContain(seen, m => ((string?)m["event"])?.StartsWith("progress") == true);
+        var held = await ready.Task.WaitAsync(Waits.Long, TestContext.Current.CancellationToken);
+        await Task.Delay(Waits.Quiet, TestContext.Current.CancellationToken);
+        Assert.False(held.IsCompleted, "Ready returned before configurationDone");
+
+        h.Call("configurationDone");
+
+        Assert.Equal(0, await held.WaitAsync(Waits.Long, TestContext.Current.CancellationToken));
+        Assert.DoesNotContain("Detach()", h.Calls);
+    }
+
+    [Fact]
+    public async Task Launch_WithProgress_StartsBeforeTheChildsOutputAndEndsAfterTheResponse()
+    {
+        var ready = ConnectRaisesReady();
+        Initialize(progress: true);
+
+        h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "progressEnd"));
+
+        var names = seen.Select(m => (string?)m["event"] ?? "response " + m["command"]).ToList();
+        Assert.True(names.IndexOf("progressStart") == 0, Describe(seen));
+        Assert.True(names.IndexOf("response launch") < names.IndexOf("progressEnd"), Describe(seen));
+        Assert.Equal("""{"progressId":"qclr-launch","title":"Starting App on QNX"}""", seen[0]["body"]!.ToJsonString());
+        Assert.Equal("""{"progressId":"qclr-launch"}""", seen[^1]["body"]!.ToJsonString());
+        h.Call("configurationDone");
+        await Ended(await ready.Task);
+    }
+
+    [Theory]
+    [InlineData("Other", null)]
+    [InlineData("App", "Robot")]
+    public async Task Launch_ProgramWithAnotherEntryAssembly_FailsTheLaunchDetachesAndStopsTheChild(string entry, string? assemblyName)
+    {
+        h.Debugger.EntryAssemblyName = entry;
+        var ready = ConnectRaisesReady();
+        Initialize(progress: true);
+
+        var request = h.Send("launch", LaunchArguments(assemblyName is null ? "" : $"\"assemblyName\":\"{assemblyName}\""));
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+        var held = await ready.Task.WaitAsync(Waits.Long, TestContext.Current.CancellationToken);
+
+        var response = seen.Single(m => SessionHarness.IsResponse(m, "launch"));
+        SessionHarness.AssertResponse(response, request, success: false);
+        Assert.StartsWith($"the debugger reached {entry}, not {assemblyName ?? "App"}: {WrongProgramMessage}", (string?)response["message"]);
+        Assert.Contains(seen, m => SessionHarness.IsEvent(m, "progressEnd"));
+        AssertReadyLineBefore(seen, m => SessionHarness.IsResponse(m, "launch"));
+        SessionHarness.WaitUntil(() => h.CountOf("Detach()") == 1, "Detach wasn't called");
+        // stopped through stdin, not killed
+        Assert.Equal(Stopped, await ChildExit());
+        Assert.False(held.IsCompleted, "Ready returned with the wrong program detached");
+    }
+
+    [Fact]
+    public async Task Launch_ProgramWithAnotherEntryAssembly_HoldsReadyUntilTheSessionHasEnded()
+    {
+        // returning would let Mono.Debugging go on with the detached program and reconnect to it
+        h.Debugger.EntryAssemblyName = "Other";
+        var ready = ConnectRaisesReady();
+        h.Send("launch", LaunchArguments());
+        h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+        var held = await ready.Task.WaitAsync(Waits.Long, TestContext.Current.CancellationToken);
+        await ChildExit();
+        await Task.Delay(Waits.Quiet, TestContext.Current.CancellationToken);
+        Assert.False(held.IsCompleted, "Ready returned before the session ended");
+
+        h.Call("disconnect");
+
+        // returns only once the debugger is disposed (the handler's result is the disposal count as it returns)
+        Assert.Equal(1, await held.WaitAsync(Waits.Long, TestContext.Current.CancellationToken));
+        await Ended(h.Session.Finished);
+        Assert.Equal(1, h.CountOf("Detach()"));
+        Assert.Equal(1, h.Debugger.Disposals);
+    }
+
+    [Fact]
+    public async Task Launch_FailedLaunch_SendsNoExitedEvent()
+    {
+        // was a bug: the stopped child's exit code was reported as the program's
+        h.Debugger.EntryAssemblyName = "Other";
+        var ready = ConnectRaisesReady();
+
+        h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+        var held = await ready.Task.WaitAsync(Waits.Long, TestContext.Current.CancellationToken);
+        await ChildExit();
+
+        AssertNoExited(seen);
+        h.AssertQuiet();
+
+        // nor when the session ends afterwards
+        h.Call("disconnect");
+        await Ended(held);
+        await Ended(h.Session.Finished);
+        h.AssertQuiet();
+    }
+
+    [Fact]
+    public async Task Launch_ConnectThrows_FailsTheLaunchNamingThePortAndTheReason()
+    {
+        h.Debugger.OnConnect = (_, _, _) => throw new IOException("connection refused");
+
+        var request = h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+
+        var response = seen.Single(m => SessionHarness.IsResponse(m, "launch"));
+        SessionHarness.AssertResponse(response, request, success: false);
+        Assert.Equal("couldn't attach to the program through 127.0.0.1:5555; if the target refuses SSH port forwarding, " +
+                     "allow AllowTcpForwarding in its sshd configuration (connection refused)", (string?)response["message"]);
+        Assert.Equal(Stopped, await ChildExit());
+        AssertNoExited(seen);
+        AssertReadyLineBefore(seen, m => SessionHarness.IsResponse(m, "launch"));
+        h.AssertQuiet();
+    }
+
+    [Fact]
+    public async Task Launch_ConnectionEndsBeforeReady_FailsTheLaunchNamingThePort()
+    {
+        // Connect only starts connecting: its failures arrive as Exited
+        h.Debugger.OnConnect = (_, _, _) => h.Debugger.RaiseExited();
+
+        var request = h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+
+        var response = seen.Single(m => SessionHarness.IsResponse(m, "launch"));
+        SessionHarness.AssertResponse(response, request, success: false);
+        Assert.Equal("couldn't attach to the program through 127.0.0.1:5555; if the target refuses SSH port forwarding, " +
+                     "allow AllowTcpForwarding in its sshd configuration", (string?)response["message"]);
+        Assert.Equal(Stopped, await ChildExit());
+        AssertNoExited(seen);
+        AssertReadyLineBefore(seen, m => SessionHarness.IsResponse(m, "launch"));
+        h.AssertQuiet();
+    }
+
+    [Fact]
+    public void Launch_ChildExitsBeforeTheReadyLine_FailsWithItsLastErrorLine()
+    {
+        script = "echo Building...& 1>&2 echo C:\\src\\App.csproj : error QCLR1040: no QNX target& exit 1";
+
+        var request = h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+
+        var response = seen.Single(m => SessionHarness.IsResponse(m, "launch"));
+        SessionHarness.AssertResponse(response, request, success: false);
+        Assert.Equal("C:\\src\\App.csproj : error QCLR1040: no QNX target", (string?)response["message"]);
+        Assert.Contains(seen, m => SessionHarness.IsEvent(m, "output") && (string?)m["body"]!["output"] == "Building...\n"
+                                   && (string?)m["body"]!["category"] == "stdout");
+        AssertNoExited(seen);
+        Assert.Null(h.Debugger.Connected);
+    }
+
+    [Fact]
+    public void Launch_ChildExitsBeforeTheReadyLineWithoutAnErrorLine_FailsWithItsExitCode()
+    {
+        script = "echo Building...& exit 3";
+
+        var request = h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+
+        var response = seen.Single(m => SessionHarness.IsResponse(m, "launch"));
+        SessionHarness.AssertResponse(response, request, success: false);
+        Assert.Equal("dotnet run ended with exit code 3 before the program started", (string?)response["message"]);
+    }
+
+    [Fact]
+    public async Task EntryAssemblyAfterReady_Mismatch_IsReportedOnStderrThenDetachesAndStopsTheChild()
+    {
+        // a program that hasn't started has no entry assembly at Ready: it is checked when the runtime opens it
+        await Launched();
+
+        h.Debugger.EntryAssemblyName = "Other";
+        h.Debugger.RaiseAssemblyLoaded();
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+
+        var output = seen.Single(m => SessionHarness.IsEvent(m, "output") && ((string?)m["body"]!["output"])!.Contains(WrongProgramMessage));
+        Assert.Equal("stderr", (string?)output["body"]!["category"]);
+        Assert.StartsWith("the debugger reached Other, not App: ", (string?)output["body"]!["output"]);
+        Assert.EndsWith("\n", (string?)output["body"]!["output"]);
+        Assert.DoesNotContain(seen, m => (string?)m["type"] == "response");
+        Assert.Equal(Stopped, await ChildExit());
+        SessionHarness.WaitUntil(() => h.CountOf("Detach()") == 1, "Detach wasn't called");
+        AssertNoExited(seen);
+    }
+
+    [Theory]
+    [InlineData("App")]
+    [InlineData("aPP")]
+    public async Task EntryAssemblyAfterReady_Match_IsCheckedOnlyOnce(string entry)
+    {
+        await Launched();
+
+        h.Debugger.EntryAssemblyName = entry;
+        h.Debugger.RaiseAssemblyLoaded();
+        h.Debugger.EntryAssemblyName = "Other";
+        h.Debugger.RaiseAssemblyLoaded();
+
+        h.AssertQuiet();
+        Assert.DoesNotContain("Detach()", h.Calls);
+        Assert.False(child!.Exited.IsCompleted);
+    }
+
+    [Fact]
+    public async Task EntryAssemblyAfterReady_StillUnknown_WaitsForALaterAssemblyLoaded()
+    {
+        await Launched();
+
+        h.Debugger.RaiseAssemblyLoaded();
+        h.Debugger.RaiseAssemblyLoaded();
+        h.AssertQuiet();
+        h.Debugger.EntryAssemblyName = "Other";
+        h.Debugger.RaiseAssemblyLoaded();
+
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+        Assert.Contains(seen, m => SessionHarness.IsEvent(m, "output") && ((string?)m["body"]!["output"])!.Contains(WrongProgramMessage));
+        Assert.Equal(Stopped, await ChildExit());
+    }
+
+    [Fact]
+    public async Task EntryAssemblyKnownAtReady_IsNotCheckedAgainOnAssemblyLoaded()
+    {
+        h.Debugger.EntryAssemblyName = "App";
+        await Launched();
+
+        h.Debugger.EntryAssemblyName = "Other";
+        h.Debugger.RaiseAssemblyLoaded();
+
+        h.AssertQuiet();
+        Assert.DoesNotContain("Detach()", h.Calls);
+    }
+
+    [Theory]
+    [InlineData("disconnect", null)]
+    [InlineData("disconnect", """{"terminateDebuggee":false}""")]
+    [InlineData("disconnect", """{"terminateDebuggee":true}""")]
+    [InlineData("terminate", null)]
+    public async Task Disconnect_AfterLaunch_AlwaysStopsTheChildThroughStdin_ThenReportsItsExitCode(string command, string? arguments)
+    {
+        // the program always ends with the session: dotnet run's stdin closes when the adapter exits anyway
+        bool? finishedAtDispose = null;
+        h.Debugger.OnDispose = () => finishedAtDispose = h.Session.Finished.IsCompleted;
+        await Launched();
+
+        h.Call(command, arguments);
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+        await Ended(h.Session.Finished);
+
+        var exited = seen.Single(m => SessionHarness.IsEvent(m, "exited"));
+        Assert.Equal(Stopped, (int)exited["body"]!["exitCode"]!);
+        Assert.Equal(Stopped, await ChildExit());
+        Assert.Equal(["Dispose()"], h.Calls.Skip(1));
+        Assert.False(finishedAtDispose);
+        h.AssertQuiet();
+    }
+
+    [Fact]
+    public async Task Disconnect_DuringTheHold_KeepsTheProgramSuspendedUntilTheSessionHasEnded()
+    {
+        var ready = await LaunchedAndHeld();
+        Assert.False(ready.IsCompleted);
+
+        h.Call("disconnect", """{"terminateDebuggee":false}""");
+
+        // Ready returns only once the child was stopped and the debugger disposed
+        Assert.Equal(1, await ready.WaitAsync(Waits.Long, TestContext.Current.CancellationToken));
+        Assert.Equal(Stopped, await ChildExit());
+        await Ended(h.Session.Finished);
+        Assert.DoesNotContain("Detach()", h.Calls);
+    }
+
+    [Fact]
+    public async Task Disconnect_BeforeTheReadyLine_StopsTheChildAndFailsTheLaunch()
+    {
+        script = "set /p x=& exit 42";
+        var launch = h.Send("launch", LaunchArguments());
+
+        var disconnect = h.Send("disconnect");
+        SessionHarness.AssertResponse(h.Next(), disconnect);
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+        await Ended(h.Session.Finished);
+
+        var response = seen.Single(m => SessionHarness.IsResponse(m, "launch"));
+        SessionHarness.AssertResponse(response, launch, success: false);
+        Assert.Equal("dotnet run ended with exit code 42 before the program started", (string?)response["message"]);
+        Assert.Equal(Stopped, await ChildExit());
+        AssertNoExited(seen);
+        Assert.Null(h.Debugger.Connected);
+        Assert.Equal(1, h.Debugger.Disposals);
+    }
+
+    [Fact]
+    public async Task Run_InputEndsAfterLaunch_StopsTheChildThroughStdin()
+    {
+        await Launched();
+
+        await Ended(Task.Run(h.Session.Run, TestContext.Current.CancellationToken));
+
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+        Assert.Equal(Stopped, (int)seen.Single(m => SessionHarness.IsEvent(m, "exited"))["body"]!["exitCode"]!);
+        Assert.Equal(Stopped, await ChildExit());
+        Assert.Equal(["Dispose()"], h.Calls.Skip(1));
+    }
+
+    // Shutdown awaits the child's exit handling before End, so these are written before Dispose (formerly a race)
+    [Theory]
+    [InlineData("disconnect")]
+    [InlineData("terminate")]
+    public async Task Disconnect_AfterLaunch_WritesExitedAndTerminatedBeforeTheSessionEnds(string command)
+    {
+        await Launched();
+
+        h.Call(command);
+        await Ended(h.Session.Finished);
+
+        AssertWrittenBeforeTheEnd("event exited", "event terminated");
+    }
+
+    [Fact]
+    public async Task Disconnect_BeforeTheReadyLine_WritesTheFailedLaunchAndTerminatedBeforeTheSessionEnds()
+    {
+        script = "set /p x=& exit 42";
+        h.Send("launch", LaunchArguments());
+
+        h.Call("disconnect");
+        await Ended(h.Session.Finished);
+
+        AssertWrittenBeforeTheEnd("response launch failed", "event terminated");
+    }
+
+    [Fact]
+    public async Task Run_InputEndsAfterLaunch_WritesExitedAndTerminatedBeforeRunReturns()
+    {
+        await Launched();
+
+        await Ended(Task.Run(h.Session.Run, TestContext.Current.CancellationToken));
+
+        AssertWrittenBeforeTheEnd("event exited", "event terminated");
+    }
+
+    [Fact]
+    public async Task ProgramEnds_ExitedAndTerminatedAreSentOnce_WithTheChildsExitCode()
+    {
+        await Launched();
+
+        // the connection drops first (twice, as a detach and an exit can both report it), then qclr-run exits
+        h.Debugger.RaiseExited();
+        h.Debugger.RaiseExited();
+        child!.Stop();
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+        await ChildExit();
+
+        var exited = seen.Single(m => SessionHarness.IsEvent(m, "exited"));
+        Assert.Equal(Stopped, (int)exited["body"]!["exitCode"]!);
+        Assert.True(seen.IndexOf(exited) < seen.Count - 1);
+        h.AssertQuiet();
+
+        h.Call("disconnect");
+        await Ended(h.Session.Finished);
+        Assert.Equal(1, h.Debugger.Disposals);
+    }
+}

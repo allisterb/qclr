@@ -41,16 +41,27 @@ public interface IDebugger : IDisposable
     /// <summary>The debugger's own messages for the user (category "console").</summary>
     event Action<string>? Message;
 
-    /// <summary>The connection to the program ended (it exited, or the debugger detached).</summary>
+    /// <summary>
+    /// The connection to the program ended: it exited, the debugger detached, or <see cref="Connect"/> gave up (its
+    /// failures arrive here, not as exceptions).
+    /// </summary>
     event Action? Exited;
+
+    /// <summary>The program loaded an assembly (raised on the debugger's event thread).</summary>
+    event Action? AssemblyLoaded;
+    #endregion
+
+    #region Properties
+    /// <summary>
+    /// The name of the assembly the program started from (to check the debugger reached the launched app); null until the
+    /// runtime has opened it, which is after <see cref="Ready"/> for a program that hasn't started yet.
+    /// </summary>
+    string? EntryAssemblyName { get; }
     #endregion
 
     #region Methods
-    /// <summary>Connects to an agent at <paramref name="address"/>:<paramref name="port"/>, retrying while it doesn't listen yet.</summary>
+    /// <summary>Starts connecting to an agent at <paramref name="address"/>:<paramref name="port"/>, retrying while it doesn't listen yet.</summary>
     void Connect(IPAddress address, int port, TimeSpan retryFor);
-
-    /// <summary>The name of the assembly the program started from (to check the attach found the launched app), or null.</summary>
-    string? EntryAssemblyName { get; }
 
     IReadOnlyList<DebugBreakpoint> SetBreakpoints(string path, IReadOnlyList<(int Line, string? Condition)> lines);
 
@@ -80,7 +91,10 @@ public interface IDebugger : IDisposable
 
     void Pause();
 
-    /// <summary>Lets the program run on without the debugger.</summary>
+    /// <summary>Lets the program run on without the debugger (also before <see cref="Ready"/> has returned).</summary>
     void Detach();
+
+    /// <summary>Ends the program (the runtime's own exit, code 0) and waits for the request to be sent: for an attach, where there is no qclr-run to stop it.</summary>
+    void Terminate();
     #endregion
 }

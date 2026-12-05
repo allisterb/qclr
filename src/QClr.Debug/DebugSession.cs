@@ -15,6 +15,8 @@ using System.Threading.Tasks;
 /// <para>The order that holds early breakpoints: <c>initialized</c> goes out right after <c>initialize</c>, so the client's
 /// breakpoints are stored before the program connects; when it connects, <see cref="IDebugger.Ready"/> answers the
 /// launch and then waits (up to <see cref="ConfigurationWait"/>) for <c>configurationDone</c> before the program runs.</para>
+/// <para>A launched program always ends with the session: <c>dotnet run</c>'s stdin, qclr-run's stop channel, closes
+/// when the adapter exits, so a <c>disconnect</c> without <c>terminateDebuggee</c> stops it too.</para>
 /// </summary>
 public sealed class DebugSession
 {
@@ -32,27 +34,38 @@ public sealed class DebugSession
             Event("thread", new JsonObject { ["reason"] = started ? "started" : "exited", ["threadId"] = thread });
         debugger.Message += text => Output("console", text + "\n");
         debugger.Exited += () => Task.Run(OnProgramGone);
+        debugger.AssemblyLoaded += OnAssemblyLoaded;
     }
     #endregion
 
     #region Properties
-    /// <summary>Completes when the session has ended (after <c>disconnect</c>, or when the program ended and was reported).</summary>
+    /// <summary>
+    /// Completes when the session has ended (after <c>disconnect</c> or <c>terminate</c>, or the client closing the input)
+    /// and the program was stopped or detached and the debugger disposed.
+    /// </summary>
     public Task Finished => finished.Task;
     #endregion
 
     #region Methods
-    /// <summary>Reads and handles requests until the client closes the input or the session ends.</summary>
+    /// <summary>Reads and handles requests until the client closes the input or the session ends; then shuts down, also on a read failure.</summary>
     public void Run()
     {
-        while (!finished.Task.IsCompleted && dap.Read() is { } message)
-            if ((string?)message["type"] == "request") Handle(message);
-        End();
+        try
+        {
+            while (!finished.Task.IsCompleted && dap.Read() is { } message)
+                if (Text(message, "type") == "request") Handle(message);
+        }
+        finally
+        {
+            // the client is gone: a launched program is stopped, an attached one left running
+            Shutdown(!attached).Wait();
+        }
     }
 
     /// <summary>Handles one request; a failure is an error response with the exception's message.</summary>
     public void Handle(JsonObject request)
     {
-        var command = (string?)request["command"] ?? "";
+        var command = Text(request, "command") ?? "";
         var args = request["arguments"] as JsonObject ?? [];
         try
         {
@@ -85,7 +98,8 @@ public sealed class DebugSession
                     break;
                 case "setBreakpoints":
                     var path = (string?)args["source"]?["path"] ?? throw new ArgumentException("setBreakpoints needs source.path");
-                    var lines = (args["breakpoints"] as JsonArray ?? []).Select(n => ((int)n!["line"]!, (string?)n["condition"])).ToList();
+                    var lines = (args["breakpoints"] as JsonArray ?? []).Select(n =>
+                        n is JsonObject o ? (Int(o, "line"), Text(o, "condition")) : throw new ArgumentException("a breakpoint must be an object with \"line\"")).ToList();
                     Respond(request, new JsonObject
                     {
                         ["breakpoints"] = new JsonArray([.. debugger.SetBreakpoints(path, lines).Select(bp => (JsonNode)new JsonObject
@@ -96,7 +110,7 @@ public sealed class DebugSession
                     });
                     break;
                 case "setExceptionBreakpoints":
-                    debugger.BreakOnAllExceptions((args["filters"] as JsonArray ?? []).Any(f => (string?)f == "all"));
+                    debugger.BreakOnAllExceptions((args["filters"] as JsonArray ?? []).Any(f => f is JsonValue v && v.TryGetValue<string>(out var s) && s == "all"));
                     Respond(request);
                     break;
                 case "threads":
@@ -133,10 +147,7 @@ public sealed class DebugSession
                     });
                     break;
                 case "evaluate":
-                    var context = (string?)args["context"];
-                    var noSideEffects = context == "hover" || (args["noSideEffects"] is JsonValue ns && ns.TryGetValue<bool>(out var n) && n);
-                    var result = debugger.Evaluate((string?)args["expression"] ?? "", Int(args, "frameId", 0), noSideEffects, Timeout(args));
-                    Respond(request, Value(result, "result"));
+                    Respond(request, Value(Evaluate(args), "result"));
                     break;
                 case "exceptionInfo":
                     var info = debugger.ExceptionInfo(Int(args, "threadId")) ?? throw new InvalidOperationException("the thread isn't stopped on an exception");
@@ -168,10 +179,11 @@ public sealed class DebugSession
                     break;
                 case "disconnect":
                 case "terminate":
-                    // answered first: clients kill an adapter that takes long (Meadow.Debugging's lesson)
+                    // answered first: clients kill an adapter that takes long (Meadow.Debugging's lesson). Only an attach can
+                    // leave its program running (see the class remarks)
                     Respond(request);
-                    var terminate = args["terminateDebuggee"] is JsonValue t && t.TryGetValue<bool>(out var tb) ? tb : !attached;
-                    Task.Run(() => Shutdown(terminate || command == "terminate"));
+                    var terminateDebuggee = args["terminateDebuggee"] is JsonValue t && t.TryGetValue<bool>(out var tb) && tb;
+                    _ = Shutdown(!attached || terminateDebuggee || command == "terminate");
                     break;
                 default:
                     // VS ends the session on most failed responses: requests this adapter doesn't advertise get an empty success
@@ -185,59 +197,108 @@ public sealed class DebugSession
         }
     }
 
+    // Evaluation failures (a stale frame, the program running) are shown as the result, not a failed response, which
+    // would end a VS session; hovers and noSideEffects allow no method calls in the program
+    private DebugValue Evaluate(JsonObject args)
+    {
+        var expression = Text(args, "expression") ?? "";
+        var noSideEffects = Text(args, "context") == "hover" || (args["noSideEffects"] is JsonValue ns && ns.TryGetValue<bool>(out var n) && n);
+        try { return debugger.Evaluate(expression, Int(args, "frameId", 0), noSideEffects, Timeout(args)); }
+        catch (Exception e) when (e is not OutOfMemoryException) { return new(expression, e.Message, null, 0, null); }
+    }
+
     private void Launch(JsonObject request, JsonObject args)
     {
         var config = LaunchConfig.Parse(args);
         pending = request;
         expected = config.AssemblyName;
         Progress("start", $"Starting {config.AssemblyName} on QNX");
-        var c = child = startChild(config.DotnetArguments(), Path.GetDirectoryName(config.Project)!);
-        c.Output += (category, line) => Output(category, line + "\n");
-        c.Ready += port => Task.Run(() =>
+        ChildRun c;
+        try { c = child = startChild(config.DotnetArguments(), Path.GetDirectoryName(config.Project)!); }
+        catch
         {
-            try { debugger.Connect(IPAddress.Loopback, port, ConnectRetry); }
-            catch (Exception e) when (e is not OutOfMemoryException)
-            {
-                FailLaunch($"couldn't attach to the program through 127.0.0.1:{port} ({e.Message}); if the target refuses SSH " +
-                           "port forwarding, allow AllowTcpForwarding in its sshd configuration");
-            }
-        });
-        c.Exited.ContinueWith(t => OnChildExit(t.Result));
+            // answered by Handle's catch
+            pending = null;
+            Progress("end", null);
+            throw;
+        }
+        c.Output += (category, line) => Output(category, line + "\n");
+        c.Ready += port =>
+        {
+            connectFailure = $"couldn't attach to the program through 127.0.0.1:{port}; if the target refuses SSH port forwarding, " +
+                             "allow AllowTcpForwarding in its sshd configuration";
+            Task.Run(() => Connect(() => IPAddress.Loopback, port));
+        };
+        childReported = c.Exited.ContinueWith(t => OnChildExit(t.Result));
         c.Begin();
     }
 
     private void Attach(JsonObject request, JsonObject args)
     {
-        var host = (string?)args["address"] ?? "127.0.0.1";
-        var address = IPAddress.TryParse(host, out var ip) ? ip : Dns.GetHostAddresses(host).First();
-        pending = request;
+        var host = Text(args, "address") ?? "127.0.0.1";
+        var port = Int(args, "port");
+        connectFailure = $"couldn't attach to {host}:{port}";
         attached = true;
-        Task.Run(() =>
-        {
-            try { debugger.Connect(address, Int(args, "port"), ConnectRetry); }
-            catch (Exception e) when (e is not OutOfMemoryException) { FailLaunch($"couldn't attach to {host}:{Int(args, "port")} ({e.Message})"); }
-        });
+        pending = request;
+        // a host name is looked up here, off the reader's thread
+        Task.Run(() => Connect(() => IPAddress.TryParse(host, out var ip) ? ip : Dns.GetHostAddresses(host).First(), port));
+    }
+
+    // Connection failures normally arrive as the debugger's Exited (OnProgramGone); a throw here is the rest
+    private void Connect(Func<IPAddress> address, int port)
+    {
+        try { debugger.Connect(address(), port, ConnectRetry); }
+        catch (Exception e) when (e is not OutOfMemoryException) { FailLaunch($"{connectFailure} ({e.Message})"); }
     }
 
     // The program connected and is suspended: answer the launch, then hold it until the client is configured
     private void OnReady()
     {
-        if (!attached && debugger.EntryAssemblyName is { } entry && !entry.Equals(expected, StringComparison.OrdinalIgnoreCase))
+        if (!attached)
         {
-            // another program holds the agent's port on the target (task 0013, "A remote port collision")
-            FailLaunch($"the debugger reached {entry}, not {expected}: another program on the target is using the debugger port. " +
-                       "Stop it, or set \"assemblyName\" if the app's assembly name differs from its project's");
-            debugger.Detach();
-            return;
+            // another program holding the agent's port on the target (task 0013, "A remote port collision"); a program that
+            // hasn't started has no entry assembly yet, and is checked when the runtime opens it (OnAssemblyLoaded)
+            if (debugger.EntryAssemblyName is not { } entry) Interlocked.Exchange(ref entryUnchecked, 1);
+            else if (!entry.Equals(expected, StringComparison.OrdinalIgnoreCase))
+            {
+                WrongProgram(entry);
+                // held: returning lets Mono.Debugging go on with the detached program and, with no breakpoints stored,
+                // reconnect to it
+                closed.Wait();
+                return;
+            }
         }
         if (Interlocked.Exchange(ref pending, null) is { } request) Respond(request);
         Progress("end", null);
         WaitHandle.WaitAny([configured.WaitHandle, ending.WaitHandle], ConfigurationWait);
+        // stopped during the hold: the program stays suspended until it is ended, since returning would run it
+        if (terminating) closed.Wait();
     }
 
-    // The program's connection ended: report its exit code (qclr-run's, which may still be releasing the target's lock)
+    private void OnAssemblyLoaded()
+    {
+        if (Volatile.Read(ref entryUnchecked) == 0 || debugger.EntryAssemblyName is not { } entry || Interlocked.Exchange(ref entryUnchecked, 0) == 0)
+            return;
+        // not on the debugger's event thread, which a detach waits for
+        if (!entry.Equals(expected, StringComparison.OrdinalIgnoreCase)) Task.Run(() => WrongProgram(entry));
+    }
+
+    private void WrongProgram(string entry)
+    {
+        FailLaunch($"the debugger reached {entry}, not {expected}: another program on the target is using the debugger port. " +
+                   "Stop it, or set \"assemblyName\" if the app's assembly name differs from its project's");
+        debugger.Detach();
+    }
+
+    // The program's connection ended: report its exit code (qclr-run's, which may still be releasing the target's lock);
+    // before Ready, it is the connection that failed
     private async Task OnProgramGone()
     {
+        if (Volatile.Read(ref pending) is not null)
+        {
+            FailLaunch(connectFailure ?? "the debugger couldn't connect to the program");
+            return;
+        }
         int? code = null;
         if (child is { } c)
         {
@@ -249,8 +310,8 @@ public sealed class DebugSession
 
     private void OnChildExit(int code)
     {
-        if (pending is not null) FailLaunch(child?.LastError ?? $"dotnet run ended with exit code {code} before the program started");
-        else if (!debuggerGone) Exit(code);
+        if (Volatile.Read(ref pending) is not null) FailLaunch(child?.LastError ?? $"dotnet run ended with exit code {code} before the program started");
+        else if (!exitReported) Exit(code);
     }
 
     private void FailLaunch(string message)
@@ -258,72 +319,93 @@ public sealed class DebugSession
         if (Interlocked.Exchange(ref pending, null) is { } request) Fail(request, message);
         else Output("stderr", message + "\n");
         Progress("end", null);
-        child?.Kill();
+        // reported before the child is stopped, whose own exit code isn't the program's
         Exit(null);
+        if (child is { } c) _ = StopChild(c);
     }
 
-    // exited (with a code when known) and terminated, once
+    // exited (with a code when known) and terminated, once; a second caller returns only after they are written
     private void Exit(int? code)
     {
-        debuggerGone = true;
-        if (Interlocked.Exchange(ref exitSent, 1) != 0) return;
-        if (code is { } c) Event("exited", new JsonObject { ["exitCode"] = c });
-        Event("terminated");
+        exitReported = true;
+        lock (exitGate)
+        {
+            if (exitSent) return;
+            exitSent = true;
+            if (code is { } c) Event("exited", new JsonObject { ["exitCode"] = c });
+            Event("terminated");
+        }
     }
 
-    // Stops (or detaches from) the program, in the background after the response: through qclr-run's stdin, so it stops
-    // the program its own way and reports its status; disposing the debugger first would send VirtualMachine.Exit
-    private async Task Shutdown(bool terminate)
+    // Once per session (disconnect, terminate, or the input ending), in the background after the response
+    private Task Shutdown(bool terminate)
     {
+        lock (shutdownGate) return shutdown ??= Task.Run(() => ShutdownCore(terminate));
+    }
+
+    // A launched program is stopped through qclr-run, so it stops the program its own way, reports its status and releases
+    // the target's lock; disposing the debugger first would send VirtualMachine.Exit. An attach detaches or terminates.
+    private async Task ShutdownCore(bool terminate)
+    {
+        terminating = terminate;
         ending.Set();
         try
         {
             if (child is { } c)
             {
-                if (!c.IsReady) c.Kill();  // nothing on the target yet: dotnet and MSBuild don't read stdin
-                else if (terminate) c.Stop();
-                else debugger.Detach();
-                if (await Task.WhenAny(c.Exited, Task.Delay(ShutdownWait)) != c.Exited)
-                {
-                    debugger.Detach();
-                    c.Kill();
-                }
+                await StopChild(c);
+                // the exit (or the failed launch) is written before End lets the adapter exit
+                if (c.Exited.IsCompleted && childReported is { } reported) await reported;
             }
-            // an attach: detach and leave the program running, or (terminateDebuggee) let End's Dispose end it, the only
-            // way without qclr-run (VirtualMachine.Exit)
-            else if (!terminate) debugger.Detach();
+            else if (attached && terminate) debugger.Terminate();
+            else if (attached) debugger.Detach();
         }
         catch (Exception e) when (e is not OutOfMemoryException) { Output("stderr", $"stopping: {e.Message}\n"); }
         finally { End(); }
     }
 
+    // Closes qclr-run's stdin (before its ready line too: it stops as soon as it starts); kills only if it doesn't end in time
+    private static async Task StopChild(ChildRun c)
+    {
+        c.Stop();
+        if (await Task.WhenAny(c.Exited, Task.Delay(ShutdownWait)) != c.Exited) c.Kill();
+    }
+
     private void End()
     {
-        if (!finished.TrySetResult()) return;
+        if (Interlocked.Exchange(ref ended, 1) != 0) return;
         try { debugger.Dispose(); }
         catch (Exception e) when (e is not OutOfMemoryException) { }
         child?.Dispose();
+        closed.Set();
+        finished.TrySetResult();
     }
 
     private void Respond(JsonObject request, JsonObject? body = null) =>
-        dap.Write(new JsonObject
+        Send(new JsonObject
         {
-            ["type"] = "response", ["request_seq"] = (int?)request["seq"] ?? 0, ["success"] = true,
-            ["command"] = (string?)request["command"], ["body"] = body ?? []
+            ["type"] = "response", ["request_seq"] = Seq(request), ["success"] = true, ["command"] = Text(request, "command"),
+            ["body"] = body ?? []
         });
 
     private void Fail(JsonObject request, string message) =>
-        dap.Write(new JsonObject
+        Send(new JsonObject
         {
-            ["type"] = "response", ["request_seq"] = (int?)request["seq"] ?? 0, ["success"] = false,
-            ["command"] = (string?)request["command"], ["message"] = message,
+            ["type"] = "response", ["request_seq"] = Seq(request), ["success"] = false, ["command"] = Text(request, "command"),
+            ["message"] = message,
             ["body"] = new JsonObject { ["error"] = new JsonObject { ["id"] = 1, ["format"] = message.Replace("{", "{{").Replace("}", "}}") } }
         });
 
-    private void Event(string name, JsonObject? body = null) =>
-        dap.Write(new JsonObject { ["type"] = "event", ["event"] = name, ["body"] = body ?? [] });
+    private void Event(string name, JsonObject? body = null) => Send(new JsonObject { ["type"] = "event", ["event"] = name, ["body"] = body ?? [] });
 
     private void Output(string category, string text) => Event("output", new JsonObject { ["category"] = category, ["output"] = text });
+
+    // A client that has gone away can't be told anything; the debugger's and the child's threads carry on
+    private void Send(JsonObject message)
+    {
+        try { dap.Write(message); }
+        catch (Exception e) when (e is IOException or ObjectDisposedException) { }
+    }
 
     // progressStart/progressEnd only for clients that said they show them (VS warns about unknown messages)
     private void Progress(string phase, string? title)
@@ -342,6 +424,10 @@ public sealed class DebugSession
     private static int Int(JsonObject args, string name, int? fallback = null) =>
         args[name] is JsonValue v && v.TryGetValue<int>(out var i) ? i
         : fallback ?? throw new ArgumentException($"the request needs \"{name}\"");
+
+    private static string? Text(JsonObject o, string name) => o[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+
+    private static int Seq(JsonObject request) => request["seq"] is JsonValue v && v.TryGetValue<int>(out var i) ? i : 0;
 
     // VS sends a timeout (ms) with variables and evaluate requests; others get a few seconds
     private static TimeSpan Timeout(JsonObject args) => TimeSpan.FromMilliseconds(Math.Clamp(Int(args, "timeout", 5000), 100, 60_000));
@@ -364,9 +450,17 @@ public sealed class DebugSession
 
     private readonly ManualResetEventSlim configured = new();
 
+    // Set when shutdown starts: releases the configurationDone hold
     private readonly ManualResetEventSlim ending = new();
 
+    // Set when the session has ended (End): releases a hold kept for a stop
+    private readonly ManualResetEventSlim closed = new();
+
     private readonly TaskCompletionSource finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private readonly object shutdownGate = new();
+
+    private Task? shutdown;
 
     // The launch or attach request, until it is answered
     private JsonObject? pending;
@@ -375,14 +469,29 @@ public sealed class DebugSession
 
     private string? expected;
 
-    private bool attached;
+    // What a failed connection is reported as (the launch's adds the AllowTcpForwarding hint)
+    private string? connectFailure;
+
+    private volatile bool attached;
+
+    private volatile bool terminating;
+
+    private volatile bool exitReported;
 
     private bool progress;
 
     private int progressOpen;
 
-    private int exitSent;
+    private readonly object exitGate = new();
 
-    private volatile bool debuggerGone;
+    private bool exitSent;
+
+    private int ended;
+
+    // The child's exit handling (OnChildExit), which shutdown waits for
+    private Task? childReported;
+
+    // 1 while a launched program's entry assembly is still to be checked
+    private int entryUnchecked;
     #endregion
 }

@@ -30,13 +30,15 @@ public sealed class SoftDebugger : IDebugger
         // raised before Mono.Debugging adds the stored breakpoints and resumes the program: the hold for configurationDone
         session.TargetReady += (_, _) => Ready?.Invoke();
         session.TargetHitBreakpoint += (_, e) => OnStopped(e, "breakpoint");
-        session.TargetStopped += (_, e) => OnStopped(e, "step");
+        // a pause also arrives as TargetStopped (SoftDebuggerSession.OnStop), never as TargetInterrupted
+        session.TargetStopped += (_, e) => OnStopped(e, Interlocked.Exchange(ref pausing, 0) != 0 ? "pause" : "step");
         session.TargetInterrupted += (_, e) => OnStopped(e, "pause");
         session.TargetExceptionThrown += (_, e) => OnStopped(e, "exception");
         session.TargetUnhandledException += (_, e) => OnStopped(e, "exception");
         session.TargetThreadStarted += (_, e) => { if (e.Thread is { } t) ThreadChanged?.Invoke(ThreadId(t), true); };
         session.TargetThreadStopped += (_, e) => { if (e.Thread is { } t) ThreadChanged?.Invoke(ThreadId(t), false); };
         session.TargetExited += (_, _) => Exited?.Invoke();
+        session.AssemblyLoaded += (_, _) => AssemblyLoaded?.Invoke();
     }
     #endregion
 
@@ -50,6 +52,8 @@ public sealed class SoftDebugger : IDebugger
     public event Action<string>? Message;
 
     public event Action? Exited;
+
+    public event Action? AssemblyLoaded;
     #endregion
 
     #region Properties
@@ -143,9 +147,10 @@ public sealed class SoftDebugger : IDebugger
         locals.AddRange(frame.GetParameters(options));
         locals.AddRange(frame.GetLocalVariables(options));
         var scopes = new List<(string, int)> { ("Locals", Store(new Scope(locals))) };
-        lock (gate)
-            if (index == 0 && stoppedOnException.Contains(threadId) && frame.GetException(options)?.Instance is { } exception)
-                scopes.Add(("Exception", Store(new Scope([exception]))));
+        bool onException;
+        lock (gate) onException = index == 0 && stoppedOnException.Contains(threadId);
+        // outside the lock: GetException may evaluate, and the event thread's OnStopped needs the lock
+        if (onException && frame.GetException(options)?.Instance is { } exception) scopes.Add(("Exception", Store(new Scope([exception]))));
         return scopes;
     }
 
@@ -153,18 +158,21 @@ public sealed class SoftDebugger : IDebugger
     {
         object? container;
         lock (gate) container = reference > 0 && reference <= values.Count ? values[reference - 1] : null;
-        var (children, parent) = container switch
+        // a hover's children are expanded under the hover's rules; one deadline for the whole request
+        var deadline = DateTime.UtcNow + timeout;
+        var (children, parent, noSideEffects) = container switch
         {
-            Scope s => (s.Values, (string?)null),
-            Child c => (c.Value.GetAllChildren(Options(timeout, false)), c.EvaluateName),
+            Scope s => (s.Values, (string?)null, false),
+            Child c => (c.Value.GetAllChildren(Options(timeout, c.NoSideEffects)), c.EvaluateName, c.NoSideEffects),
             _ => throw new ArgumentException($"no variables with reference {reference} (the program has resumed since)")
         };
         return [.. children.Select(v =>
         {
-            Wait(v, timeout);
+            Wait(v, deadline - DateTime.UtcNow);
             var name = string.IsNullOrEmpty(v.Name) ? "?" : v.Name;
             var evaluateName = parent is null ? name : v.ChildSelector is { Length: > 0 } selector ? parent + selector : null;
-            return new DebugValue(name, v.DisplayValue ?? "", v.TypeName, v.HasChildren ? Store(new Child(v, evaluateName)) : 0, evaluateName);
+            return new DebugValue(name, v.DisplayValue ?? "", v.TypeName,
+                                  v.HasChildren ? Store(new Child(v, evaluateName, noSideEffects)) : 0, evaluateName);
         })];
     }
 
@@ -178,7 +186,7 @@ public sealed class SoftDebugger : IDebugger
         // since VS ends the session on most failed responses
         return v.IsError || v.IsUnknown || v.IsNotSupported || v.IsImplicitNotSupported
             ? new(expression, v.DisplayValue ?? "(not available)", null, 0, null)
-            : new(expression, v.DisplayValue ?? "", v.TypeName, v.HasChildren ? Store(new Child(v, expression)) : 0, expression);
+            : new(expression, v.DisplayValue ?? "", v.TypeName, v.HasChildren ? Store(new Child(v, expression, noSideEffects)) : 0, expression);
     }
 
     public DebugException? ExceptionInfo(int threadId)
@@ -203,16 +211,32 @@ public sealed class SoftDebugger : IDebugger
 
     public void StepOut(int threadId) => Step(threadId, session.Finish);
 
-    public void Pause() => session.Stop();
+    public void Pause()
+    {
+        pausing = 1;
+        session.Stop();
+    }
 
     public void Detach()
     {
         detached = true;
-        try { if (session.IsConnected) session.Detach(); }
+        try
+        {
+            // IsConnected only turns true once the TargetReady handler returns: before that, detach the VM itself
+            if (session.IsConnected) session.Detach();
+            else session.VirtualMachine?.Detach();
+        }
         catch (Exception e) when (e is not OutOfMemoryException) { log("detach: " + e.Message); }
     }
 
-    /// <summary>Disposes the session; after <see cref="Detach"/> it is left alone, since a dispose would end the program.</summary>
+    public void Terminate()
+    {
+        detached = true;
+        try { session.VirtualMachine?.Exit(0); }
+        catch (Exception e) when (e is not OutOfMemoryException) { log("terminate: " + e.Message); }
+    }
+
+    /// <summary>Disposes the session; after <see cref="Detach"/> or <see cref="Terminate"/> it is left alone, since a dispose sends the program an exit.</summary>
     public void Dispose()
     {
         if (!detached) session.Dispose();
@@ -244,6 +268,7 @@ public sealed class SoftDebugger : IDebugger
 
     private void Reset()
     {
+        pausing = 0;  // a pause that never stopped
         lock (gate)
         {
             frames.Clear();
@@ -294,7 +319,7 @@ public sealed class SoftDebugger : IDebugger
 
     private static void Wait(ObjectValue v, TimeSpan timeout)
     {
-        if (v.IsEvaluating) v.WaitHandle.WaitOne(timeout);
+        if (v.IsEvaluating) v.WaitHandle.WaitOne(timeout < TimeSpan.Zero ? TimeSpan.Zero : timeout);
     }
 
     // noSideEffects (hovers): no property getters, ToString or method calls in the program
@@ -315,7 +340,7 @@ public sealed class SoftDebugger : IDebugger
     #region Types
     private sealed record Scope(IReadOnlyList<ObjectValue> Values);
 
-    private sealed record Child(ObjectValue Value, string? EvaluateName);
+    private sealed record Child(ObjectValue Value, string? EvaluateName, bool NoSideEffects);
     #endregion
 
     #region Fields
@@ -347,6 +372,9 @@ public sealed class SoftDebugger : IDebugger
     private ThreadInfo? current;
 
     private int breakpointIds;
+
+    // Set by Pause: the next TargetStopped is reported as "pause"
+    private int pausing;
 
     private volatile bool detached;
     #endregion
