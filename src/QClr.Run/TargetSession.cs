@@ -225,11 +225,11 @@ public static class FolderChecks
     #region Methods
     /// <summary>
     /// What is wrong with a folder's physical path (<c>pwd -P</c>) given how many <c>ls -ldn</c> lines came back for it
-    /// and its parents, or null. The tool handles only <c>[A-Za-z0-9._-]</c> names (a symlinked parent could resolve
-    /// to any name), and every folder from it up to <c>/</c> must have been listed.
+    /// and its parents, or null. The tool handles only <see cref="RemoteShell.NameCharacters"/> names (a symlinked
+    /// parent could resolve to any name), and every folder from it up to <c>/</c> must have been listed.
     /// </summary>
     public static string? PhysicalPathProblem(string physical, int lsLineCount) =>
-        !RemoteShell.IsAbsolutePath(physical) ? $"its physical path '{physical}' isn't an absolute path of [A-Za-z0-9._-] names"
+        !RemoteShell.IsAbsolutePath(physical) ? $"its physical path '{physical}' isn't an absolute path of {RemoteShell.NameCharacters} names"
         : lsLineCount != physical.Split('/', StringSplitOptions.RemoveEmptyEntries).Length + 1 ? $"not every parent of {physical} could be listed"
         : null;
 

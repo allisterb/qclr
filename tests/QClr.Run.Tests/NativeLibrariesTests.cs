@@ -121,6 +121,38 @@ public sealed class NativeLibrariesTests : IDisposable
     }
 
     [Fact]
+    public void Select_TargetNameWithPlus_IsAccepted()
+    {
+        // LLVM's libc++.so.1, which ORT needs (task 0012 step 4)
+        var path = Write("libc++.so.1", Fixtures.Bytes("aarch64", "libqclrb.so.1"));
+
+        var library = Assert.Single(NativeLibraries.Select([new NativeFileSpec("aarch64", path, "libc++.so.1")], "aarch64").Libraries);
+
+        Assert.Equal("libc++.so.1", library.Name);
+        Assert.Equal("native/libc++.so.1", library.File.Relative);
+        Assert.Equal(path, library.File.Local);
+    }
+
+    [Fact]
+    public void Select_SoNameWithPlus_IsAccepted()
+    {
+        var path = Write("libcxx-build.so", new ElfBuilder { SoName = "libc++.so.1", Needed = ["libc++abi.so.1", "libc.so.6"] }.Build());
+
+        var library = Assert.Single(NativeLibraries.Select([new NativeFileSpec("x86_64", path, null)], "x86_64").Libraries);
+
+        Assert.Equal("native/libc++.so.1", library.File.Relative);
+        Assert.Contains("needs libc++abi.so.1", Assert.Single(NativeLibraries.MissingNeeded([library], new HashSet<string> { "libc.so.6" })));
+    }
+
+    [Fact]
+    public void Select_FileNameWithPlus_IsTheFallbackName()
+    {
+        var path = Write("libc++.so.1", new ElfBuilder().Build());
+
+        Assert.Equal("libc++.so.1", Assert.Single(NativeLibraries.Select([new NativeFileSpec("x86_64", path, null)], "x86_64").Libraries).Name);
+    }
+
+    [Fact]
     public void Select_NoSoName_UsesTheFileName()
     {
         var path = Write("libnosoname.so.2", new ElfBuilder { Needed = ["libc.so.6"] }.Build());
@@ -281,7 +313,7 @@ public sealed class NativeLibrariesTests : IDisposable
     {
         var e = Refused([Spec("x86_64", "libqclrb.so.1", name)], "x86_64");
 
-        Assert.Contains($"its target name '{name}' isn't [A-Za-z0-9._-]", e.Message);
+        Assert.Equal($"{Fixtures.Path("x86_64", "libqclrb.so.1")}: its target name '{name}' isn't {RemoteShell.NameCharacters}", e.Message);
     }
 
     [Fact]

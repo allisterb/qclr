@@ -235,7 +235,7 @@ public static class NativeLibraries
         if (elf.Arch != arch)
             throw new ToolException($"{spec.Local} is built for {elf.Arch ?? $"ELF machine {elf.Machine}"}, but its item says {arch}", "QCLR1049");
         var name = spec.Name ?? elf.SoName ?? Path.GetFileName(spec.Local);
-        if (!RemoteShell.IsName(name)) throw new ToolException($"{spec.Local}: its target name '{name}' isn't [A-Za-z0-9._-]", "QCLR1049");
+        if (!RemoteShell.IsName(name)) throw new ToolException($"{spec.Local}: its target name '{name}' isn't {RemoteShell.NameCharacters}", "QCLR1049");
         return new(name, DeployFile.Of(spec.Local, $"{Folder}/{name}"), elf);
     }
     #endregion

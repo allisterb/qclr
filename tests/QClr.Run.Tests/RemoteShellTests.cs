@@ -18,6 +18,7 @@ public sealed class RemoteShellTests
     [InlineData("a b  c", "'a b  c'")]
     [InlineData("line1\nline2", "'line1\nline2'")]
     [InlineData("; rm -rf / &", "'; rm -rf / &'")]
+    [InlineData("/data/libc++/x", "'/data/libc++/x'")]
     [InlineData("ünïcødé", "'ünïcødé'")]
     public void Quote_WrapsInSingleQuotes_WritingQuoteAsCloseEscapeOpen(string value, string expected) =>
         Assert.Equal(expected, RemoteShell.Quote(value));
@@ -41,6 +42,9 @@ public sealed class RemoteShellTests
     [InlineData("line1\nline2")]
     [InlineData("'\"'\"\\$`")]
     [InlineData("")]
+    [InlineData("libc++.so.1")]
+    [InlineData("/data/libc++/x")]
+    [InlineData("+x")]
     public void Quote_WhenRunByPosixSh_ArrivesUnchanged(string value)
     {
         LocalShell.RequireShell();
@@ -62,6 +66,12 @@ public sealed class RemoteShellTests
     [InlineData(".hidden", true)]
     [InlineData("a..b", true)]
     [InlineData("...", true)]
+    [InlineData("libc++.so.1", true)]
+    [InlineData("a+b", true)]
+    [InlineData("+x", true)]
+    [InlineData("+", true)]
+    [InlineData("-+x", false)]
+    [InlineData("a+ b", false)]
     [InlineData("", false)]
     [InlineData(".", false)]
     [InlineData("..", false)]
@@ -85,6 +95,10 @@ public sealed class RemoteShellTests
     [InlineData("/tmp", true)]
     [InlineData("/tmp/qclr", true)]
     [InlineData("/data/var/tmp/qclr-1.0_x", true)]
+    [InlineData("/data/libc++/x", true)]
+    [InlineData("/data/qclr-ort/lib/libc++.so.1", true)]
+    [InlineData("/+", true)]
+    [InlineData("/data/libc++/../x", false)]
     [InlineData("", false)]
     [InlineData("tmp/qclr", false)]
     [InlineData("/tmp/", false)]
@@ -108,6 +122,9 @@ public sealed class RemoteShellTests
     [InlineData("de/App.resources.dll", true)]
     [InlineData("runtimes/unix/lib/net10.0/x.dll", true)]
     [InlineData("content/.config", true)]
+    [InlineData("native/libc++.so.1", true)]
+    [InlineData("a+b/+x", true)]
+    [InlineData("native/-libc++.so", false)]
     [InlineData("", false)]
     [InlineData(".", false)]
     [InlineData("..", false)]
@@ -134,12 +151,35 @@ public sealed class RemoteShellTests
     public void Name_WhenInvalid_ThrowsNamingWhatAndValue()
     {
         var e = Assert.Throws<ToolException>(() => RemoteShell.Name("-x", "--app-name"));
-        Assert.Contains("--app-name '-x'", e.Message);
+        Assert.Equal($"--app-name '-x' must be {RemoteShell.NameCharacters}, not '.', '..' or starting with '-'", e.Message);
     }
 
     [Fact]
-    public void AbsolutePath_WhenRelative_Throws() =>
-        Assert.Throws<ToolException>(() => RemoteShell.AbsolutePath("tmp/qclr", "root"));
+    public void NameCharacters_IncludesPlus() => Assert.Equal("[A-Za-z0-9._+-]", RemoteShell.NameCharacters);
+
+    [Fact]
+    public void Name_PlusInTheName_IsAccepted() => Assert.Equal("libc++.so.1", RemoteShell.Name("libc++.so.1", "name"));
+
+    [Fact]
+    public void AbsolutePath_WhenRelative_Throws()
+    {
+        var e = Assert.Throws<ToolException>(() => RemoteShell.AbsolutePath("tmp/qclr", "root"));
+        Assert.Equal($"root 'tmp/qclr' must be an absolute path of {RemoteShell.NameCharacters} names", e.Message);
+    }
+
+    [Fact]
+    public void RelativePath_WhenRefused_NamesTheRule()
+    {
+        var e = Assert.Throws<ToolException>(() => RemoteShell.RelativePath("../x", "deploy path"));
+        Assert.Equal($"deploy path '../x' must be a relative path of {RemoteShell.NameCharacters} names", e.Message);
+    }
+
+    [Fact]
+    public void PathsWithPlus_AreAccepted()
+    {
+        Assert.Equal("/data/libc++/x", RemoteShell.AbsolutePath("/data/libc++/x", "root"));
+        Assert.Equal("native/libc++.so.1", RemoteShell.RelativePath("native/libc++.so.1", "deploy path"));
+    }
 
     [Theory]
     [InlineData("..")]

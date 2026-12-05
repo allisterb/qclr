@@ -17,7 +17,13 @@ public static partial class RemoteShell
     /// <summary>Quotes and space-joins <paramref name="values"/>.</summary>
     public static string QuoteAll(IEnumerable<string> values) => string.Join(' ', values.Select(Quote));
 
-    /// <summary>True for a file or folder name: <c>[A-Za-z0-9._-]</c>, not <c>.</c> or <c>..</c>, not starting with <c>-</c>.</summary>
+    /// <summary>
+    /// True for a file or folder name: <see cref="NameCharacters"/>, not <c>.</c> or <c>..</c>, not starting with
+    /// <c>-</c>. <c>+</c> was added for library names such as LLVM's <c>libc++.so.1</c> (task 0012); it is no shell
+    /// metacharacter, and every path is quoted anyway. The rule covers every name qclr-run checks, so target names,
+    /// users, roots, app names and deploy folders may contain <c>+</c> too; a tool sharing targets.json (the VS
+    /// extension) must accept the same characters.
+    /// </summary>
     public static bool IsName(string s) => NamePattern().IsMatch(s) && s is not "." and not ".." && !s.StartsWith('-');
 
     /// <summary>True for an absolute path of names (<see cref="IsName"/>) separated by single slashes, or <c>/</c>.</summary>
@@ -28,13 +34,13 @@ public static partial class RemoteShell
     public static bool IsRelativePath(string s) => s.Length > 0 && !s.StartsWith('/') && s.Split('/').All(IsName);
 
     public static string Name(string s, string what) =>
-        IsName(s) ? s : throw new ToolException($"{what} '{s}' must be [A-Za-z0-9._-], not '.', '..' or starting with '-'");
+        IsName(s) ? s : throw new ToolException($"{what} '{s}' must be {NameCharacters}, not '.', '..' or starting with '-'");
 
     public static string AbsolutePath(string s, string what) =>
-        IsAbsolutePath(s) ? s : throw new ToolException($"{what} '{s}' must be an absolute path of [A-Za-z0-9._-] names");
+        IsAbsolutePath(s) ? s : throw new ToolException($"{what} '{s}' must be an absolute path of {NameCharacters} names");
 
     public static string RelativePath(string s, string what) =>
-        IsRelativePath(s) ? s : throw new ToolException($"{what} '{s}' must be a relative path of [A-Za-z0-9._-] names");
+        IsRelativePath(s) ? s : throw new ToolException($"{what} '{s}' must be a relative path of {NameCharacters} names");
 
     /// <summary>Parses and checks a <c>NAME=value</c> environment assignment.</summary>
     public static KeyValuePair<string, string> EnvironmentVariable(string assignment)
@@ -52,10 +58,15 @@ public static partial class RemoteShell
         parts.Aggregate(root.TrimEnd('/'), (path, part) => path + "/" + part.Trim('/'));
 
     // \z, not $: .NET's $ also matches before a final \n
-    [GeneratedRegex(@"^[A-Za-z0-9._-]+\z")]
+    [GeneratedRegex("^" + NameCharacters + @"+\z")]
     private static partial Regex NamePattern();
 
     [GeneratedRegex(@"^[A-Z_][A-Z0-9_]*\z")]
     private static partial Regex EnvNamePattern();
+    #endregion
+
+    #region Fields
+    /// <summary>The characters a remote file or folder name may use, as messages state them.</summary>
+    public const string NameCharacters = "[A-Za-z0-9._+-]";
     #endregion
 }

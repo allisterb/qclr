@@ -132,7 +132,7 @@ public sealed class FolderChecksTests
     [InlineData("data/x", 3)]
     [InlineData("", 1)]
     public void PhysicalPathProblem_PathOutsideTheNameRules_IsRefused(string physical, int lines) =>
-        Assert.Equal($"its physical path '{physical}' isn't an absolute path of [A-Za-z0-9._-] names", FolderChecks.PhysicalPathProblem(physical, lines));
+        Assert.Equal($"its physical path '{physical}' isn't an absolute path of {RemoteShell.NameCharacters} names", FolderChecks.PhysicalPathProblem(physical, lines));
 
     [Fact]
     public void Problem_NoLines_IsRefused() => Assert.Equal("no ls output", FolderChecks.Problem([], Uid));
