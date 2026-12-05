@@ -1,8 +1,8 @@
 """Integration test of qclr-run and QClr.Sdk's run and deploy (task 0011 step 5) against one QNX target over SSH.
 
 Usage: python -I tools/qclr_run_test.py --host HOST --known-hosts FILE [--identity KEY] [--interpreter DIR]
-                                        [--mono-runtime DIR [--allow-mono-skip]] [--sdp DIR] [--corelib DIR]
-                                        [--mdp DIR] [--work DIR]
+                                        [--mono-runtime DIR [--allow-mono-skip]] [--sdp DIR] [--linux-lib FILE]
+                                        [--corelib DIR] [--mdp DIR] [--work DIR]
 
   --host           the target (logged in as root); --known-hosts pins its host key (never modified: the test copies it)
   --identity       SSH key (default ~/.ssh/qflat_qnx_vm)
@@ -13,7 +13,10 @@ Usage: python -I tools/qclr_run_test.py --host HOST --known-hosts FILE [--identi
                    they are skipped too, but the run fails unless --allow-mono-skip is given
   --sdp            QNX SDP root, for the mkqnx6fs that formats the out-of-space check's RAM disk (the target images
                    have none); without it that check is reported as skipped
-  --corelib        mscorlib.dll/.pe/.pdbx for the test CoreLibrary package (default nf_corelib_build.py's output)
+  --linux-lib      a glibc shared library for native/linux-warns (default the linux-x64 runtime pack's
+                   libSystem.Native.so under D:\\qflat-runtime-build\\packages); that check is skipped, and says so at the
+                   start, when the file is absent or the target isn't x86_64
+  --corelib       mscorlib.dll/.pe/.pdbx for the test CoreLibrary package (default nf_corelib_build.py's output)
   --mdp            the .NET 10 MetadataProcessor build packed into the SDK (as qclr_sdk_test.py)
   --work           local scratch folder outside the repository (default %TEMP%\\qclr-runtest); emptied first, only if
                    this tool made it
@@ -24,8 +27,9 @@ Setup, in --work: packs src/QClr.Sdk (which publishes src/QClr.Run into it) at 0
 of its own with a CoreLibrary-like package from --corelib, extracts the packed qclr-run (the CLI checks run the same
 binary the SDK runs), and builds the fixture apps once with that SDK: Ticker (4 ticks 100 ms apart), LongTicker (120
 ticks 500 ms apart), Sleeper (silent for 60 s), Decoy (silent for 30 min), Multi (netnano1.0;net10.0), MonoApp and
-Lib (net10.0); QLib (a netnano1.0 library) is left unbuilt. It writes a targets file of its own (QCLR_TARGETS_FILE),
-and a copy of --known-hosts for target add to append to.
+Lib (net10.0), and NativeProbe (net10.0, DllImport("qclra"), with QClrNativeLibrary items per -p:NativeCase); QLib (a
+netnano1.0 library) is left unbuilt. It writes a targets file of its own (QCLR_TARGETS_FILE), and a copy of
+--known-hosts for target add to append to.
 
 On the target it uses only /tmp/qclr-runtest (the target's root) and /tmp/qclr-runtest-<name> folders beside it, and
 for out-of-space a RAM disk (/dev/shmem/qclr-runtest-ramdisk.img through a devb-loopback of its own, mounted at
@@ -87,6 +91,20 @@ Checks, one "[RUN] check <section>/<name>: ok|FAIL ...|skipped ..." line each:
              killed-silent, deploy-run-sh (run.sh passes its arguments), multi-alternate (both legs in their own
              folders; alternating -f uploads nothing), runtime-change (a redeploy with another Mono runtime: one
              deployed line, the old runtime pruned)
+  native/    QClrNativeLibrary (task 0012), with the step 0 probe libraries in tests/QClr.Run.Tests/Fixtures, through
+             dotnet run and QClrDeploy of NativeProbe (DllImport "qclra"; the items are picked by -p:NativeCase), on
+             the Mono runtime runtime-change left; skipped with the Mono checks: run (items for both architectures:
+             native/ holds exactly the target's libqclra.so and libqclrb.so.1, byte for byte, and it prints 101),
+             user-ld-path (libqclrb only in a QClrRunEnvironment LD_LIBRARY_PATH folder: 101, the program sees
+             <app>/native:<user folder>:<runtime>/lib, no warning), missing-needed (the warning names libqclrb.so.1,
+             DllNotFoundException), wrong-machine, other-arch-only, executable-refused (QCLR1049 each; the program
+             never starts and the app folder is unchanged), rpath-warns (the DT_RPATH warning, still 101; it fails,
+             without deleting anything, if the fixture's /tmp/qclr-ne0 exists on the target), deploy-run-sh (run.sh
+             prints 101 with <folder>/native first on LD_LIBRARY_PATH), redeploy-drops (no items: the redeploy's
+             folder is the app's, its manifest still lists NativeProbe.dll and no native/ file, native/ is empty, and
+             run.sh gets DllNotFoundException), symlinked-native (a QClrDeployDir whose native/ is a symlink to a
+             folder outside: "is a symlink", that folder untouched), linux-warns (x86_64 only, with --linux-lib's
+             file: it warns "looks like a Linux build" and the run still succeeds)
   hygiene/   decoy (the unrelated runner survived), nothing-left (no process of the test's left: no program run from
              its folders, no sftp-server holding a file there, and no sftp-server or sshd-session that a killed tool
              left still running), deploy-dir-gone (a
@@ -100,8 +118,8 @@ updates/killed-upload-sftp-left (whether the killed tool's sftp-server outlived 
 open; the test ends it after the rerun) and updates/killed-upload-space (free space after the rerun and expected).
 
 Every command's output is saved under --work/logs. Exits 0 only if no check failed and every expected check passed or
-was skipped: the Mono checks without --mono-runtime (or with it and --allow-mono-skip), out-of-space without --sdp or
-devb-loopback.
+was skipped: the Mono and native checks without --mono-runtime (or with it and --allow-mono-skip), out-of-space without
+--sdp or devb-loopback, native/linux-warns on an aarch64 target or without --linux-lib's file.
 """
 import argparse, json, os, re, shlex, shutil, signal, stat, subprocess, sys, tempfile, threading, time, uuid, zipfile
 import xml.etree.ElementTree as ET
@@ -121,8 +139,8 @@ NANO, NET = sdk.NANO, sdk.NET
 RUNNER, MONO = "nanoFramework.nanoCLR.test", "mono-sgen"
 TARGET = "runtest"
 ROOT = "/tmp/qclr-runtest"
-SIBLINGS = ("bin", "decoy", "link", "linked", "gw", "own", "full", "dd", "dd2", "dd3", "dd4", "victim",
-            "ramdisk")  # /tmp/qclr-runtest-<name>
+SIBLINGS = ("bin", "decoy", "link", "linked", "gw", "own", "full", "dd", "dd2", "dd3", "dd4", "dd5", "victim",
+            "userlib", "ramdisk")  # /tmp/qclr-runtest-<name>
 ENV_NAME, ENV_VALUE = "QCLR_GREETING", "semi;colon $HOME 'quoted'"
 PADDING = 12 * 1024 * 1024  # appended to the runner for the out-of-space and killed-upload checks
 NANO_ROOM = 20 * 1024  # KiB the nanoCLR checks need on the target's /tmp (the padded runtime, a 4 MiB held file)
@@ -138,8 +156,8 @@ FIRST_GAP_TOLERANCE = 50  # ms around 500 for the first tick gap (the later ones
 # decoy's copy of it, and the app folders
 MONO_MARGIN = 3 * 1024
 SECTIONS = {"targets": 5, "hostkeys": 3, "runs": 9, "locks": 7, "errors": 5, "roots": 5, "updates": 4, "sdk": 17,
-            "sdk-errors": 11, "mono": 12, "hygiene": 4}
-EXPECTED = sum(SECTIONS.values())  # 82
+            "sdk-errors": 11, "mono": 12, "native": 11, "hygiene": 4}
+EXPECTED = sum(SECTIONS.values())  # 93
 STARTED = re.compile(r"started pid (\d+)")
 DF_LINE = re.compile(r"\s\d+\s+\d+\s+\d+\s+\d+%")
 DEPLOYED = re.compile(r"deployed (\S+) to [^:\s]+:(\S+); start it there with (\S+)")
@@ -221,6 +239,29 @@ public static class Program
 }
 """
 MONO_ARGS = ["a", "b c", "d$e", "f'g"]
+# Task 0012: the QNX probe libraries built in step 0 (libqclra-plain.so.1: SONAME libqclra.so.1, NEEDED
+# libqclrb.so.1, qclr_a() = 100 + qclr_b(); libqclrb.so.1: qclr_b() = 1; libqclra-rpath.so.1: DT_RPATH
+# /tmp/qclr-ne0/rp; loadtest: a PIE executable), and a glibc library from the linux-x64 runtime pack
+NATIVE_FIXTURES = REPO / "tests" / "QClr.Run.Tests" / "Fixtures"
+DEFAULT_LINUX_LIB = Path(r"D:\qflat-runtime-build\packages\linux-x64-10.0.15\runtimes\linux-x64\native"
+                         r"\libSystem.Native.so")
+USERLIB = f"{ROOT}-userlib"
+NATIVE_APP_CS = """using System;
+using System.Runtime.InteropServices;
+
+static class Program
+{
+    [DllImport("qclra", EntryPoint = "qclr_a")]
+    private static extern int A();
+
+    private static int Main()
+    {
+        Console.WriteLine("LD_LIBRARY_PATH=" + Environment.GetEnvironmentVariable("LD_LIBRARY_PATH"));
+        try { Console.WriteLine($"PROBE qclr_a={A()}"); return 0; }
+        catch (Exception e) { Console.WriteLine($"PROBE {e.GetType().Name}: {e.Message}"); return 1; }
+    }
+}
+"""
 EXTRA_LIBS = "/data/extra-libs"
 
 
@@ -368,6 +409,12 @@ class Remote:
         if rc:
             fail(f"copying {local} to the target's {remote} failed: {err.strip()}")
 
+    def fetch(self, remote):
+        """A remote file's bytes (b"" if it can't be read)."""
+        r = subprocess.run(self.base + [f"cat {shlex.quote(remote)}"], capture_output=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
+        return r.stdout if r.returncode == 0 else b""
+
     def put_text(self, remote, text, folders=()):
         """Writes text to a remote file exactly (bytes, no newline translation), making folders first."""
         mk = f"mkdir -p {' '.join(map(shlex.quote, folders))} && " if folders else ""
@@ -408,6 +455,8 @@ class Context:
         self.decoy_pid = None
         self.strays = []  # (sftp-server, sshd-session monitor) a killed tool left, ended by the test
         self.mono_skip = None  # why the Mono checks are skipped, or None
+        # the Mono runtime on the target now, a resolved path (main sets it; mono/runtime-change changes it)
+        self.mono_current = None
 
     def next_log(self, label):
         self.runs += 1
@@ -711,6 +760,39 @@ def pack_sdk(ctx):
     sdk.nupkg(ctx.feed, sdk.META_PKG, [sdk.dependencies([sdk.CORELIB_PKG])], {})
 
 
+def native_fixture(arch, name):
+    return NATIVE_FIXTURES / arch / name
+
+
+def native_project(ctx):
+    """NativeProbe (net10.0): DllImport("qclra"). Its QClrNativeLibrary items are in ItemGroups selected by the
+    NativeCase property (-p:NativeCase=...), so a case changes nothing that is compiled."""
+    a, o = ctx.arch, other_arch(ctx.arch)
+
+    def item(path, arch, name=None):
+        return ("QClrNativeLibrary", {"Include": str(path), "Arch": arch, **({"TargetName": name} if name else {})})
+
+    def plain(arch):
+        return item(native_fixture(arch, "libqclra-plain.so.1"), arch, "libqclra.so")
+
+    def b(arch):
+        return item(native_fixture(arch, "libqclrb.so.1"), arch)
+    cases = {"both": [plain(a), b(a), plain(o), b(o)],
+             "aonly": [plain(a)],
+             "userpath": [plain(a), ("QClrRunEnvironment", {"Include": "LD_LIBRARY_PATH", "Value": USERLIB})],
+             "wrong": [item(native_fixture(o, "libqclrb.so.1"), a)],
+             "other": [plain(o), b(o)],
+             "exe": [item(native_fixture(a, "loadtest"), a)],
+             "rpath": [item(native_fixture(a, "libqclra-rpath.so.1"), a, "libqclra.so"), b(a)],
+             "linux": [plain(a), b(a), item(ctx.a.linux_lib, "x86_64", "libLinuxThing.so")]}
+    sdk.write_project(ctx.projects / "NativeProbe", "NativeProbe", dict(OutputType="Exe", TargetFramework=NET),
+                      [(f"'$(NativeCase)' == '{k}'", v) for k, v in cases.items()], {"Program.cs": NATIVE_APP_CS})
+
+
+def other_arch(arch):
+    return "aarch64" if arch == "x86_64" else "x86_64"
+
+
 def write_projects(ctx):
     p = ctx.projects
     config = ET.Element("configuration")
@@ -754,7 +836,9 @@ def write_projects(ctx):
                       {"Program.cs": MONO_APP_CS})
     (p / "MonoApp" / "data").mkdir()
     (p / "MonoApp" / "data" / "settings.txt").write_text("x=1", encoding="utf-8")
-    for name in ("Ticker", "LongTicker", "Sleeper", "Decoy", "Multi", "MonoApp"):  # QLib stays unbuilt (QCLR1048)
+    native_project(ctx)
+    for name in ("Ticker", "LongTicker", "Sleeper", "Decoy", "Multi", "MonoApp",
+                 "NativeProbe"):  # QLib stays unbuilt (QCLR1048)
         r = ctx.dotnet(f"build-{name}", "build", name, "-nologo", "-tl:off", "-v:q")
         if r.rc:
             fail(f"building {name} failed: {r.brief(1500)}")
@@ -1585,11 +1669,146 @@ def check_mono_runtime_change(ctx):
     folder, script = deploy_folder(r)
     m = re.search(r"uploaded runtime (mono-\S+)", r.out + r.err)
     now = {n for n in ctx.runtimes() if n.startswith("mono-")}
+    if m:  # the changed runtime is on the target now, whatever else failed: the native checks use it, so no second
+        ctx.mono_current = str(changed)  # Mono runtime is uploaded beside it on a small /tmp
     lines = deployed_line(ctx, folder)
     out = ctx.remote.out(f"{script} 2>&1") if script else ""
     return [] if r.rc == 0 and m and now == {m[1]} and len(before) == 1 and not before & now and \
         lines == [(m[1], folder)] and "hello mono" in out else \
         [f"mono runtimes {sorted(before)} then {sorted(now)}, lines {lines}, run.sh {out[-200:]!r}", r.brief()]
+
+
+# --- native libraries (task 0012) -----------------------------------------------------------------------------------
+
+def native_run(ctx, label, case, *extra, deploy=False):
+    """dotnet run (or -t:QClrDeploy) of NativeProbe with -p:NativeCase=<case>, on the Mono runtime on the target now."""
+    head = ["build", "NativeProbe", "-t:QClrDeploy", "-nologo"] if deploy else ["run", "--project", "NativeProbe"]
+    return ctx.dotnet(label, *head, f"-p:NativeCase={case}", f"-p:QClrMonoRuntime={ctx.mono_current}{os.sep}", *extra)
+
+
+def native_folder(ctx):
+    return f"{ctx.phys}/apps/NativeProbe-mono"
+
+
+def check_native_loads(ctx):
+    """run: items for both architectures; only the target's two files are uploaded, under TargetName and SONAME,
+    byte for byte, and the DllImport and its NEEDED load (101). user-ld-path: only libqclra in native/, libqclrb in a
+    user LD_LIBRARY_PATH folder: still 101, LD_LIBRARY_PATH is <app>/native:<user>:<runtime>/lib, and no warning.
+    missing-needed: only libqclra: the warning names libqclrb.so.1 and the app gets DllNotFoundException."""
+    a, native = ctx.arch, f"{native_folder(ctx)}/native"
+    r = native_run(ctx, "native-run", "both")
+    files = ctx.ls(native)
+    want = {"libqclra.so": native_fixture(a, "libqclra-plain.so.1"), "libqclrb.so.1": native_fixture(a, "libqclrb.so.1")}
+    differ = [n for n, local in want.items() if ctx.remote.fetch(f"{native}/{n}") != local.read_bytes()]
+    run = [] if r.rc == 0 and "PROBE qclr_a=101" in r.lines and files == set(want) and not differ else \
+        [f"native/ holds {sorted(files)}, differing from the {a} fixtures: {differ}", r.brief()]
+
+    ctx.remote.run(f"mkdir -m 700 -p {USERLIB}")
+    ctx.remote.put(native_fixture(a, "libqclrb.so.1"), f"{USERLIB}/libqclrb.so.1")
+    r = native_run(ctx, "native-user-ld-path", "userpath")
+    ld = next((l.split("=", 1)[1] for l in r.lines if l.startswith("LD_LIBRARY_PATH=")), "")
+    order = re.fullmatch(rf"{re.escape(native)}:{re.escape(USERLIB)}:{re.escape(ctx.phys)}/runtimes/mono-{a}-[0-9a-f]+/lib",
+                         ld)
+    user = [] if r.rc == 0 and "PROBE qclr_a=101" in r.lines and order and ctx.ls(native) == {"libqclra.so"} and \
+        "needs libqclrb" not in r.text else [f"LD_LIBRARY_PATH {ld!r}, native/ {sorted(ctx.ls(native))}", r.brief()]
+    ctx.remote.run(f"rm -rf {USERLIB}; sync")
+
+    r = native_run(ctx, "native-missing-needed", "aonly")
+    missing = [] if r.rc == 1 and "warning: native/libqclra.so needs libqclrb.so.1" in r.text and \
+        any(l.startswith("PROBE DllNotFoundException") for l in r.lines) else [r.brief()]
+    return run, user, missing
+
+
+def check_native_refusals(ctx):
+    """wrong-machine (the other architecture's file under the target's Arch), other-arch-only and
+    executable-refused (the PIE loadtest): QCLR1049 each, before anything is uploaded (the app folder unchanged)."""
+    a, o = ctx.arch, other_arch(ctx.arch)
+    snapshot = f"cd {native_folder(ctx)} && ls -lanR . && cat .qclr-manifest"
+    results = []
+    for label, case, text in (("native-wrong-machine", "wrong", f"is built for {o}, but its item says {a}"),
+                              ("native-other-arch-only", "other", f"not the target's {a}"),
+                              ("native-executable", "exe", "isn't a shared library (it is an executable)")):
+        before = ctx.remote.out(snapshot)
+        r = native_run(ctx, label, case)
+        after = ctx.remote.out(snapshot)
+        # the program never starts: no PROBE line
+        results.append([] if r.rc not in (0, None) and "QCLR1049" in r.text and text in r.text and before == after
+                        and before and "PROBE" not in r.text else
+                        [f"the app folder {'changed' if before != after else 'unchanged'}", r.brief()])
+    return tuple(results)
+
+
+def check_native_rpath(ctx):
+    """The rpath fixture (DT_RPATH /tmp/qclr-ne0/rp) warns, and with its NEEDED deployed it still loads (101). That
+    folder, which QNX's loader searches before native/, must be absent: it isn't the test's, so it is only reported,
+    never deleted."""
+    present = ctx.remote.out("ls -d /tmp/qclr-ne0 2>/dev/null").strip()
+    if present:
+        return [f"{present} exists on the target (the fixture's DT_RPATH folder, searched before native/): remove it "
+                "by hand and rerun; this test doesn't delete folders that aren't its own"]
+    r = native_run(ctx, "native-rpath", "rpath")
+    return [] if r.rc == 0 and "has DT_RPATH /tmp/qclr-ne0/rp" in r.text and "PROBE qclr_a=101" in r.lines \
+        else [r.brief()]
+
+
+def check_native_deploy(ctx):
+    """deploy-run-sh: QClrDeploy, then run.sh on the target loads them (101), with <folder>/native first on its
+    LD_LIBRARY_PATH. redeploy-drops: a redeploy without items empties native/ and the manifest's native lines."""
+    r = native_run(ctx, "native-deploy", "both", deploy=True)
+    folder, script = deploy_folder(r)
+    out = ctx.remote.out(f"{script} 2>&1") if script else ""
+    text = ctx.remote.out(f"cat {script}") if script else ""
+    paths = re.findall(r"LD_LIBRARY_PATH=\S+", text)
+    deploy = [] if r.rc == 0 and folder and "PROBE qclr_a=101" in out and \
+        re.search(rf"LD_LIBRARY_PATH='?{re.escape(folder)}/native:", text) else \
+        [f"run.sh printed {out[-200:]!r}; its LD_LIBRARY_PATH: {paths}", r.brief()]
+    # the folder this redeploy names, which must be the app folder, with a real manifest (so an empty native/ isn't a
+    # missing folder), and run.sh no longer finds the library
+    r = native_run(ctx, "native-redeploy", "none", deploy=True)
+    folder, script = deploy_folder(r)
+    left = ctx.ls(f"{folder}/native") if folder else set()
+    manifest = ctx.remote.out(f"cat {folder}/.qclr-manifest") if folder else ""
+    out = ctx.remote.out(f"{script} 2>&1") if script else ""
+    natives = [l for l in manifest.splitlines() if "native/" in l]
+    drops = [] if r.rc == 0 and folder == native_folder(ctx) and "NativeProbe.dll" in manifest and not natives and \
+        not left and "PROBE DllNotFoundException" in out else \
+        [f"folder {folder!r}, native/ still holds {sorted(left)}, manifest native lines {natives}, "
+         f"NativeProbe.dll {'in' if 'NativeProbe.dll' in manifest else 'not in'} the manifest, run.sh {out[-160:]!r}",
+         r.brief()]
+    return deploy, drops
+
+
+def check_native_symlinked(ctx):
+    """A QClrDeployDir whose native/ was replaced by a symlink to a folder of the test's: the next deploy is refused
+    with "is a symlink" (not the out-of-space hint), and the folder it points to is byte for byte the same."""
+    dd, victim = f"{ROOT}-dd5", f"{ROOT}-victim"
+    try:
+        first = native_run(ctx, "native-symlinked-first", "both", f"-p:QClrDeployDir={dd}", deploy=True)
+        ctx.remote.put_text(f"{victim}/libqclrb.so.1", "keep\n", folders=[victim])
+        ctx.remote.run(f"rm -rf {dd}/native && ln -s {victim} {dd}/native")
+        r = native_run(ctx, "native-symlinked", "both", f"-p:QClrDeployDir={dd}", deploy=True)
+        listed, kept = ctx.ls(victim, hidden=True), ctx.remote.fetch(f"{victim}/libqclrb.so.1")
+        return [] if first.rc == 0 and r.rc != 0 and "is a symlink" in r.out and "once there is room" not in r.out \
+            and listed == {"libqclrb.so.1"} and kept == b"keep\n" else \
+            [f"victim {sorted(listed)} {kept!r}", first.brief(), r.brief()]
+    finally:
+        ctx.remote.run(f"rm -f {dd}/native; rm -rf {dd} {victim}; sync")
+
+
+def linux_skip(ctx):
+    """Why native/linux-warns can't run here, or None."""
+    if ctx.arch != "x86_64":
+        return f"the Linux library is x86_64 and the target is {ctx.arch}"
+    return None if ctx.a.linux_lib.is_file() else f"no {ctx.a.linux_lib} (--linux-lib)"
+
+
+def check_native_linux(ctx):
+    """x86_64 only: a glibc library (--linux-lib, by default the linux-x64 runtime pack's libSystem.Native.so, as
+    libLinuxThing.so) warns that it looks like a Linux build; the probe still loads its own libraries (101)."""
+    if why := linux_skip(ctx):
+        raise Skip(why)
+    r = native_run(ctx, "native-linux", "linux")
+    return [] if r.rc == 0 and "looks like a Linux build" in r.text and "PROBE qclr_a=101" in r.lines else [r.brief()]
 
 
 # --- the end ---------------------------------------------------------------------------------------------------------
@@ -1659,6 +1878,7 @@ def main():
     ap.add_argument("--mono-runtime")
     ap.add_argument("--allow-mono-skip", action="store_true")
     ap.add_argument("--sdp", type=Path)
+    ap.add_argument("--linux-lib", type=Path, default=DEFAULT_LINUX_LIB)
     ap.add_argument("--corelib", type=Path, default=sdk.DEFAULT_CORELIB)
     ap.add_argument("--mdp", type=Path, default=sdk.DEFAULT_MDP)
     ap.add_argument("--work", type=Path, default=DEFAULT_WORK)
@@ -1669,6 +1889,7 @@ def main():
                                                    a.identity.expanduser().resolve())
     a.interpreter = str(Path(a.interpreter).resolve())
     a.sdp = a.sdp.resolve() if a.sdp else None
+    a.linux_lib = a.linux_lib.resolve()
     for f in [*(a.corelib / f"mscorlib.{e}" for e in ("dll", "pe", "pdbx")), a.mdp / sdk.MDP_DLL, a.known_hosts,
               a.identity, sdk.SDK_PROJ]:
         if not f.is_file():
@@ -1690,6 +1911,7 @@ def main():
         if not (mono / MONO).is_file() or not (mono / ".qclr-mono-runtime").is_file():
             fail(f"{mono} isn't a runtime-only Mono stage (mono_qnx_run.py --runtime-only --libs-pack ...)")
         a.mono_runtime = str(Path(a.mono_runtime).resolve())
+        ctx.mono_current = a.mono_runtime
     free = free_kib(ctx)
     if free < NANO_ROOM:
         fail(f"the target's /tmp has {free} KiB free; the nanoCLR checks need {NANO_ROOM}")
@@ -1703,6 +1925,8 @@ def main():
         print(f"the Mono checks are skipped: {ctx.mono_skip}"
               + (" (a failure: --mono-runtime was given, without --allow-mono-skip)"
                  if a.mono_runtime and not a.allow_mono_skip else ""), flush=True)
+    if not ctx.mono_skip and (why := linux_skip(ctx)):
+        print(f"the native/linux-warns check is skipped: {why}", flush=True)
 
     check = Checks()
     section_times = {}
@@ -1766,7 +1990,15 @@ def main():
         mono_checks = [(("mono/run", "mono/stderr", "mono/cwd", "mono/rerun", "mono/search-paths", "mono/exit-code",
                          "mono/exception"), check_mono_runs), (("mono/ctrl-break", "mono/killed-silent"), check_mono_stops),
                        ("mono/deploy-run-sh", check_mono_deploy), ("mono/multi-alternate", check_multi_alternate),
-                       ("mono/runtime-change", check_mono_runtime_change)]
+                       ("mono/runtime-change", check_mono_runtime_change),
+                       # native libraries need Mono; after runtime-change, on the runtime it left on the target
+                       (("native/run", "native/user-ld-path", "native/missing-needed"), check_native_loads),
+                       (("native/wrong-machine", "native/other-arch-only", "native/executable-refused"),
+                        check_native_refusals),
+                       ("native/rpath-warns", check_native_rpath),
+                       (("native/deploy-run-sh", "native/redeploy-drops"), check_native_deploy),
+                       ("native/symlinked-native", check_native_symlinked),
+                       ("native/linux-warns", check_native_linux)]
         for names, func in mono_checks:
             if ctx.mono_skip:
                 for name in (names,) if isinstance(names, str) else names:
