@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- qclr-debug: a Debug Adapter Protocol adapter for QCLR's Mono apps on QNX (task 0013). VS Code and Visual Studio's
+       Debug Adapter Host start it and speak DAP on its stdin/stdout; it launches the app through dotnet run with
+       QClrDebugPort (qclr-run's --debug) and drives Mono's soft debugger through debugger-libs (ext/debugger-libs). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>qclr-debug</AssemblyName>
+    <RootNamespace>QClr.Debug</RootNamespace>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
