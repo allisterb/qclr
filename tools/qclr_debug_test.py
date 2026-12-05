@@ -1,0 +1,759 @@
+"""Integration test of qclr-debug (task 0013 step 3): drives the adapter over stdio as an IDE does, launching
+tests/monodebug/DebugApp.cs through dotnet run on one QNX target over SSH.
+
+Usage: python -I tools/qclr_debug_test.py --host HOST --known-hosts FILE --mono-runtime DIR [--identity KEY]
+                                          [--interpreter DIR] [--corelib DIR] [--mdp DIR] [--work DIR]
+
+  --host           the target (logged in as root); --known-hosts pins its host key (the test uses a copy)
+  --mono-runtime   a runtime-only Mono stage with the debugger fix of 2026-11-30 or later ({arch} allowed), such as
+                   D:\\qflat-runtime-build\\runtime-small-release-x86_64 or runtime-small-aarch64
+  --identity       SSH key (default ~/.ssh/qflat_qnx_vm)
+  --interpreter, --corelib, --mdp
+                   what the QClr.Sdk pack needs, as qclr_run_test.py (the nanoCLR side is never run here)
+  --work           local scratch folder outside the repository (default %TEMP%\\qclr-debugtest); emptied first, only if
+                   this tool made it
+
+Setup, in --work: packs src/QClr.Sdk at 0.1.0-runtest.<timestamp> into a feed of its own (qclr_run_test.py's
+pack_sdk), publishes src/QClr.Debug (Release, framework-dependent) as the adapter, writes the DebugApp project
+(net10.0, compiling the repository's tests/monodebug/DebugApp.cs in place, so breakpoints use that file's path as an
+IDE would), and adds the target as "debugtest" with root /tmp/qclr-debugtest in a targets file of its own
+(QCLR_TARGETS_FILE), then builds the app once. Each session starts the adapter with that environment, and the adapter
+starts dotnet run itself.
+
+On the target it writes only under /tmp/qclr-debugtest: removed at the start if a run left it, and at the end
+(qclr-run clean --all, then rm -rf). Processes are stopped only with qnx_procs.kill_from over that root's runtimes
+(after each group of sessions too, so a failed one's leftovers aren't blamed on the next). The one exception is the
+system's /var/dumper: a mono-sgen core file that appears there during a session is removed (one fills the QEMU guest's
+/data; QNX names it by program, so another mono-sgen's crash in the same window would be removed too) and fails the
+session's last check that ran.
+
+A step that reports a problem fails its check and the session goes on; a step that raises (the program isn't where the
+next step expects it) ends the session: it is closed as an IDE would (disconnect, then the adapter's exit; its tree is
+killed only after 60 s), what it left on the target fails that step too, and the later checks are "not reached".
+
+Checks, one "[DBG] check <name>: ok|FAIL ..." line each:
+  full/      the VS Code order (setBreakpoints, setExceptionBreakpoints "all" and configurationDone before the launch
+             response), with an incremental build: initialize (capabilities; initialized), breakpoints (Main's first
+             line, the Add call, and Late.Run, whose type isn't loaded yet), launch (progressStart/End, the ready line
+             relayed), main-first (stopped, the frame's file and line), next (the next line), locals (an argument,
+             locals, an object's fields X=3 Y=4), evaluate (a + b = 42, a hover of point.X), step-in (into Add: x=20
+             y=22), step-out (back in Main; sum = 42 after the line), thread (Late.Run's breakpoint on the worker
+             thread: another thread id, value=42, box.X), exception (the caught exception stops with filter "all":
+             exceptionInfo, the Exception scope), exit (exited 42 then terminated; the program's lines as stdout),
+             disconnect (the adapter exits 0, nothing left on the target)
+  crash/     the VS order (configurationDone after the launch response), --no-build: unhandled (an exception left
+             unhandled on a worker thread stops there with no filter set), exit (continued: exited 1, terminated,
+             nothing left)
+  stop/      while-stopped (disconnect at a breakpoint: answered at once, terminated, the program gone: no mono-sgen of
+             ours, no run.pid, no lock), pause (pause while sleeping: stopped with reason "pause"), while-running
+             (disconnect while running, after that pause and a continue: the same), terminate (terminate while
+             running: the same), config-wait (disconnect while the adapter holds the program for configurationDone:
+             Main never ran)
+  errors/    unknown-target (a launch naming a target the targets file lacks fails with QCLR1044, then terminated)
+
+"[DBG] measure" lines record how long a stop took and the crash's exit code. The adapter's own log and every DAP
+message of each session go to --work/logs. Exits 0 only if all 21 checks pass. Windows only (taskkill).
+"""
+import argparse, json, os, re, shutil, stat, subprocess, sys, tempfile, threading, time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # no tools/__pycache__ from the imports below
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script's folder off sys.path
+import qclr_sdk_test as sdk  # noqa: E402  (project helpers)
+import qclr_run_test as rt  # noqa: E402  (its Context, pack_sdk and core-file helpers)
+import qnx_procs  # noqa: E402  (stops only this test's own processes on the target)
+
+REPO = sdk.REPO
+APP_SOURCE = REPO / "tests" / "monodebug" / "DebugApp.cs"
+APP = "DebugApp"
+ADAPTER_PROJ = REPO / "src" / "QClr.Debug" / "QClr.Debug.csproj"
+DEFAULT_WORK = Path(tempfile.gettempdir()) / "qclr-debugtest"
+MARKER_FILE = ".qclr-debugtest"
+TARGET = "debugtest"
+ROOT = "/tmp/qclr-debugtest"
+MONO_MARGIN = 4 * 1024  # KiB beyond the runtime's size: the app and its pdb
+EXPECTED = 21
+LAUNCH_TIMEOUT = 600  # s: the first launch builds, uploads the runtime and starts Mono (about a minute on the Pi)
+STOP_TIMEOUT = 60  # s from a stop request to terminated (measured: about 0.2 s; qclr-run's SIGKILL comes after 3 s)
+READY = re.compile(r"\[qclr-run\] debugger: 127\.0\.0\.1:\d+")
+MARKS = {"main-first", "second", "call", "after-call", "add-body", "late", "throw", "crash"}
+LINE = {}  # mark -> line in APP_SOURCE (main reads them)
+
+
+def fail(msg):
+    sys.exit(f"qclr_debug_test: {msg}")
+
+
+class Checks:
+    def __init__(self):
+        self.results = []
+
+    def __call__(self, name, problems):
+        self.results.append((name, not problems))
+        print(f"[DBG] check {name}: " + ("ok" if not problems else "FAIL " + "; ".join(map(str, problems))), flush=True)
+
+    @property
+    def passed(self):
+        return sum(ok for _, ok in self.results)
+
+
+class Dap:
+    """qclr-debug over stdio as an IDE runs it. Every message is kept in arrival order and written to the session's
+    log at the end; events are taken in order, each once."""
+
+    def __init__(self, ctx, label):
+        self.log = ctx.next_log(label)
+        self.adapter_log = self.log.with_name(self.log.stem + "-adapter.txt")
+        self.p = subprocess.Popen(["dotnet", str(ctx.adapter), "--log", str(self.adapter_log)], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=ctx.work, env=ctx.env)
+        self.msgs, self.taken, self.stderr, self.eof = [], set(), [], False
+        self.cond = threading.Condition()
+        self.seq, self.t0 = 0, time.monotonic()
+        self.transcript = []
+        self.threads = [threading.Thread(target=t, daemon=True) for t in (self._read, self._read_err)]
+        for t in self.threads:
+            t.start()
+        ctx.sessions.append(self)
+
+    def _read(self):
+        """Reads messages until EOF or a malformed one; either way, waits stop at once from then on."""
+        out = self.p.stdout
+        try:
+            while True:
+                length = None
+                while (h := out.readline()) not in (b"\r\n", b"\n"):
+                    if not h:
+                        return
+                    if h.lower().startswith(b"content-length:"):
+                        length = int(h.split(b":", 1)[1])
+                if length is None:
+                    raise ValueError("a message without Content-Length")
+                m = json.loads(out.read(length))
+                with self.cond:
+                    self.msgs.append(m)
+                    self.transcript.append(f"{time.monotonic() - self.t0:8.2f} <- {json.dumps(m)}")
+                    self.cond.notify_all()
+        except Exception as e:  # a broken stream ends the session as EOF does, recorded in the log
+            with self.cond:
+                self.transcript.append(f"{time.monotonic() - self.t0:8.2f} !! reader: {type(e).__name__}: {e}")
+        finally:
+            with self.cond:
+                self.eof = True
+                self.cond.notify_all()
+
+    def _read_err(self):
+        for line in iter(self.p.stderr.readline, b""):
+            self.stderr.append(line.decode("utf-8", "replace").rstrip())
+
+    def send(self, command, arguments=None):
+        with self.cond:
+            self.seq += 1
+            msg = {"seq": self.seq, "type": "request", "command": command, "arguments": arguments or {}}
+            self.transcript.append(f"{time.monotonic() - self.t0:8.2f} -> {json.dumps(msg)}")
+        body = json.dumps(msg).encode()
+        try:
+            self.p.stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+            self.p.stdin.flush()
+        except OSError:  # the adapter has gone: the wait for the response reports it
+            pass
+        return msg["seq"]
+
+    def _wait(self, find, timeout):
+        deadline = time.monotonic() + timeout
+        with self.cond:
+            while (found := find()) is None:
+                if time.monotonic() > deadline or self.eof:
+                    return None
+                self.cond.wait(0.2)
+            return found
+
+    def response(self, seq, timeout=60):
+        return self._wait(lambda: next((m for m in self.msgs if m.get("type") == "response"
+                                        and m.get("request_seq") == seq), None), timeout)
+
+    def request(self, command, arguments=None, timeout=60):
+        return self.response(self.send(command, arguments), timeout)
+
+    def body(self, command, arguments=None, timeout=60):
+        """A successful response's body; raises with the response otherwise."""
+        r = self.request(command, arguments, timeout)
+        if not r or not r.get("success"):
+            raise RuntimeError(f"{command} failed: {r}")
+        return r.get("body") or {}
+
+    def event(self, name, timeout=60):
+        """The next event of that name not taken yet, or None."""
+        def find():
+            for i, m in enumerate(self.msgs):
+                if i not in self.taken and m.get("type") == "event" and m.get("event") == name:
+                    self.taken.add(i)
+                    return m
+            return None
+        return self._wait(find, timeout)
+
+    def events(self, name):
+        with self.cond:
+            return [m for m in self.msgs if m.get("type") == "event" and m.get("event") == name]
+
+    def output(self, category=None):
+        return "".join(e["body"].get("output", "") for e in self.events("output")
+                       if category is None or e["body"].get("category") == category)
+
+    def index(self, msg):
+        with self.cond:
+            return next(i for i, m in enumerate(self.msgs) if m is msg)
+
+    def finish(self, timeout=30):
+        """Waits for the adapter to exit (killing its tree after timeout); writes the log; returns the exit code."""
+        try:
+            rc = self.p.wait(timeout)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.p.pid)], capture_output=True)
+            self.p.wait(30)
+            rc = None
+        for t in self.threads:  # the last messages are in the log too
+            t.join(5)
+        with self.cond:
+            text = "\n".join(self.transcript)
+        self.log.write_text(f"[adapter exit {rc}]\n{text}\n\n[adapter stderr]\n" + "\n".join(self.stderr) + "\n",
+                            encoding="utf-8")
+        return rc
+
+    def close(self):
+        """Ends a session that failed midway as an IDE would: disconnect, then the adapter's exit (its tree killed only
+        after STOP_TIMEOUT), so qclr-run still stops the program and releases the target."""
+        if self.p.poll() is None:
+            self.send("disconnect", {})
+            try:  # EOF ends the adapter's session too, as when an IDE closes the stream
+                self.p.stdin.close()
+            except OSError:
+                pass
+        return self.finish(STOP_TIMEOUT)
+
+    # --- the requests a session repeats ----------------------------------------------------------------------------
+
+    def start(self, breakpoints=(), all_exceptions=False):
+        """initialize, then breakpoints and exception filters; returns (initialize body, setBreakpoints body)."""
+        caps = self.body("initialize", {"clientID": "qclr-debug-test", "adapterID": "qclr", "linesStartAt1": True,
+                                        "columnsStartAt1": True, "pathFormat": "path", "supportsProgressReporting": True})
+        if not self.event("initialized", 10):
+            raise RuntimeError("no initialized event")
+        bps = self.body("setBreakpoints", {"source": {"path": str(APP_SOURCE)},
+                                           "breakpoints": [{"line": LINE[b]} for b in breakpoints]})
+        self.body("setExceptionBreakpoints", {"filters": ["all"] if all_exceptions else []})
+        return caps, bps
+
+    def launch_args(self, ctx, args=(), no_build=True, target=TARGET):
+        return {"project": str(ctx.app_proj), "target": target, "noBuild": no_build, "args": list(args)}
+
+    def stopped(self, timeout=60):
+        e = self.event("stopped", timeout)
+        if not e:
+            raise RuntimeError("no stopped event")
+        return e["body"]
+
+    def top(self, thread):
+        frames = self.body("stackTrace", {"threadId": thread, "startFrame": 0, "levels": 20})["stackFrames"]
+        if not frames:
+            raise RuntimeError("an empty stack")
+        return frames[0]
+
+    def locals(self, frame_id):
+        scopes = self.body("scopes", {"frameId": frame_id})["scopes"]
+        ref = next(s["variablesReference"] for s in scopes if s["name"] == "Locals")
+        return {v["name"]: v for v in self.body("variables", {"variablesReference": ref, "timeout": 1500})["variables"]}
+
+    def children(self, var):
+        return {v["name"]: v["value"] for v in self.body("variables", {"variablesReference": var["variablesReference"],
+                                                                       "timeout": 1500})["variables"]}
+
+    def evaluate(self, expression, frame_id, context="watch"):
+        return self.body("evaluate", {"expression": expression, "frameId": frame_id, "context": context})["result"]
+
+    def ended(self, timeout=STOP_TIMEOUT):
+        """(exited event or None, terminated event or None), each waited for."""
+        terminated = self.event("terminated", timeout)
+        exited = self.event("exited", 1)
+        return exited, terminated
+
+
+# --- the target --------------------------------------------------------------------------------------------------------
+
+def ours(ctx):
+    """'pid exe' of every process run from the test's root."""
+    roots = [f"{p}/qclr-debugtest/*" for p in ("/tmp", ctx.tmp_phys)]
+    return ctx.remote.out(r"""for f in /proc/[0-9]*/exefile; do p=${f#/proc/}; p=${p%/exefile}
+[ "$p" = "$$" ] && continue
+e=$(tr -d '\000' < "$f" 2>/dev/null) || continue
+case "$e" in """ + "|".join(roots) + r""") echo "$p $e";; esac
+done; true""").strip()
+
+
+def leftovers(ctx, settle=3):
+    """Problems if a program of ours still runs, or run.pid or the lock is left; waits up to settle seconds for them to go
+    (the adapter has exited by now, after qclr-run, which checks the program is gone before it exits)."""
+    deadline = time.monotonic() + settle
+    while True:
+        procs = ours(ctx)
+        files = ctx.remote.out(f"ls -d {ctx.phys}/apps/{APP}-mono/run.pid {ctx.phys}/.lock 2>/dev/null").split()
+        if not procs and not files:
+            return []
+        if time.monotonic() > deadline:
+            return [f"left on the target: processes {procs!r}, files {files}"]
+        time.sleep(1)
+
+
+def kill_ours(ctx):
+    names = ctx.remote.out(f"ls {ROOT}/runtimes 2>/dev/null").split()
+    folders = [f"{ROOT}/runtimes/{n}" for n in names if qnx_procs.FOLDER.fullmatch(f"/{n}")]
+    if folders:
+        ctx.remote.run(qnx_procs.kill_from("KILL", *folders))
+
+
+def probe_target(ctx):
+    rc, out, err = ctx.remote.run("uname -p; cd -P /tmp && pwd -P")
+    lines = out.split()
+    if rc or len(lines) < 2:
+        fail(f"cannot reach {ctx.a.host}: {(out + err).strip()}")
+    ctx.arch = "aarch64" if lines[0].startswith("aarch64") else "x86_64" if lines[0].startswith("x86_64") else None
+    if ctx.arch is None:
+        fail(f"unknown processor {lines[0]!r} from uname -p")
+    ctx.tmp_phys = lines[1]
+    ctx.phys = f"{ctx.tmp_phys}/{ROOT.rsplit('/', 1)[1]}"
+    if ctx.remote.out(f"ls -d {ROOT} 2>/dev/null").strip():
+        print(f"removing what an earlier run left on the target: {ROOT}", flush=True)
+        kill_ours(ctx)
+        ctx.remote.run(f"rm -rf {ROOT}; sync")
+
+
+# --- setup -------------------------------------------------------------------------------------------------------------
+
+def prepare_work(work):
+    if work == REPO or REPO in work.parents:
+        fail("--work must be outside the repository")
+    for d in work.parents:  # MSBuild would import these into the project
+        for f in ("Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"):
+            if (d / f).exists():
+                fail(f"{d / f} would be imported by the project: use a --work elsewhere")
+    if work.exists():
+        if not work.is_dir() or (any(work.iterdir()) and not (work / MARKER_FILE).is_file()):
+            fail(f"{work} exists and was not made by this tool: remove it or choose another --work")
+
+        def writable(func, path, _):
+            os.chmod(path, stat.S_IWRITE)
+            func(path)
+        shutil.rmtree(work, **({"onexc": writable} if sys.version_info >= (3, 12) else {"onerror": writable}))
+    work.mkdir(parents=True)
+    (work / MARKER_FILE).write_text("made by tools/qclr_debug_test.py; emptied on each run\n", encoding="utf-8")
+    for d in ("feed", "packages", "logs", "projects"):
+        (work / d).mkdir()
+
+
+def publish_adapter(ctx):
+    out = ctx.work / "adapter"
+    r = ctx.run("publish-adapter", ["dotnet", "publish", str(ADAPTER_PROJ), "-c", "Release", "-o", str(out), "-nologo",
+                                    "-tl:off", "-nodeReuse:false", "-p:RestoreLockedMode=true"], cwd=REPO, env=ctx.pack_env)
+    ctx.adapter = out / "qclr-debug.dll"
+    if r.rc or not ctx.adapter.is_file():
+        fail(f"publishing {ADAPTER_PROJ} failed: {r.brief(1500)}")
+
+
+def write_project(ctx):
+    p = ctx.projects
+    config = ET.Element("configuration")
+    for section, extra in (("packageSources", {"local": str(ctx.feed)}), ("fallbackPackageFolders", {}),
+                           ("auditSources", {})):
+        s = ET.SubElement(config, section)
+        ET.SubElement(s, "clear")
+        for k, v in extra.items():
+            ET.SubElement(s, "add", key=k, value=v)
+    ET.SubElement(ET.SubElement(config, "config"), "add", key="globalPackagesFolder", value=str(ctx.work / "packages"))
+    ET.indent(config)
+    (p / "nuget.config").write_text(sdk.xml(config), encoding="utf-8")
+    (p / "global.json").write_text(json.dumps({"msbuild-sdks": {"QClr.Sdk": ctx.version}}, indent=2) + "\n",
+                                   encoding="utf-8")
+    props = ET.Element("Project")
+    group = ET.SubElement(props, "PropertyGroup")
+    ET.SubElement(group, "QClrMonoRuntime").text = ctx.mono + os.sep
+    ET.indent(props)
+    (p / "Directory.Build.props").write_text(ET.tostring(props, encoding="unicode") + "\n", encoding="utf-8")
+    ctx.app_proj = sdk.write_project(p / APP, APP, dict(OutputType="Exe", TargetFramework=sdk.NET,
+                                                        EnableDefaultCompileItems="false", ImplicitUsings="disable"),
+                                     [(None, [("Compile", {"Include": str(APP_SOURCE), "Link": APP_SOURCE.name})])])
+
+
+def add_target(ctx):
+    known = ctx.work / "known_hosts"
+    shutil.copy(ctx.a.known_hosts, known)
+    r = ctx.qclr("target-add", "target", "add", TARGET, "--host", ctx.a.host, "--identity", str(ctx.a.identity),
+                 "--known-hosts", str(known), "--root", ROOT)
+    if r.rc:
+        fail(f"target add failed: {r.brief()}")
+
+
+# --- the sessions ------------------------------------------------------------------------------------------------------
+
+def same_path(a, b):
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def run_steps(ctx, d, steps):
+    """Runs a session's steps in order: {name: problems}. A step reports what it found and the session goes on; a step
+    that raises ends it (the later ones depend on where it left the program): the session is closed as an IDE would,
+    and what it left on the target is that step's problem too. The steps not run are absent."""
+    res = {}
+    for name, step in steps:
+        try:
+            res[name] = step() or []
+        except Exception as e:  # the program isn't where the next step expects it
+            res[name] = [f"{type(e).__name__}: {e}"]
+            rc = d.close()
+            res[name] += ([] if rc == 0 else [f"adapter exit {rc} after a disconnect"]) + leftovers(ctx)
+            break
+    return res
+
+
+def results(names, res, cores):
+    """Each check's problems in order; new core files go to the last step that ran."""
+    last = [n for n in names if n in res][-1:]
+    return [res.get(n, ["not reached"]) + (cores if [n] == last else []) for n in names]
+
+
+def session_full(ctx):
+    s = {}
+    cores = rt.dumper_cores(ctx)
+    d = Dap(ctx, "full")
+
+    def initialize():
+        caps, s["bps"] = d.start(("main-first", "call", "late"), all_exceptions=True)
+        filters = [f.get("filter") for f in caps.get("exceptionBreakpointFilters", [])]
+        return [] if caps.get("supportsConfigurationDoneRequest") and caps.get("supportsTerminateRequest") \
+            and filters == ["all"] else [f"capabilities {caps}"]
+
+    def breakpoints():
+        got = [b.get("line") for b in s["bps"]["breakpoints"]]
+        return [] if got == [LINE["main-first"], LINE["call"], LINE["late"]] else [f"breakpoints {s['bps']}"]
+
+    def launch():
+        seq = d.send("launch", d.launch_args(ctx, no_build=False))
+        d.body("configurationDone")  # VS Code's order: before the launch response
+        r = d.response(seq, LAUNCH_TIMEOUT)
+        if not (r and r.get("success")):
+            raise RuntimeError(f"launch response {r}")
+        problems = []
+        # progressEnd follows the launch response
+        if not (d.event("progressStart", 1) and d.event("progressEnd", 5)):
+            problems.append("no progressStart/progressEnd")
+        if not READY.search(d.output("stderr")):
+            problems.append("the ready line wasn't relayed as stderr output")
+        return problems
+
+    def main_first():
+        b = d.stopped()
+        s["main"] = b["threadId"]
+        top = d.top(s["main"])
+        return [] if b["reason"] == "breakpoint" and top["line"] == LINE["main-first"] and "Main" in top["name"] \
+            and same_path(top.get("source", {}).get("path", ""), APP_SOURCE) else [f"stopped {b}, top frame {top}"]
+
+    def next_():
+        d.body("next", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(s["main"])
+        return [] if b["reason"] == "step" and b["threadId"] == s["main"] and top["line"] == LINE["second"] \
+            and "Main" in top["name"] else [f"stopped {b}, top frame {top}"]
+
+    def locals_():
+        d.body("continue", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(s["main"])
+        if b["reason"] != "breakpoint" or top["line"] != LINE["call"]:
+            return [f"stopped {b}, top frame {top}"]
+        s["frame"] = top["id"]
+        vs = d.locals(top["id"])
+        point = d.children(vs["point"]) if vs.get("point", {}).get("variablesReference") else {}
+        ok = "args" in vs and vs.get("a", {}).get("value") == "20" and vs.get("b", {}).get("value") == "22" \
+            and point.get("X") == "3" and point.get("Y") == "4"
+        return [] if ok else [f"locals { {k: v.get('value') for k, v in vs.items()} }, point {point}"]
+
+    def evaluate():
+        total = d.evaluate("a + b", s["frame"])
+        hover = d.evaluate("point.X", s["frame"], "hover")
+        return [] if total == "42" and hover == "3" else [f"a + b = {total!r}, hover point.X = {hover!r}"]
+
+    def step_in():
+        d.body("stepIn", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(s["main"])
+        vs = d.locals(top["id"])
+        # Add's opening brace (a sequence point in a Debug build) or its first statement
+        return [] if b["reason"] == "step" and "Add" in top["name"] and top["line"] in (LINE["add-body"] - 1, LINE["add-body"]) \
+            and vs.get("x", {}).get("value") == "20" and vs.get("y", {}).get("value") == "22" \
+            else [f"stopped {b}, top frame {top}, locals { {k: v.get('value') for k, v in vs.items()} }"]
+
+    def step_out():
+        d.body("stepOut", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(s["main"])
+        if b["reason"] != "step" or "Main" not in top["name"]:
+            return [f"stopped {b}, top frame {top}"]
+        if top["line"] == LINE["call"]:  # back mid-statement: the assignment to sum is still to run
+            d.body("next", {"threadId": s["main"]})
+            d.stopped()
+            top = d.top(s["main"])
+        total = d.evaluate("sum", top["id"])
+        return [] if top["line"] == LINE["after-call"] and total == "42" else [f"top frame {top}, sum = {total!r}"]
+
+    def thread():
+        d.body("continue", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(b["threadId"])
+        listed = [t["id"] for t in d.body("threads")["threads"]]
+        vs = d.locals(top["id"])
+        box = d.evaluate("box.X", top["id"])
+        return [] if b["reason"] == "breakpoint" and b["threadId"] != s["main"] and top["line"] == LINE["late"] \
+            and {s["main"], b["threadId"]} <= set(listed) and vs.get("value", {}).get("value") == "42" and box == "42" \
+            else [f"stopped {b}, top frame {top}, threads {listed}, value {vs.get('value')}, box.X {box!r}"]
+
+    def exception():
+        d.body("continue", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(b["threadId"])
+        info = d.body("exceptionInfo", {"threadId": b["threadId"]})
+        scopes = [x["name"] for x in d.body("scopes", {"frameId": top["id"]})["scopes"]]
+        return [] if b["reason"] == "exception" and b["threadId"] == s["main"] and top["line"] == LINE["throw"] \
+            and info.get("exceptionId") == "CLR/System.InvalidOperationException" and "caught" in info.get("description", "") \
+            and "Exception" in scopes else [f"stopped {b}, top frame {top}, exceptionInfo {info}, scopes {scopes}"]
+
+    def exit_():
+        d.body("continue", {"threadId": s["main"]})
+        exited, terminated = d.ended()
+        out = d.output("stdout")
+        problems = [] if exited and terminated and exited["body"].get("exitCode") == 42 \
+            and d.index(exited) < d.index(terminated) else [f"exited {exited}, terminated {terminated}"]
+        missing = [t for t in ("[DEBUGAPP] sum 42 3", "[DEBUGAPP] late 42", "[DEBUGAPP] caught") if t not in out]
+        return problems + ([f"stdout lacks {missing}: {out[-400:]!r}"] if missing else [])
+
+    def disconnect():
+        r = d.request("disconnect", {})
+        rc = d.finish()
+        return ([] if r and r.get("success") and rc == 0 else [f"disconnect {r}, adapter exit {rc}"]) + leftovers(ctx)
+
+    steps = [("initialize", initialize), ("breakpoints", breakpoints), ("launch", launch), ("main-first", main_first),
+             ("next", next_), ("locals", locals_), ("evaluate", evaluate), ("step-in", step_in), ("step-out", step_out),
+             ("thread", thread), ("exception", exception), ("exit", exit_), ("disconnect", disconnect)]
+    res = run_steps(ctx, d, steps)
+    return results([n for n, _ in steps], res, rt.drop_new_cores(ctx, cores))
+
+
+def session_crash(ctx):
+    s = {}
+    cores = rt.dumper_cores(ctx)
+    d = Dap(ctx, "crash")
+
+    def unhandled():
+        d.start()
+        d.body("launch", d.launch_args(ctx, ["crash"]), LAUNCH_TIMEOUT)
+        d.body("configurationDone")  # VS's order: after the launch response
+        b = d.stopped()
+        s["thread"] = b["threadId"]
+        top = d.top(b["threadId"])
+        info = d.body("exceptionInfo", {"threadId": b["threadId"]})
+        return [] if b["reason"] == "exception" and top["line"] == LINE["crash"] \
+            and info.get("exceptionId") == "CLR/System.InvalidOperationException" \
+            and "unhandled on a worker" in info.get("description", "") \
+            else [f"stopped {b}, top frame {top}, exceptionInfo {info}"]
+
+    def exit_():
+        d.body("continue", {"threadId": s["thread"]})
+        exited, terminated = d.ended()
+        code = exited["body"].get("exitCode") if exited else None
+        print(f"[DBG] measure crash/exit-code: {code}", flush=True)
+        r = d.request("disconnect", {})
+        rc = d.finish()
+        # 1: Mono's unhandled-exception exit (not 130, a stop, or 125, a tool error)
+        problems = [] if exited and terminated and code == 1 else [f"exited {exited}, terminated {terminated}"]
+        return problems + ([] if r and r.get("success") and rc == 0 else [f"disconnect {r}, adapter exit {rc}"]) \
+            + leftovers(ctx)
+
+    steps = [("unhandled", unhandled), ("exit", exit_)]
+    return results([n for n, _ in steps], run_steps(ctx, d, steps), rt.drop_new_cores(ctx, cores))
+
+
+def stop_session(ctx, label, breakpoints, when, stop):
+    """A sleeping program stopped by `stop` ("disconnect" or "terminate") once `when(d)` has run; problems."""
+    cores = rt.dumper_cores(ctx)
+    d = Dap(ctx, label)
+    try:
+        d.start(breakpoints)
+        problems = when(d) or []
+        t0 = time.monotonic()
+        seq = d.send(stop, {})
+        r = d.response(seq, 10)
+        answered = time.monotonic() - t0
+        exited, terminated = d.ended()
+        took = time.monotonic() - t0
+        rc = d.finish()
+        code = exited["body"].get("exitCode") if exited else None
+        print(f"[DBG] measure {label}: answered in {answered:.1f}s, terminated after {took:.1f}s, exit code {code}",
+              flush=True)
+        problems += [] if r and r.get("success") and answered < 2 and terminated and rc == 0 \
+            else [f"{stop} {r} after {answered:.1f}s, terminated {terminated}, adapter exit {rc}"]
+    except Exception as e:  # reported as this check's failure
+        rc = d.close()
+        problems = [f"{type(e).__name__}: {e}"] + ([] if rc == 0 else [f"adapter exit {rc} after a disconnect"])
+    return problems + leftovers(ctx) + rt.drop_new_cores(ctx, cores)
+
+
+def session_stops(ctx):
+    def at_breakpoint(d):
+        d.body("launch", d.launch_args(ctx, ["sleep"]), LAUNCH_TIMEOUT)
+        d.body("configurationDone")
+        b = d.stopped()
+        return [] if b["reason"] == "breakpoint" else [f"stopped {b}"]
+    while_stopped = stop_session(ctx, "while-stopped", ("main-first",), at_breakpoint, "disconnect")
+
+    pause = ["not reached"]
+
+    def sleeping(d):
+        d.body("launch", d.launch_args(ctx, ["sleep"]), LAUNCH_TIMEOUT)
+        d.body("configurationDone")
+        deadline = time.monotonic() + 30
+        while "[DEBUGAPP] sleeping" not in d.output("stdout"):
+            if time.monotonic() > deadline:
+                raise RuntimeError("the program never printed its sleeping line")
+            time.sleep(0.2)
+
+    def paused_then_running(d):
+        sleeping(d)
+        d.body("pause", {"threadId": d.body("threads")["threads"][0]["id"]})
+        b = d.stopped(15)
+        pause[:] = [] if b["reason"] == "pause" else [f"stopped {b}"]
+        d.body("continue", {"threadId": b["threadId"]})
+        time.sleep(1)  # running again
+    while_running = stop_session(ctx, "while-running", (), paused_then_running, "disconnect")
+    terminate = stop_session(ctx, "terminate", (), sleeping, "terminate")
+
+    def held(d):
+        d.body("launch", d.launch_args(ctx, ["sleep"]), LAUNCH_TIMEOUT)  # the adapter now holds Main for configurationDone
+        time.sleep(3)  # the sleeping line comes about 0.3 s after a resume; the hold lasts 10 s
+        return []
+    config_wait = stop_session(ctx, "config-wait", (), held, "disconnect")
+    out = ctx.sessions[-1].output("stdout")
+    config_wait += [f"Main ran: {out[-300:]!r}"] if "[DEBUGAPP] sleeping" in out else []
+    return while_stopped, pause, while_running, terminate, config_wait
+
+
+def session_errors(ctx):
+    d = Dap(ctx, "unknown-target")
+    try:
+        d.start()
+        r = d.request("launch", d.launch_args(ctx, target="nosuchtarget"), LAUNCH_TIMEOUT)
+        terminated = d.event("terminated", 30)
+        d.request("disconnect", {}, 10)
+        rc = d.finish()
+        message = (r or {}).get("message", "") + json.dumps((r or {}).get("body", {}))
+        return [] if r and not r.get("success") and "QCLR1044" in message and terminated and rc == 0 \
+            else [f"launch {r}, terminated {terminated}, adapter exit {rc}"]
+    except Exception as e:  # reported as this check's failure
+        rc = d.close()
+        return [f"{type(e).__name__}: {e}"] + ([] if rc == 0 else [f"adapter exit {rc} after a disconnect"]) \
+            + leftovers(ctx)
+
+
+def cleanup(ctx):
+    for d in ctx.sessions:
+        if d.p.poll() is None:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(d.p.pid)], capture_output=True)
+    if ctx.phys:
+        kill_ours(ctx)
+        if ctx.tool:
+            ctx.qclr("clean-all", "clean", TARGET, "--all")
+        rc, out, err = ctx.remote.run(f"rm -rf {ROOT}; sync")
+        if rc or ctx.remote.out(f"ls -d {ROOT} 2>/dev/null").strip():
+            print(f"warning: could not remove {ROOT} from the target: {(out + err).strip()}", flush=True)
+
+
+def main():
+    started = time.monotonic()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", required=True)
+    ap.add_argument("--known-hosts", type=Path, required=True)
+    ap.add_argument("--mono-runtime", required=True)
+    ap.add_argument("--identity", type=Path, default=rt.DEFAULT_IDENTITY)
+    ap.add_argument("--interpreter", default=str(rt.DEFAULT_INTERPRETER))
+    ap.add_argument("--corelib", type=Path, default=sdk.DEFAULT_CORELIB)
+    ap.add_argument("--mdp", type=Path, default=sdk.DEFAULT_MDP)
+    ap.add_argument("--work", type=Path, default=DEFAULT_WORK)
+    a = ap.parse_args()
+    if os.name != "nt":
+        fail("Windows only (taskkill)")
+    a.corelib, a.mdp, a.known_hosts, a.identity = (a.corelib.resolve(), a.mdp.resolve(), a.known_hosts.resolve(),
+                                                   a.identity.expanduser().resolve())
+    a.interpreter = str(Path(a.interpreter).resolve())
+    for f in [*(a.corelib / f"mscorlib.{e}" for e in ("dll", "pe", "pdbx")), a.mdp / sdk.MDP_DLL, a.known_hosts,
+              a.identity, sdk.SDK_PROJ, APP_SOURCE]:
+        if not f.is_file():
+            fail(f"missing {f}")
+    for tool in ("dotnet", "ssh", "taskkill"):
+        if shutil.which(tool) is None:
+            fail(f"{tool} is not on PATH")
+    LINE.update({m[1]: i + 1 for i, l in enumerate(APP_SOURCE.read_text(encoding="utf-8").splitlines())
+                 if (m := re.search(r"// QCLR-DEBUG: (\S+)", l))})
+    missing = MARKS - LINE.keys()
+    if missing:
+        fail(f"{APP_SOURCE} lacks the QCLR-DEBUG lines {sorted(missing)}")
+    work = a.work.resolve()
+    prepare_work(work)
+    ctx = rt.Context(a, work)
+    ctx.sessions, ctx.adapter, ctx.app_proj = [], None, None
+
+    probe_target(ctx)
+    ctx.mono = str(Path(a.mono_runtime.replace("{arch}", ctx.arch)).resolve())
+    if not (Path(ctx.mono) / rt.MONO).is_file() or not (Path(ctx.mono) / ".qclr-mono-runtime").is_file():
+        fail(f"{ctx.mono} isn't a runtime-only Mono stage (mono_qnx_run.py --runtime-only --libs-pack ...)")
+    need = sum(-(-f.stat().st_size // 4096) * 4 for f in Path(ctx.mono).rglob("*") if f.is_file()) + MONO_MARGIN
+    free = rt.free_kib(ctx)
+    if free < need:
+        fail(f"the target's /tmp has {free} KiB free and the test needs about {need}")
+
+    check = Checks()
+    try:  # the setup too: a failure there still removes the root
+        rt.pack_sdk(ctx)
+        publish_adapter(ctx)
+        write_project(ctx)
+        add_target(ctx)
+        # built once here, so a session that fails early can't leave the --no-build ones without a build
+        r = ctx.dotnet("build-app", "build", str(ctx.app_proj), "-nologo", "-tl:off", "-v:q")
+        if r.rc:
+            fail(f"building {APP} failed: {r.brief(1500)}")
+        print(f"setup: QClr.Sdk {ctx.version}, target {a.host} ({ctx.arch}, /tmp -> {ctx.tmp_phys}, {free} KiB free), "
+              f"{time.monotonic() - started:.0f} s", flush=True)
+        groups = [(["full/initialize", "full/breakpoints", "full/launch", "full/main-first", "full/next", "full/locals",
+                    "full/evaluate", "full/step-in", "full/step-out", "full/thread", "full/exception", "full/exit",
+                    "full/disconnect"], session_full),
+                  (["crash/unhandled", "crash/exit"], session_crash),
+                  (["stop/while-stopped", "stop/pause", "stop/while-running", "stop/terminate", "stop/config-wait"],
+                   session_stops),
+                  (["errors/unknown-target"], lambda c: [session_errors(c)])]
+        for names, func in groups:
+            try:
+                found = func(ctx)
+            except Exception as e:  # a crashed group fails its checks; the others still run
+                found = [[f"crashed: {e!r}"]] * len(names)
+                for d in ctx.sessions:
+                    if d.p.poll() is None:
+                        d.close()
+            for name, problems in zip(names, found):
+                check(name, problems)
+            kill_ours(ctx)  # whatever a failed group left can't be blamed on the next one (already reported)
+    finally:
+        cleanup(ctx)
+    print(f"[DBG] summary pass={check.passed} fail={len(check.results) - check.passed} expected={EXPECTED} "
+          f"time={time.monotonic() - started:.0f}s")
+    print(f"output: {work}")
+    sys.exit(0 if check.passed == len(check.results) == EXPECTED else 1)
+
+
+if __name__ == "__main__":
+    main()
