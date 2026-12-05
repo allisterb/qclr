@@ -1,8 +1,11 @@
 namespace QClr.Run.Tests;
 
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -479,6 +482,225 @@ public sealed class ProgramTests : IDisposable
         var (_, error) = await RunMono("--native-file", "x86_64|" + Fixtures.Path("x86_64", "libqclrb.so.1") + "|run.sh");
 
         Assert.Contains("has no key in", error);
+    }
+
+    // --debug, --debug-timeout and --stop-on-stdin (task 0013)
+
+    [Fact]
+    public async Task Run_DebugWithNanoClr_IsQclr1043BeforeConnecting()
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (code, _, error) = await RunTool("run", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), "--debug", "0", AppFile());
+
+        Assert.Equal(125, code);
+        Assert.Equal("qclr-run : error QCLR1043: --debug is for Mono apps: nanoCLR is debugged with the nanoFramework extension", error.Trim());
+    }
+
+    [Theory]
+    [InlineData("--debug", "1023")]
+    [InlineData("--debug", "65536")]
+    [InlineData("--debug", "x")]
+    [InlineData("--debug-timeout", "30")]
+    public async Task Run_BadDebugOptions_AreQclr1043BeforeConnecting(string option, string value)
+    {
+        var (code, error) = await RunMono(option, value);
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1043: --debug", error);
+        Assert.DoesNotContain("has no key", error);
+    }
+
+    [Fact]
+    public async Task Run_DebugTimeoutZero_IsQclr1043()
+    {
+        var (_, error) = await RunMono("--debug", "0", "--debug-timeout", "0");
+
+        Assert.Equal("qclr-run : error QCLR1043: --debug-timeout '0' must be from 1 to 86400 seconds", error.Trim());
+    }
+
+    [Fact]
+    public async Task Run_DebugOnABusyPort_IsQclr1051WithoutConnecting()
+    {
+        var holder = new TcpListener(IPAddress.Loopback, 0);
+        holder.Start();
+        try
+        {
+            var port = ((IPEndPoint)holder.LocalEndpoint).Port;
+
+            var (code, error) = await RunMono("--debug", port.ToString(CultureInfo.InvariantCulture));
+
+            Assert.Equal(125, code);
+            Assert.StartsWith($"qclr-run : error QCLR1051: --debug {port}: 127.0.0.1:{port} is in use (", error);
+            Assert.Single(error.Trim().Split('\n'));
+            Assert.DoesNotContain("has no key", error);
+        }
+        finally { holder.Stop(); }
+    }
+
+    [Fact]
+    public async Task Run_DebugOnAFreePort_GoesOnToConnect()
+    {
+        var (_, error) = await RunMono("--debug", DebugOptions.FreeLocalPort().ToString(CultureInfo.InvariantCulture), "--debug-timeout", "86400");
+
+        Assert.Contains("has no key in", error);
+    }
+
+    [Fact]
+    public async Task Run_DebugZero_SkipsThePortCheckAndGoesOnToConnect()
+    {
+        var (_, error) = await RunMono("--debug", "0");
+
+        Assert.Contains("has no key in", error);
+    }
+
+    [Theory]
+    [InlineData("mono")]
+    [InlineData("nanoclr")]
+    public async Task Run_StopOnStdin_IsAFlagOnEitherRuntime(string runtime)
+    {
+        AddTarget("pi", isDefault: true);
+        string[] files = runtime == "mono" ? ["--mono-runtime", MonoRuntime(), temp.File("App.dll", "dll")] : ["--interpreter", Interpreter(), AppFile()];
+
+        // a flag takes no value: the file after it stays a file
+        var (_, _, error) = await RunTool(["run", "--runtime", runtime, "--app-name", "App", "--stop-on-stdin", .. files]);
+
+        Assert.Contains("has no key in", error);
+    }
+
+    private const string StopOnStdinOnDeploy = "qclr-run : error QCLR1043: --stop-on-stdin is for run, not deploy: deploy doesn't start the program";
+
+    [Theory]
+    [InlineData("--debug", "0")]
+    [InlineData("--debug-timeout", "30")]
+    public async Task Deploy_DebugOption_IsQclr1043(string option, string value)
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (code, _, error) = await RunTool("deploy", "--runtime", "mono", "--app-name", "App", "--mono-runtime", MonoRuntime(), option, value, temp.File("App.dll", "dll"));
+
+        Assert.Equal(125, code);
+        Assert.Equal($"qclr-run : error QCLR1043: {option} is for run, not deploy: run.sh never starts under the debugger", error.Trim());
+    }
+
+    [Fact]
+    public async Task Deploy_StopOnStdin_IsQclr1043()
+    {
+        AddTarget("pi", isDefault: true);
+
+        // a flag: the file after it isn't taken as its value
+        var (code, _, error) = await RunTool("deploy", "--runtime", "mono", "--app-name", "App", "--mono-runtime", MonoRuntime(), "--stop-on-stdin", temp.File("App.dll", "dll"));
+
+        Assert.Equal(125, code);
+        Assert.Equal(StopOnStdinOnDeploy, error.Trim());
+    }
+
+    [Fact]
+    public async Task Deploy_StopOnStdinInAResponseFileAfterTheCommand_IsQclr1043()
+    {
+        AddTarget("pi", isDefault: true);
+        var rsp = temp.File("deploy.rsp", string.Join("\r\n", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(),
+                                                      "--stop-on-stdin", AppFile()) + "\r\n");
+
+        var (_, _, error) = await RunTool("deploy", "@" + rsp);
+
+        Assert.Equal(StopOnStdinOnDeploy, error.Trim());
+    }
+
+    [Fact]
+    public async Task Deploy_DebugAndStopOnStdin_ReportsTheDebugOption()
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (_, _, error) = await RunTool("deploy", "--stop-on-stdin", "--runtime", "mono", "--app-name", "App", "--mono-runtime", MonoRuntime(),
+                                          "--debug-timeout", "5", temp.File("App.dll", "dll"));
+
+        Assert.StartsWith("qclr-run : error QCLR1043: --debug-timeout is for run, not deploy", error);
+    }
+
+    [Fact]
+    public async Task Deploy_WithoutRunOnlyOptions_StillRefusesUnknownOptions()
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (code, _, error) = await RunTool("deploy", "--runtime", "mono", "--app-name", "App", "--mono-runtime", MonoRuntime(), "--colour", "blue", temp.File("App.dll", "dll"));
+
+        Assert.Equal(125, code);
+        Assert.Equal("qclr-run : error: unknown option --colour", error.Trim());
+    }
+
+    [Fact]
+    public async Task Deploy_DebugWithNanoClr_IsTheRunOnlyError()
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (_, _, error) = await RunTool("deploy", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), "--debug", "0", AppFile());
+
+        Assert.StartsWith("qclr-run : error QCLR1043: --debug is for run, not deploy", error);
+    }
+
+    [Fact]
+    public async Task Deploy_DebugInTheLeadingResponseFile_IsQclr1043()
+    {
+        AddTarget("pi", isDefault: true);
+        var rsp = temp.File("qclr-run.rsp", string.Join("\r\n", "deploy", "--runtime", "mono", "--app-name", "App", "--mono-runtime", MonoRuntime(),
+                                                        "--debug", "0", temp.File("App.dll", "dll")) + "\r\n");
+
+        var (_, _, error) = await RunTool("@" + rsp, "--");
+
+        Assert.StartsWith("qclr-run : error QCLR1043: --debug is for run, not deploy", error);
+    }
+
+    [Fact]
+    public async Task Deploy_DebugInAResponseFileAfterTheCommand_IsQclr1043()
+    {
+        AddTarget("pi", isDefault: true);
+        var rsp = temp.File("deploy.rsp", string.Join("\r\n", "--runtime", "mono", "--app-name", "App", "--mono-runtime", MonoRuntime(),
+                                                      "--debug", "0", temp.File("App.dll", "dll")) + "\r\n");
+
+        var (_, _, error) = await RunTool("deploy", "@" + rsp);
+
+        Assert.StartsWith("qclr-run : error QCLR1043: --debug is for run, not deploy", error);
+    }
+
+    [Fact]
+    public async Task Deploy_DebugAfterTheSeparator_IsAProgramArgumentNotTheRunOnlyError()
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (_, _, error) = await RunTool("deploy", "--runtime", "mono", "--app-name", "App", "--mono-runtime", MonoRuntime(), temp.File("App.dll", "dll"),
+                                          "--", "--debug", "0", "--stop-on-stdin");
+
+        Assert.Equal("qclr-run : error QCLR1043: deploy takes no program arguments", error.Trim());
+    }
+
+    [Fact]
+    public async Task Run_DebugAfterTheSeparator_IsAProgramArgument()
+    {
+        var holder = new TcpListener(IPAddress.Loopback, 0);
+        holder.Start();
+        try
+        {
+            // a busy port named only in the program's arguments isn't checked: they belong to the program
+            var (_, error) = await RunMono("--", "--debug", ((IPEndPoint)holder.LocalEndpoint).Port.ToString(CultureInfo.InvariantCulture));
+
+            Assert.Contains("has no key in", error);
+        }
+        finally { holder.Stop(); }
+    }
+
+    [Fact]
+    public async Task Help_DescribesTheDebugOptions()
+    {
+        var (_, output, _) = await RunTool("--help");
+
+        // the usage text wraps, so it is compared with its whitespace collapsed
+        var text = string.Join(' ', output.Split((char[])[' ', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
+
+        Assert.Contains("[--debug PORT [--debug-timeout SECONDS]] (Mono only) [--stop-on-stdin]", text);
+        Assert.Contains("\"[qclr-run] debugger: 127.0.0.1:PORT\" says the forward is open and the program is starting; the agent " +
+                        "listens a moment later, so a debugger retries its handshake for a few seconds.", text);
+        Assert.Contains("--stop-on-stdin: a \"stop\" line, or the end of redirected stdin without one, stops the run as Ctrl+C does.", text);
     }
 
     [Fact]

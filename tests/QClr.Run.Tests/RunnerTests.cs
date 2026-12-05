@@ -236,6 +236,118 @@ public sealed class RunnerTests
         Assert.Equal(Runner.MonoExec(MonoApp, MonoRt, "App", [], ["a"]), Runner.Exec(MonoRequest(arguments: ["a"]), MonoApp, MonoRt));
     }
 
+    // The soft-debugger agent (task 0013): its options go to mono-sgen, between its path and the assembly
+
+    private const string Agent = "'--debug' '--debugger-agent=transport=dt_socket,address=127.0.0.1:40123,server=y,suspend=y,timeout=300000'";
+
+    private static readonly DebugOptions debug = new(0, 300);
+
+    [Fact]
+    public void MonoExec_WithRuntimeOptions_GoldenString_OptionsBetweenMonoSgenAndTheAssembly()
+    {
+        var exec = Runner.MonoExec(MonoApp, MonoRt, "App", [], ["a b"], runtimeOptions: debug.AgentOptions(40123));
+
+        Assert.Equal(
+            $"exec env MONO_PATH='{MonoApp}:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoRt}/lib' DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1' " +
+            $"DOTNET_SYSTEM_TIMEZONE_INVARIANT='1' '{MonoRt}/mono-sgen' {Agent} '{MonoApp}/App.dll' 'a b'",
+            exec);
+    }
+
+    [Fact]
+    public void MonoExec_EmptyOrNoRuntimeOptions_IsTheDefaultCommand()
+    {
+        var plain = Runner.MonoExec(MonoApp, MonoRt, "App", [], ["a"]);
+
+        Assert.Equal(plain, Runner.MonoExec(MonoApp, MonoRt, "App", [], ["a"], runtimeOptions: null));
+        Assert.Equal(plain, Runner.MonoExec(MonoApp, MonoRt, "App", [], ["a"], runtimeOptions: []));
+    }
+
+    [Fact]
+    public void MonoExec_RuntimeOptions_AreQuoted() =>
+        Assert.Contains($"'{MonoRt}/mono-sgen' 'it'\\''s' 'a b' '{MonoApp}/App.dll'",
+                        Runner.MonoExec(MonoApp, MonoRt, "App", [], [], runtimeOptions: ["it's", "a b"]));
+
+    [Fact]
+    public void MonoExec_WithNativesAndRuntimeOptions_GoldenString()
+    {
+        var exec = Runner.MonoExec(MonoApp, MonoRt, "App", [], [], natives: true, runtimeOptions: debug.AgentOptions(40123));
+
+        Assert.Equal(
+            $"exec env MONO_PATH='{MonoApp}:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoApp}/native:{MonoRt}/lib' DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1' " +
+            $"DOTNET_SYSTEM_TIMEZONE_INVARIANT='1' '{MonoRt}/mono-sgen' {Agent} '{MonoApp}/App.dll'",
+            exec);
+    }
+
+    [Fact]
+    public void Command_MonoWithDebugAndAnAgentPort_GoldenString()
+    {
+        var command = Runner.Command(MonoRequest(arguments: ["--debug"]) with { Debug = debug }, MonoApp, MonoRt, agentPort: 40123);
+
+        Assert.Equal(
+            $"cd '{MonoApp}' && echo QCLRPID=$$ && exec env MONO_PATH='{MonoApp}:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoRt}/lib' " +
+            $"DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1' DOTNET_SYSTEM_TIMEZONE_INVARIANT='1' " +
+            $"'{MonoRt}/mono-sgen' {Agent} '{MonoApp}/App.dll' '--debug'",
+            command);
+    }
+
+    [Fact]
+    public void Exec_MonoWithDebug_UsesTheRequestsTimeoutAndTheGivenPort()
+    {
+        var request = MonoRequest() with { Debug = new DebugOptions(5555, 7) };
+
+        Assert.Equal(Runner.MonoExec(MonoApp, MonoRt, "App", [], [], runtimeOptions: new DebugOptions(5555, 7).AgentOptions(6000)),
+                     Runner.Exec(request, MonoApp, MonoRt, agentPort: 6000));
+        Assert.Contains("address=127.0.0.1:6000,server=y,suspend=y,timeout=7000' ", Runner.Exec(request, MonoApp, MonoRt, agentPort: 6000));
+    }
+
+    [Fact]
+    public void Exec_MonoWithDebugAndNatives_HasBoth()
+    {
+        var request = MonoRequest() with { Debug = debug, Natives = [Native("libqclra.so")] };
+
+        Assert.Equal(Runner.MonoExec(MonoApp, MonoRt, "App", [], [], natives: true, runtimeOptions: debug.AgentOptions(40123)),
+                     Runner.Exec(request, MonoApp, MonoRt, agentPort: 40123));
+    }
+
+    [Fact]
+    public void Exec_MonoWithDebugButNoAgentPort_HasNoAgent()
+    {
+        var request = MonoRequest() with { Debug = debug };
+
+        Assert.Equal(Runner.MonoExec(MonoApp, MonoRt, "App", [], []), Runner.Exec(request, MonoApp, MonoRt));
+        Assert.DoesNotContain("--debug", Runner.Command(request, MonoApp, MonoRt));
+    }
+
+    [Fact]
+    public void Exec_MonoWithAnAgentPortButNoDebug_HasNoAgent() =>
+        Assert.Equal(Runner.MonoExec(MonoApp, MonoRt, "App", [], []), Runner.Exec(MonoRequest(), MonoApp, MonoRt, agentPort: 40123));
+
+    [Fact]
+    public void Exec_NanoClrRequestWithDebug_GetsNoAgent()
+    {
+        var request = NanoRequest() with { Debug = debug };
+
+        Assert.Equal(Runner.NanoClrExec(App, Rt, nanoFiles, []), Runner.Exec(request, App, Rt, agentPort: 40123));
+        Assert.Equal(Runner.Command(NanoRequest(), App, Rt), Runner.Command(request, App, Rt, agentPort: 40123));
+    }
+
+    [Theory]
+    [InlineData("mono")]
+    [InlineData("nanoclr")]
+    public void StartScript_RequestWithDebug_NeverStartsUnderTheAgent(string runtime)
+    {
+        var (request, app, rt) = runtime == "mono" ? (MonoRequest(), MonoApp, MonoRt) : (NanoRequest(), App, Rt);
+
+        var script = Runner.StartScript(request with { Debug = debug }, app, rt);
+
+        Assert.Equal(Runner.StartScript(request, app, rt), script);
+        Assert.DoesNotContain("debugger-agent", script);
+    }
+
+    [Fact]
+    public void ReadyPrefix_IsTheLineAdaptersWaitFor() =>
+        Assert.Equal("[qclr-run] debugger: ", Runner.ReadyPrefix);
+
     [Theory]
     [InlineData("mono", "mono-sgen")]
     [InlineData("nanoclr", "nanoFramework.nanoCLR.test")]

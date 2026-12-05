@@ -105,6 +105,17 @@ Checks, one "[RUN] check <section>/<name>: ok|FAIL ...|skipped ..." line each:
              run.sh gets DllNotFoundException), symlinked-native (a QClrDeployDir whose native/ is a symlink to a
              folder outside: "is a symlink", that folder untouched), linux-warns (x86_64 only, with --linux-lib's
              file: it warns "looks like a Linux build" and the run still succeeds)
+  debug/     (task 0013, with the Mono checks; --mono-runtime must be a build with the debugger fix of 2026-11-30 or
+             later) attach (dotnet run -p:QClrDebugPort=0 -p:QClrStopOnStdin=true prints "[qclr-run] debugger:
+             127.0.0.1:N"; mono_debug_test.py's protocol client attaches through that forward, gets VM_START, resumes,
+             and the program's exit code 7 comes through), stdin-stop (closing stdin while the agent waits: exit 130,
+             no run.pid, nothing left), timeout (qclr-run with --debug-timeout 5 and nobody attaching: the agent ends
+             Mono, "Timed out waiting to connect"), busy-port (a QClrDebugPort held on this PC: QCLR1051, nothing
+             uploaded), remote-port-busy (the agent's port taken on the target by an ssh -R listener of the test's:
+             qclr-run ends within the timeout plus 90 s, nothing left; what Mono does is a "[RUN] measure" line;
+             skipped if the target refuses remote forwarding). A debug run that makes Mono abort has its core file
+             removed from /var/dumper and fails. Breakpoints, locals and stepping are tools/qclr_debug_test.py's (step
+             3); the protocol client here only attaches and resumes
   hygiene/   decoy (the unrelated runner survived), nothing-left (no process of the test's left: no program run from
              its folders, no sftp-server holding a file there, and no sftp-server or sshd-session that a killed tool
              left still running), deploy-dir-gone (a
@@ -121,7 +132,8 @@ Every command's output is saved under --work/logs. Exits 0 only if no check fail
 was skipped: the Mono and native checks without --mono-runtime (or with it and --allow-mono-skip), out-of-space without
 --sdp or devb-loopback, native/linux-warns on an aarch64 target or without --linux-lib's file.
 """
-import argparse, json, os, re, shlex, shutil, signal, stat, subprocess, sys, tempfile, threading, time, uuid, zipfile
+import argparse, json, os, re, shlex, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
+import uuid, zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -129,6 +141,7 @@ sys.dont_write_bytecode = True  # no tools/__pycache__ from the imports below
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script's folder off sys.path
 import qclr_sdk_test as sdk  # noqa: E402  (its package and project helpers)
 import qnx_procs  # noqa: E402  (stops only this test's own processes on the target)
+import mono_debug_test as sdb  # noqa: E402  (its soft-debugger protocol client, for the debug checks)
 
 REPO = sdk.REPO
 DEFAULT_INTERPRETER = REPO / "ext" / "nf-interpreter" / "build" / "posix-qnx-{arch}-ipc"
@@ -156,8 +169,10 @@ FIRST_GAP_TOLERANCE = 50  # ms around 500 for the first tick gap (the later ones
 # decoy's copy of it, and the app folders
 MONO_MARGIN = 3 * 1024
 SECTIONS = {"targets": 5, "hostkeys": 3, "runs": 9, "locks": 7, "errors": 5, "roots": 5, "updates": 4, "sdk": 17,
-            "sdk-errors": 11, "mono": 12, "native": 11, "hygiene": 4}
-EXPECTED = sum(SECTIONS.values())  # 93
+            "sdk-errors": 11, "mono": 12, "native": 11, "debug": 5, "hygiene": 4}
+EXPECTED = sum(SECTIONS.values())  # 98
+DEBUG_READY = r"^\[qclr-run\] debugger: 127\.0\.0\.1:(\d+)$"
+DUMPER = "/var/dumper"  # where QNX's dumper writes core files (a Mono abort writes about 27 MB)
 STARTED = re.compile(r"started pid (\d+)")
 DF_LINE = re.compile(r"\s\d+\s+\d+\s+\d+\s+\d+%")
 DEPLOYED = re.compile(r"deployed (\S+) to [^:\s]+:(\S+); start it there with (\S+)")
@@ -1813,6 +1828,136 @@ def check_native_linux(ctx):
 
 # --- the end ---------------------------------------------------------------------------------------------------------
 
+# --- the debugger (task 0013) ----------------------------------------------------------------------------------------
+
+def debug_run(ctx, label, *extra, program=()):
+    """dotnet run of MonoApp under the debugger agent (QClrDebugPort=0) with a pipe on stdin (QClrStopOnStdin), on the
+    Mono runtime on the target now."""
+    return Live(ctx, label, ["dotnet", "run", "--project", "MonoApp", "-p:QClrDebugPort=0", "-p:QClrStopOnStdin=true",
+                             f"-p:QClrMonoRuntime={ctx.mono_current}{os.sep}", *extra, *(["--", *program] if program else [])],
+                cwd=ctx.projects, stdin=subprocess.PIPE)
+
+
+def dumper_cores(ctx):
+    """'name size mtime' of each mono-sgen core file in the target's dumper folder."""
+    return set(ctx.remote.out(f"ls -l {DUMPER} 2>/dev/null | grep 'mono-sgen' | awk '{{print $NF, $5, $6, $7, $8}}'")
+               .splitlines())
+
+
+def debug_rsp_args(ctx):
+    """qclr-run's arguments from the rsp the debug runs wrote, without --stop-on-stdin (stdin is NUL for ctx.qclr)
+    and without --debug and its value; [] if there is no rsp."""
+    rsp = ctx.projects / "MonoApp" / "obj" / "Debug" / NET / "qclr-run.rsp"
+    lines = [l for l in rsp.read_text(encoding="utf-8").split("\n") if l] if rsp.is_file() else []
+    out, skip = [], False
+    for l in lines:
+        if skip:
+            skip = False
+        elif l == "--debug":
+            skip = True
+        elif l != "--stop-on-stdin":
+            out.append(l)
+    return out
+
+
+def drop_new_cores(ctx, before):
+    """Removes mono-sgen core files that appeared (or changed) since before; a problem if any did."""
+    new = dumper_cores(ctx) - before
+    for line in new:
+        ctx.remote.run(f"rm -f {DUMPER}/{shlex.quote(line.split()[0])}; sync")
+    return [f"Mono aborted and left a core file (removed): {sorted(new)}"] if new else []
+
+
+def check_debug(ctx):
+    cores = dumper_cores(ctx)
+    run_pid = f"{ctx.phys}/apps/MonoApp-mono/run.pid"
+
+    # attach: through qclr-run's forward, a protocol client sees VM_START, resumes, and the exit code comes through
+    r = debug_run(ctx, "debug-attach", program=("exit", "7"))
+    m = r.wait_for(DEBUG_READY, "err", 300)
+    attach = []
+    if not m:
+        attach.append("no ready line")
+    else:
+        try:
+            c = sdb.Client(int(m[1]), lambda: r.p.poll() is None, time.time() + 60)
+            c.call(sdb.SET_VM, sdb.VM_VERSION)
+            c.call(sdb.SET_VM, sdb.VM_SET_PROTOCOL, struct.pack(">ii", *sdb.PROTOCOL))
+            c.wait(sdb.EV_VM_START)
+            c.resume()
+            rc = r.finish(120)
+            c.sock.close()
+            attach += [] if rc == 7 else [f"exit {rc}, expected 7"]
+        except Exception as e:  # a protocol failure is this check's problem, reported with the run
+            attach.append(f"debugger client: {e!r}")
+            r.p.stdin.close()  # the clean stop, rather than finish's kill after a timeout
+    rc = r.finish(60) if r.rc is None else r.rc
+    attach = ([] if not attach else attach + [r.brief()]) + drop_new_cores(ctx, cores) + ctx.leftovers()
+
+    # stdin-stop: closing stdin while the agent waits for a debugger stops the run as Ctrl+C does
+    r = debug_run(ctx, "debug-stdin-stop")
+    m = r.wait_for(DEBUG_READY, "err", 300)
+    r.p.stdin.close()
+    rc = r.finish(60)
+    left = ctx.remote.out(f"ls {run_pid} 2>/dev/null").strip()
+    locked = ctx.lock_exists()
+    stop = ([] if m and rc == 130 and not left and not locked else
+            [f"ready {bool(m)}, run.pid {left!r}, lock left {locked}", r.brief()]) + drop_new_cores(ctx, cores) + \
+        ctx.leftovers()
+
+    # timeout: qclr-run itself, from the rsp the runs above wrote, without --stop-on-stdin (stdin is NUL here)
+    args = debug_rsp_args(ctx)
+    r = ctx.qclr("debug-timeout", *args, "--debug", "0", "--debug-timeout", "5", timeout=240) if args else None
+    timeout = (["no rsp from the debug runs"] if r is None else
+               [] if r.rc == 1 and "Timed out waiting to connect" in r.err and re.search(DEBUG_READY, r.err, re.M)
+               else [r.brief()]) + drop_new_cores(ctx, cores) + ctx.leftovers()
+
+    # busy-port: a port this PC already listens on is QCLR1051 before anything is uploaded
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        port = held.getsockname()[1]
+        r = ctx.dotnet("debug-busy-port", "run", "--project", "MonoApp", f"-p:QClrDebugPort={port}",
+                       f"-p:QClrMonoRuntime={ctx.mono_current}{os.sep}", "-p:QClrRunVerbose=true")
+    busy = [] if r.rc == 125 and "QCLR1051" in r.err and "connected to" not in r.err else [r.brief()]
+    return attach, stop, timeout, busy
+
+
+def check_debug_remote_port(ctx):
+    """The agent's port already taken on the target (by an ssh -R listener of the test's own, so the port on this PC
+    stays free): what Mono does is measured ("Unable to listen" at once, or a wait for the timeout); qclr-run must end
+    within --debug-timeout plus a margin and leave nothing behind."""
+    args = debug_rsp_args(ctx)
+    if not args:
+        return ["no rsp from the debug runs"]
+    port = free_local_port()
+    host = ctx.remote.base[-1]
+    holder = Live(ctx, "debug-remote-holder", ctx.remote.base[:-1] + ["-N", "-o", "ExitOnForwardFailure=yes", "-R",
+                                                                      f"127.0.0.1:{port}:127.0.0.1:9", host])
+    try:
+        time.sleep(3)
+        if holder.p.poll() is not None:
+            raise Skip(f"the target refused a remote forward for the test's listener: {holder.text('err')[-200:]!r}")
+        cores = dumper_cores(ctx)
+        r = ctx.qclr("debug-remote-busy", *args, "--debug", str(port), "--debug-timeout", "5", timeout=240)
+        unable = "Unable to listen" in r.err
+        print(f"[RUN] measure debug/remote-port-busy: exit {r.rc} after {r.seconds:.1f}s, "
+              f"{'Mono said Unable to listen' if unable else 'no Unable to listen'}", flush=True)
+        # the agent started (ready line) and ended Mono itself: at once or after the timeout, not a tool error (125)
+        ended = r.rc == 1 and re.search(DEBUG_READY, r.err, re.M) and (unable or "Timed out waiting to connect" in r.err)
+        return ([] if ended and r.seconds < 5 + 90 else [r.brief()]) + drop_new_cores(ctx, cores) + ctx.leftovers()
+    finally:
+        holder.kill()
+        holder.finish(10)
+
+
+def free_local_port():
+    """A port free on this PC's 127.0.0.1 a moment ago."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def check_hygiene(ctx):
     decoy = [] if ctx.decoy_pid and ctx.remote.alive(ctx.decoy_pid) else [f"the decoy runner (pid {ctx.decoy_pid}) is gone"]
     left = ctx.leftovers() + ctx.stray_left()
@@ -1998,7 +2143,9 @@ def main():
                        ("native/rpath-warns", check_native_rpath),
                        (("native/deploy-run-sh", "native/redeploy-drops"), check_native_deploy),
                        ("native/symlinked-native", check_native_symlinked),
-                       ("native/linux-warns", check_native_linux)]
+                       ("native/linux-warns", check_native_linux),
+                       (("debug/attach", "debug/stdin-stop", "debug/timeout", "debug/busy-port"), check_debug),
+                       ("debug/remote-port-busy", check_debug_remote_port)]
         for names, func in mono_checks:
             if ctx.mono_skip:
                 for name in (names,) if isinstance(names, str) else names:

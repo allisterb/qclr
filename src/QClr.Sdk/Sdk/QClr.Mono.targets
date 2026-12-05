@@ -44,11 +44,14 @@
 
   <!-- QClrNativeLibrary (task 0012): items without a valid Arch fail before the build, not after it, all in one error;
        the response file task checks again for dotnet run's no-build mode. A regex, not a condition's != (which ignores
-       case), so X86_64 is refused here as it is by qclr-run. -->
+       case), so X86_64 is refused here as it is by qclr-run; \z, not $, which also matches before a final newline.
+       %(Identity) batches item by item: batching on %(Arch) alone groups values ignoring case, so the regex would see
+       only the first spelling. An Arch containing ' breaks the property function, an MSB4100 error rather than
+       QCLR1050. -->
   <Target Name="_QClrCheckNativeLibraries" BeforeTargets="BeforeBuild" Condition="'@(QClrNativeLibrary)' != ''">
     <ItemGroup>
       <_QClrBadNativeLibrary Include="@(QClrNativeLibrary)"
-                             Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('%(QClrNativeLibrary.Arch)', '^(x86_64|aarch64)$'))" />
+                             Condition="'%(QClrNativeLibrary.Identity)' != '' and !$([System.Text.RegularExpressions.Regex]::IsMatch('%(QClrNativeLibrary.Arch)', '^(x86_64|aarch64)\z'))" />
     </ItemGroup>
     <Error Condition="'@(_QClrBadNativeLibrary)' != ''" Code="QCLR1050"
            Text="QClrNativeLibrary items need Arch=&quot;x86_64&quot; or Arch=&quot;aarch64&quot;: @(_QClrBadNativeLibrary->'%(Identity) (Arch &quot;%(Arch)&quot;)', ', ')." />

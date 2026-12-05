@@ -21,9 +21,18 @@
          QClrRunEnvironment      items: Include="NAME" Value="value", environment variables for the program.
          QClrNativeLibrary       items (Mono only; task 0012): Include="file or wildcard" Arch="x86_64|aarch64" and an
                                  optional TargetName. QNX builds of the app's native libraries: the target architecture's
-                                 go to <app>/native under TargetName, else their SONAME, else their file name, and that folder is put first on
-                                 LD_LIBRARY_PATH. TargetName is needed for the library DllImport names when its SONAME is
-                                 versioned (DllImport("x") tries x, x.so and libx.so only). A netnano1.0 build ignores them.
+                                 go to <app>/native under TargetName, else their SONAME, else their file name, and that
+                                 folder is put first on LD_LIBRARY_PATH. TargetName is needed for the library DllImport
+                                 names when its SONAME is versioned (DllImport("x") tries x, x.so and libx.so only). List
+                                 them in the app project or a Directory.Build.props (paths there start with
+                                 $(MSBuildThisFileDirectory): a relative one resolves against the project, and a wildcard
+                                 that matches nothing is no error); a referenced project's items don't reach the app. A
+                                 netnano1.0 build ignores them.
+         QClrDebugPort           dotnet run only, Mono only (task 0013): starts the program under Mono's soft-debugger
+                                 agent, which waits for a debugger, forwarded to 127.0.0.1:N on this PC (0: a free
+                                 port); qclr-run prints "[qclr-run] debugger: 127.0.0.1:N" once the program is
+                                 starting (the agent listens a moment later: a debugger retries its handshake).
+         QClrStopOnStdin         true: a "stop" line or the end of stdin stops the run as Ctrl+C does (for debug adapters).
          QClrRunVerbose          true shows qclr-run's progress and nanoCLR's startup output.
          QClrRunLocal            true runs a net10.0 build on this PC instead (not possible for nanoCLR).
          QClrDeployDir           absolute folder on the target for QClrDeploy (default <root>/apps/<name>-<runtime>).
@@ -141,7 +150,8 @@
     <QClrWriteResponseFile File="$(_QClrRunResponseFile)" Command="run" Runtime="$(QClrRuntime)" AppName="$(AssemblyName)"
                            Target="$(QClrTarget)" Arch="$(QClrArch)" InterpreterBuild="$(QClrInterpreterBuild)" MonoRuntime="$(QClrMonoRuntime)"
                            TargetsFile="$(QClrTargetsFile)" Verbose="$(QClrRunVerbose)" Environment="@(QClrRunEnvironment)"
-                           NativeLibraries="@(QClrNativeLibrary)" Files="@(QClrDeployFile)" />
+                           NativeLibraries="@(QClrNativeLibrary)" DebugPort="$(QClrDebugPort)" StopOnStdin="$(QClrStopOnStdin)"
+                           Files="@(QClrDeployFile)" />
     <PropertyGroup>
       <RunCommand>$(_QClrDotnet)</RunCommand>
       <RunArguments>exec "$(QClrRunTool)" "@$(_QClrRunResponseFile)" --</RunArguments>
@@ -152,6 +162,12 @@
   <Target Name="QClrCheckRunLocal" AfterTargets="ComputeRunArguments"
           Condition="'$(QClrRunLocal)' == 'true' and '$(QClrRuntime)' == 'nanoclr'">
     <Error Code="QCLR1041" Text="QClrRunLocal: nanoCLR programs run only on a QNX target; leave QClrRunLocal unset, or run the net10.0 framework." />
+  </Target>
+
+  <!-- QClrRunLocal skips qclr-run, so QClrDebugPort would be silently ignored (task 0013) -->
+  <Target Name="QClrCheckRunLocalDebug" AfterTargets="ComputeRunArguments"
+          Condition="'$(QClrRunLocal)' == 'true' and '$(QClrDebugPort)' != ''">
+    <Error Code="QCLR1052" Text="QClrDebugPort debugs on a QNX target; QClrRunLocal runs on this PC, where an ordinary .NET debugger works. Leave one of them unset." />
   </Target>
 
   <!-- dotnet build -t:QClrDeploy: deploys each framework's build (or the one -f names) without running it -->
@@ -218,6 +234,8 @@
       <DeployDir ParameterType="System.String" />
       <Environment ParameterType="Microsoft.Build.Framework.ITaskItem[]" />
       <NativeLibraries ParameterType="Microsoft.Build.Framework.ITaskItem[]" />
+      <DebugPort ParameterType="System.String" />
+      <StopOnStdin ParameterType="System.String" />
       <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
     </ParameterGroup>
     <Task>
@@ -237,6 +255,17 @@
         option("--targets-file", TargetsFile);
         option("--deploy-dir", DeployDir);
         if (string.Equals(Verbose, "true", StringComparison.OrdinalIgnoreCase)) lines.Add("-v");
+        // QClrDebugPort (task 0013): checked here, not in a build target, since -p: also reaches referenced projects
+        if (!string.IsNullOrEmpty(DebugPort))
+        {
+            int port;
+            if (Runtime != "mono")
+                Log.LogError(null, "QCLR1052", null, File, 0, 0, 0, 0, "QClrDebugPort is for Mono (net10.0) builds: nanoCLR is debugged with the nanoFramework extension.");
+            else if (!int.TryParse(DebugPort, out port) || (port != 0 && (port < 1024 || port > 65535)))
+                Log.LogError(null, "QCLR1052", null, File, 0, 0, 0, 0, "QClrDebugPort '" + DebugPort + "' must be 0 (a free port) or a port number from 1024 to 65535.");
+            else { lines.Add("--debug"); lines.Add(DebugPort); }
+        }
+        if (string.Equals(StopOnStdin, "true", StringComparison.OrdinalIgnoreCase)) lines.Add("--stop-on-stdin");
         foreach (var e in Environment ?? new Microsoft.Build.Framework.ITaskItem[0])
         {
             if (e.ItemSpec.Contains("="))

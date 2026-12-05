@@ -54,18 +54,56 @@ public static class Program
 
     private static async Task<int> RunAsync(string[] args)
     {
-        var (a, target, request) = Request(args);
+        var (a, target, request) = Request(args, ["-v", "--stop-on-stdin"], "--debug", "--debug-timeout");
         if (request.Runtime == "nanoclr" && request.ProgramArguments.Count > 0)
             throw new ToolException("the posix nanoCLR runner takes no program arguments", "QCLR1043");
+        // a fixed port is checked before connecting, so a busy one fails at once
+        if (request.Debug is { Port: > 0 } debug) DebugOptions.CheckLocalPort(debug.Port);
         var log = Logger(a.Flag("-v"));
         using var session = TargetSession.Connect(target, log);
+        var runner = new Runner(session, log);
+        // after Connect: the identity key's passphrase prompt reads the console too
+        if (a.Flag("--stop-on-stdin") && Console.IsInputRedirected) WatchForStop(Console.In, runner.RequestStop);
         var root = session.EnsureSafeFolder(target.Root);
-        return await new Runner(session, log).RunAsync(root, request);
+        return await runner.RunAsync(root, request);
+    }
+
+    /// <summary>
+    /// <c>--stop-on-stdin</c> (task 0013), for a debug adapter, which shares no console with qclr-run: each "stop" line
+    /// calls <paramref name="requestStop"/> (as Ctrl+C: the second kills), and so does the end of
+    /// <paramref name="input"/> if no "stop" came before it. Reads on a background thread, which it returns.
+    /// </summary>
+    public static System.Threading.Thread WatchForStop(TextReader input, Action requestStop)
+    {
+        var thread = new System.Threading.Thread(() =>
+        {
+            var stops = 0;
+            try
+            {
+                while (input.ReadLine() is { } line)
+                    if (line.Trim() == "stop")
+                    {
+                        stops++;
+                        requestStop();
+                    }
+            }
+            // any failure to read is the end of input: an exception escaping this thread would end qclr-run uncleaned
+            catch (Exception) { }
+            if (stops == 0) requestStop();
+        }) { IsBackground = true, Name = "stop-on-stdin" };
+        thread.Start();
+        return thread;
     }
 
     private static int Deploy(string[] args)
     {
-        var (a, target, request) = Request(args, "--deploy-dir");
+        // parsed as run's options are (a response file included), for a coded error rather than "unknown option"
+        var pre = Arguments.Parse(args, "-v", "--stop-on-stdin");
+        if (new[] { "--debug", "--debug-timeout" }.FirstOrDefault(o => pre.Option(o) is not null) is { } debugOption)
+            throw new ToolException($"{debugOption} is for run, not deploy: run.sh never starts under the debugger", "QCLR1043");
+        if (pre.Flag("--stop-on-stdin"))
+            throw new ToolException("--stop-on-stdin is for run, not deploy: deploy doesn't start the program", "QCLR1043");
+        var (a, target, request) = Request(args, ["-v"], "--deploy-dir");
         if (request.ProgramArguments.Count > 0) throw new ToolException("deploy takes no program arguments", "QCLR1043");
         var log = Logger(a.Flag("-v"));
         using var session = TargetSession.Connect(target, log);
@@ -89,9 +127,9 @@ public static class Program
     }
 
     // The options run and deploy share
-    private static (Arguments Args, Target Target, RunRequest Request) Request(string[] args, params string[] extra)
+    private static (Arguments Args, Target Target, RunRequest Request) Request(string[] args, string[] flags, params string[] extra)
     {
-        var a = Arguments.Parse(args, "-v").Only([.. extra, "--runtime", "--app-name", "--target", "--arch", "--interpreter", "--mono-runtime", "--env", "--targets-file", "--native-file"]);
+        var a = Arguments.Parse(args, flags).Only([.. extra, "--runtime", "--app-name", "--target", "--arch", "--interpreter", "--mono-runtime", "--env", "--targets-file", "--native-file"]);
         var runtime = a.Required("--runtime");
         if (runtime is not ("nanoclr" or "mono")) throw new ToolException($"--runtime must be nanoclr or mono, not '{runtime}'");
         var target = TargetStore.Load(a.Option("--targets-file")).Resolve(a.Option("--target"));
@@ -100,13 +138,17 @@ public static class Program
         // native libraries are Mono's: nanoCLR has no P/Invoke (task 0012)
         if (runtime == "nanoclr" && a.All("--native-file").Count > 0)
             throw new ToolException("--native-file is for Mono apps: the nanoCLR runner has no P/Invoke", "QCLR1043");
+        // the soft debugger is Mono's; nanoCLR is debugged through the nanoFramework extension (task 0010)
+        var debug = DebugOptions.Parse(a.Option("--debug"), a.Option("--debug-timeout"));
+        if (runtime == "nanoclr" && debug is not null)
+            throw new ToolException("--debug is for Mono apps: nanoCLR is debugged with the nanoFramework extension", "QCLR1043");
         var specs = a.All("--native-file").Select(NativeFileSpec.Parse).ToList();
         var (natives, warnings) = NativeLibraries.Select(specs, arch);
         foreach (var w in warnings) Console.Error.WriteLine($"[qclr-run] {w}");
         var request = new RunRequest(runtime, RemoteShell.Name(a.Required("--app-name"), "--app-name"), arch,
                                      DeploySet(a.Positional.Select(AppFile).Concat(natives.Select(n => n.File))),
                                      runtime == "nanoclr" ? InterpreterFiles(a.Option("--interpreter"), arch) : MonoRuntimeFiles(a.Option("--mono-runtime"), arch),
-                                     a.All("--env").Select(RemoteShell.EnvironmentVariable).ToList(), a.Program, a.Flag("-v"), natives);
+                                     a.All("--env").Select(RemoteShell.EnvironmentVariable).ToList(), a.Program, a.Flag("-v"), natives, debug);
         if (request.AppFiles.Count == 0) throw new ToolException("no files to deploy");
         if (runtime == "mono" && !request.AppFiles.Any(f => f.Relative == request.AppName + ".dll"))
             throw new ToolException($"the deploy set has no {request.AppName}.dll at its top level, so Mono has nothing to start");
@@ -315,8 +357,10 @@ public static class Program
 
           qclr-run run     [@rsp] --runtime nanoclr|mono --app-name NAME (--interpreter DIR | --mono-runtime DIR)
                            [--target NAME] [--arch ARCH] [--env NAME=VALUE]... [--native-file ARCH|FILE[|NAME]]... (Mono only)
+                           [--debug PORT [--debug-timeout SECONDS]] (Mono only) [--stop-on-stdin]
                            [-v] FILE[|PATH]... [-- ARGS (Mono only)]
-          qclr-run deploy  [@rsp] (the run options) [--deploy-dir /abs/folder]: uploads and writes run.sh, doesn't run
+          qclr-run deploy  [@rsp] (the run options but --debug*, --stop-on-stdin) [--deploy-dir /abs/folder]: uploads
+                           and writes run.sh, doesn't run
           qclr-run target  add NAME --host HOST --identity KEY [--port 22] [--user root] [--known-hosts FILE]
                                [--arch x86_64|aarch64] [--root /tmp/qclr] [--default] [--host-key SHA256:...]
           qclr-run target  list | remove NAME | default NAME | resolve [NAME]
@@ -325,6 +369,13 @@ public static class Program
 
         The target is --target, else QCLR_TARGET, else the default in the targets file (QCLR_TARGETS_FILE or
         --targets-file overrides its location). --interpreter and --mono-runtime may contain {arch}.
+
+        --debug PORT starts a Mono program under the soft-debugger agent, which holds Main until a debugger attaches
+        (for --debug-timeout seconds, default 300), and forwards 127.0.0.1:PORT (0: a free one) to it over SSH. The
+        line "[qclr-run] debugger: 127.0.0.1:PORT" says the forward is open and the program is starting; the agent
+        listens a moment later, so a debugger retries its handshake for a few seconds. Until something attaches, any
+        program on this PC can reach the agent, which runs as the target user. --stop-on-stdin: a "stop" line, or the
+        end of redirected stdin without one, stops the run as Ctrl+C does.
 
         Exit codes: the program's status; 128+n if it ended on QNX signal n; 130 if you stopped it (Ctrl+C);
         255 if the connection was lost; 125 for qclr-run's own errors. The posix nanoCLR runner always exits 0,

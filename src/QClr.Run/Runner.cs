@@ -13,15 +13,17 @@ using Renci.SshNet.Common;
 /// <summary>
 /// What to run: the app's files, the runtime's files, and how (task 0011, "Running"). <see cref="Natives"/> are the
 /// Mono app's native libraries for the target's architecture (task 0012); their files are also in <see cref="AppFiles"/>.
+/// <see cref="Debug"/> starts a Mono program under the soft-debugger agent (task 0013).
 /// </summary>
 public sealed record RunRequest(string Runtime, string AppName, string Arch, IReadOnlyList<DeployFile> AppFiles,
                                 IReadOnlyList<DeployFile> RuntimeFiles, IReadOnlyList<KeyValuePair<string, string>> Environment,
-                                IReadOnlyList<string> ProgramArguments, bool Verbose, IReadOnlyList<NativeLibrary>? Natives = null);
+                                IReadOnlyList<string> ProgramArguments, bool Verbose, IReadOnlyList<NativeLibrary>? Natives = null,
+                                DebugOptions? Debug = null);
 
 /// <summary>
-/// Deploys an app, runs it on the target, streams its output and stops it on Ctrl+C. Ctrl+C before the program starts
-/// cancels the run (the lock is released); after, it sends SIGTERM, then SIGKILL by PID; a second Ctrl+C kills at once.
-/// One instance runs one program.
+/// Deploys an app, runs it on the target, streams its output and stops it on Ctrl+C (or <see cref="RequestStop"/>).
+/// A stop before the program starts cancels the run (the lock is released); after, it sends SIGTERM, then SIGKILL by
+/// PID; a second one kills at once. One instance runs one program.
 /// </summary>
 public sealed class Runner
 {
@@ -35,12 +37,16 @@ public sealed class Runner
 
     #region Methods
     /// <summary>The run's command line: into the app folder, the PID line, then <see cref="Exec"/>.</summary>
-    public static string Command(RunRequest request, string app, string runtime) =>
-        $"cd {RemoteShell.Quote(app)} && echo QCLRPID=$$ && {Exec(request, app, runtime)}";
+    public static string Command(RunRequest request, string app, string runtime, int? agentPort = null) =>
+        $"cd {RemoteShell.Quote(app)} && echo QCLRPID=$$ && {Exec(request, app, runtime, agentPort)}";
 
-    /// <summary>Execs the program on its runtime: <see cref="NanoClrExec"/> or <see cref="MonoExec"/>.</summary>
-    public static string Exec(RunRequest request, string app, string runtime) =>
-        request.Runtime == "mono" ? MonoExec(app, runtime, request.AppName, request.Environment, request.ProgramArguments, request.Natives is { Count: > 0 })
+    /// <summary>
+    /// Execs the program on its runtime: <see cref="NanoClrExec"/> or <see cref="MonoExec"/>, the latter under the
+    /// debugger agent on <paramref name="agentPort"/> when the request has <see cref="RunRequest.Debug"/>.
+    /// </summary>
+    public static string Exec(RunRequest request, string app, string runtime, int? agentPort = null) =>
+        request.Runtime == "mono" ? MonoExec(app, runtime, request.AppName, request.Environment, request.ProgramArguments, request.Natives is { Count: > 0 },
+                                             request.Debug is { } d && agentPort is { } p ? d.AgentOptions(p) : null)
                                   : NanoClrExec(app, runtime, request.AppFiles, request.Environment);
 
     /// <summary>The program a runtime folder starts, relative to it.</summary>
@@ -53,10 +59,11 @@ public sealed class Runner
     /// QNX). The user's variables come last, so they can override these; a user MONO_PATH or LD_LIBRARY_PATH is joined
     /// in (<see cref="WithSearchPaths"/>): app, user, runtime. With <paramref name="natives"/>, the app's
     /// <c>native/</c> folder comes first in LD_LIBRARY_PATH: QNX's loader doesn't expand <c>$ORIGIN</c> or search a
-    /// library's own folder, so the libraries find each other only through it (task 0012, step 0).
+    /// library's own folder, so the libraries find each other only through it (task 0012, step 0). <paramref name="runtimeOptions"/>
+    /// go to mono-sgen before the assembly (the debugger agent's, task 0013).
     /// </summary>
     public static string MonoExec(string app, string runtime, string appName, IEnumerable<KeyValuePair<string, string>> environment,
-                                  IEnumerable<string> arguments, bool natives = false)
+                                  IEnumerable<string> arguments, bool natives = false, IEnumerable<string>? runtimeOptions = null)
     {
         var lib = RemoteShell.Join(runtime, "lib");
         var defaults = new KeyValuePair<string, string>[]
@@ -68,6 +75,7 @@ public sealed class Runner
         var env = paths.Take(2).Concat(defaults.Where(d => !environment.Any(e => e.Key == d.Key))).Concat(paths.Skip(2))
                        .Select(e => $"{e.Key}={RemoteShell.Quote(e.Value)}");
         return $"exec env {string.Join(' ', env)} {RemoteShell.Quote(RemoteShell.Join(runtime, MonoRunner))} " +
+               string.Concat((runtimeOptions ?? []).Select(o => RemoteShell.Quote(o) + " ")) +
                $"{RemoteShell.Quote(RemoteShell.Join(app, appName + ".dll"))}{string.Concat(arguments.Select(a => " " + RemoteShell.Quote(a)))}";
     }
 
@@ -139,20 +147,12 @@ public sealed class Runner
         }
     }
 
-    // Warns about NEEDED libraries found nowhere (task 0012): one listing of the target's default library path, the
-    // user's LD_LIBRARY_PATH folders and the libraries' own absolute RPATH/RUNPATH folders; the runtime's lib/ is known
-    // locally
+    // Warns about NEEDED libraries found nowhere (task 0012), from one listing of the target's library folders
     private void CheckNeeded(RunRequest request)
     {
         if (request.Natives is not { Count: > 0 } natives) return;
-        var userFolders = request.Environment.Where(e => e.Key == "LD_LIBRARY_PATH").SelectMany(e => e.Value.Split(':'))
-                                 .Concat(natives.SelectMany(n => n.Elf.RPath.Concat(n.Elf.RunPath)))
-                                 .Where(RemoteShell.IsAbsolutePath).Distinct(StringComparer.Ordinal);
-        var available = session.Run(NativeLibraries.ListCommand(userFolders)).Output
-                               .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                               .Concat(request.RuntimeFiles.Select(f => f.Relative).Where(r => r.StartsWith("lib/", StringComparison.Ordinal)).Select(r => r[4..]))
-                               .ToHashSet(StringComparer.Ordinal);
-        foreach (var w in NativeLibraries.MissingNeeded(natives, available)) log(w);
+        var listing = session.Run(NativeLibraries.ListCommand(NativeLibraries.SearchFolders(request.Environment, natives))).Output;
+        foreach (var w in NativeLibraries.MissingNeeded(natives, NativeLibraries.Available(listing, request.RuntimeFiles))) log(w);
     }
 
     // run.sh and the deployed line, together: run.sh names the runtime folder the line keeps from being pruned
@@ -175,6 +175,10 @@ public sealed class Runner
         try
         {
             CheckNeeded(request);
+            cancel.Token.ThrowIfCancellationRequested();
+            // the forward before the uploads: a port that can't be listened on fails before anything is uploaded
+            var agentPort = request.Debug is { } debug ? OpenForward(debug) : (int?)null;
+            cancel.Token.ThrowIfCancellationRequested();
             var deployer = new Deployer(session, physicalRoot, log);
             using (TargetLock.Acquire(session, physicalRoot, log, cancel: cancel.Token))
             {
@@ -194,8 +198,13 @@ public sealed class Runner
                 }
                 cancel.Token.ThrowIfCancellationRequested();
                 // nanoCLR's own startup output is filtered; Mono prints none
-                await StartAsync(Command(request, app, runtime), RemoteShell.Join(runtime, ProgramOf(request.Runtime)), app,
+                await StartAsync(Command(request, app, runtime, agentPort), RemoteShell.Join(runtime, ProgramOf(request.Runtime)), app,
                                  request.Runtime == "nanoclr" && !request.Verbose ? new StartupFilter() : null);
+                // printed even without -v, and not after a stop: adapters wait for it (task 0013). Mono's agent starts
+                // listening a moment later, so a client retries its handshake for a few seconds.
+                bool stopping;
+                lock (stoppers) stopping = presses > 0;
+                if (agentPort is { } port && !stopping) Console.Error.WriteLine($"{ReadyPrefix}127.0.0.1:{port}");
             }
             return await StreamAsync(physicalRoot);
         }
@@ -207,8 +216,50 @@ public sealed class Runner
         finally
         {
             Console.CancelKeyPress -= OnCancel;
+            CloseForward();
             command?.Dispose();
         }
+    }
+
+    // Forwards 127.0.0.1:P on this PC to the agent's 127.0.0.1:P on the target (P: --debug, or a free port for 0), on the
+    // run's own SSH connection. A server that refuses forwarding can't be told apart here (SSH.NET closes the refused
+    // connection without an event, measured in step 1), so it shows as the debugger failing to connect.
+    // The remote port is a constructor argument and must equal the local one, so --debug 0 picks a free port first
+    // (ForwardedPortLocal's BoundPort can't help); losing it in between is retried once with another.
+    private int OpenForward(DebugOptions debug)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var port = debug.Port == 0 ? DebugOptions.FreeLocalPort() : debug.Port;
+            var f = forward = new ForwardedPortLocal("127.0.0.1", (uint)port, "127.0.0.1", (uint)port);
+            f.Exception += (_, e) => log($"debugger forward: {e.Exception.Message}");
+            session.Ssh.AddForwardedPort(f);
+            try
+            {
+                f.Start();
+                return port;
+            }
+            catch (Exception e) when (e is SocketException or SshException)
+            {
+                CloseForward();
+                if (debug.Port == 0 && attempt == 1) continue;
+                throw new ToolException($"--debug: can't listen on 127.0.0.1:{port} ({e.Message})" +
+                                        (debug.Port == 0 ? "" : "; choose another port, or 0"), "QCLR1051");
+            }
+        }
+    }
+
+    private void CloseForward()
+    {
+        if (forward is null) return;
+        try
+        {
+            forward.Stop();
+            session.Ssh.RemoveForwardedPort(forward);
+        }
+        catch (Exception e) when (IsQuiet(e)) { }
+        forward.Dispose();
+        forward = null;
     }
 
     // Starts the command, starts copying its output as soon as its PID line arrives (before the bookkeeping, so the
@@ -281,8 +332,17 @@ public sealed class Runner
         catch (OperationCanceledException) { }
         catch (Exception e) when (IsConnectionLoss(e))
         {
+            lock (stoppers) finished = true;
             Console.Error.WriteLine($"qclr-run : error : the connection to {session.Target.Name} was lost ({e.Message}); pid {run?.Pid ?? "?"} may still be running");
             return 255;
+        }
+        // from here a stop request is too late: it mustn't turn the program's own status into 130 (task 0013, where a
+        // debug adapter closes qclr-run's stdin as the program ends)
+        bool stoppedByUser;
+        lock (stoppers)
+        {
+            finished = true;
+            stoppedByUser = presses > 0;
         }
         await Quietly((pumps ?? Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(5)));
         Task[] stops;
@@ -292,14 +352,14 @@ public sealed class Runner
         bool gone;
         try { gone = run is null || !run.IsLive(session); }
         catch (Exception e) when (IsQuiet(e)) { gone = false; }
-        if (presses > 0 && !gone)
+        if (stoppedByUser && !gone)
         {
             Console.Error.WriteLine($"qclr-run : error : pid {run!.Pid} on {session.Target.Name} didn't stop");
             return 255;
         }
         if (gone && run is not null) Forget(physicalRoot, run);
-        var code = ExitCode(presses > 0, c.ExitStatus, c.ExitSignal);
-        if (code == 255 && c.ExitStatus is null && presses == 0)
+        var code = ExitCode(stoppedByUser, c.ExitStatus, c.ExitSignal);
+        if (code == 255 && c.ExitStatus is null && !stoppedByUser)
             Console.Error.WriteLine($"qclr-run : error : pid {run?.Pid ?? "?"} on {session.Target.Name} ended with " +
                                     (c.ExitSignal is { Length: > 0 } s ? $"signal {s}, which has no number here" : "no exit status or signal"));
         log($"exit status {c.ExitStatus?.ToString() ?? "-"}, signal {c.ExitSignal ?? "-"}: exit code {code}");
@@ -319,8 +379,19 @@ public sealed class Runner
     private void OnCancel(object? sender, ConsoleCancelEventArgs e)
     {
         e.Cancel = true;
+        RequestStop();
+    }
+
+    /// <summary>
+    /// What Ctrl+C does, for other callers (<c>--stop-on-stdin</c>, task 0013): before the program starts, cancels the
+    /// run; after, stops it (SIGTERM, then SIGKILL); a second request kills it at once. Once the program has ended it
+    /// does nothing, so the program's own exit status stands.
+    /// </summary>
+    public void RequestStop()
+    {
         lock (stoppers)
         {
+            if (finished) return;
             presses++;
             cancel.Cancel();
             if (running) stoppers.Add(presses == 1 ? Task.Run(Stop) : Task.Run(() => run?.Kill(session)));
@@ -359,16 +430,22 @@ public sealed class Runner
 
     public const string MonoRunner = "mono-sgen";
 
+    /// <summary>The start of the line on stderr that says the debugger can attach, followed by <c>127.0.0.1:PORT</c> (task 0013).</summary>
+    public const string ReadyPrefix = "[qclr-run] debugger: ";
+
     private readonly TargetSession session;
 
     private readonly Action<string> log;
 
     private readonly CancellationTokenSource cancel = new();
 
-    // Guards presses, running and the stop tasks between the Ctrl+C handler and the run
+    // Guards presses, running, finished and the stop tasks between stop requests (Ctrl+C, stdin) and the run
     private readonly List<Task> stoppers = [];
 
     private SshCommand? command;
+
+    // --debug's port forward to the agent, open for the whole run
+    private ForwardedPortLocal? forward;
 
     // Copying the program's output, started as soon as its PID line arrives
     private Task? pumps;
@@ -380,5 +457,8 @@ public sealed class Runner
     private int presses;
 
     private bool running;
+
+    // The program has ended: stop requests are ignored (guarded by stoppers)
+    private bool finished;
     #endregion
 }

@@ -562,6 +562,94 @@ public sealed class ElfFileTests
         Assert.Equal(["n0"], ElfFile.Read(crafted).Needed);
     }
 
+    // DT_RPATH and DT_RUNPATH folders: at most 4096 of them together
+
+    // An image whose DT_RPATH and DT_RUNPATH entries hold rpath and runpath "/" folders, 2048 (4095 bytes) to a string:
+    // the strings are built as NEEDED entries, then re-tagged
+    private static byte[] WithFolders(int rpath, int runpath)
+    {
+        static string[] Strings(int folders) =>
+            Enumerable.Range(0, (folders + 2047) / 2048).Select(i => string.Join(':', Enumerable.Repeat("/", Math.Min(2048, folders - i * 2048)))).ToArray();
+        var (rp, rn) = (Strings(rpath), Strings(runpath));
+        var builder = new ElfBuilder { Needed = [.. rp, .. rn] };
+        var image = builder.Build();
+        return ElfBuilder.With(image, b =>
+        {
+            for (var i = 0; i < rp.Length + rn.Length; i++) ElfBuilder.U64(b, builder.Layout.Dynamic + i * 16, i < rp.Length ? 15UL : 29UL);
+        });
+    }
+
+    [Theory]
+    [InlineData(4096, 0)]
+    [InlineData(0, 4096)]
+    [InlineData(2048, 2048)]
+    [InlineData(1, 4095)]
+    [InlineData(4095, 1)]
+    public void Read_4096FoldersInAll_AreRead(int rpath, int runpath)
+    {
+        var elf = ElfFile.Read(WithFolders(rpath, runpath));
+
+        Assert.Equal(rpath, elf.RPath.Count);
+        Assert.Equal(runpath, elf.RunPath.Count);
+        Assert.All(elf.RPath.Concat(elf.RunPath), f => Assert.Equal("/", f));
+        Assert.Empty(elf.Needed);
+    }
+
+    [Theory]
+    [InlineData(4097, 0)]
+    [InlineData(0, 4097)]
+    [InlineData(2049, 2048)]
+    [InlineData(2048, 2049)]
+    [InlineData(4096, 1)]
+    [InlineData(1, 4096)]
+    public void Read_MoreThan4096FoldersInAll_AreRefused(int rpath, int runpath) =>
+        Assert.Equal("more than 4096 DT_RPATH and DT_RUNPATH folders", Fails(WithFolders(rpath, runpath)));
+
+    [Fact]
+    public void Read_EmptyEntries_DontCountAgainstTheFolderBudget()
+    {
+        // 4096 folders, plus an RPATH of colons only: 2047 empty entries that aren't folders
+        var builder = new ElfBuilder { Needed = [string.Join(':', Enumerable.Repeat("/", 2048)), string.Join(':', Enumerable.Repeat("/", 2048)), new string(':', 2046)] };
+        var image = builder.Build();
+        var crafted = ElfBuilder.With(image, b =>
+        {
+            for (var i = 0; i < 3; i++) ElfBuilder.U64(b, builder.Layout.Dynamic + i * 16, i == 1 ? 29UL : 15UL);
+        });
+
+        var elf = ElfFile.Read(crafted);
+
+        Assert.Equal((2048, 2048), (elf.RPath.Count, elf.RunPath.Count));
+    }
+
+    [Fact]
+    public void Read_ThousandsOfRPathEntriesSharingOneLongString_AreRefusedCheaply()
+    {
+        // 4094 DT_RPATH entries (with DT_STRTAB and DT_STRSZ, the 4096-entry cap) all naming one 4095-byte "/:/:...:/"
+        // string would split into 8.4 million folders (hundreds of MiB) if the folders had no budget of their own
+        const int count = 4093;
+        var longString = string.Join(':', Enumerable.Repeat("/", 2048));
+        var builder = new ElfBuilder { Needed = Enumerable.Repeat("n", count).ToArray(), RPath = longString };
+        var image = builder.Build();
+        var offset = 1 + 2 * count;
+        var crafted = ElfBuilder.With(image, b =>
+        {
+            for (var i = 0; i < count; i++)
+            {
+                ElfBuilder.U64(b, builder.Layout.Dynamic + i * 16, 15);
+                ElfBuilder.U64(b, builder.DynamicValue(i), (ulong)offset);
+            }
+        });
+        Assert.Equal(longString, Encoding.ASCII.GetString(crafted, builder.Layout.StrTab + offset, longString.Length));
+        var allocated = GC.GetAllocatedBytesForCurrentThread();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        Assert.Equal("more than 4096 DT_RPATH and DT_RUNPATH folders", Fails(crafted));
+        // the 4094 strings themselves are about 32 MiB of UTF-16; splitting all of them would be ten times that
+        var used = GC.GetAllocatedBytesForCurrentThread() - allocated;
+        Assert.True(used < 128L << 20, $"allocated {used >> 20} MiB");
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"took {clock.Elapsed}");
+    }
+
     // Executables: a PIE is ET_DYN too, so a program interpreter or DF_1_PIE marks it
 
     [Fact]
@@ -742,4 +830,83 @@ public sealed class ElfFileTests
             ParsesOrFormatException(corrupted, $"iteration {i}, offset {offset}");
         }
     }
+}
+
+/// <summary><see cref="ElfFile.Read(string)"/>: the magic is checked through a stream before the file is read whole.</summary>
+public sealed class ElfFilePathTests : IDisposable
+{
+    private readonly TempFolder temp = new();
+
+    public void Dispose() => temp.Dispose();
+
+    private string Write(string name, byte[] content)
+    {
+        var path = temp.Combine(name);
+        System.IO.File.WriteAllBytes(path, content);
+        return path;
+    }
+
+    private static string Fails(string path) => Assert.Throws<FormatException>(() => ElfFile.Read(path)).Message;
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void Read_FileShorterThanTheMagic_IsNotElf(int length) =>
+        Assert.Equal("not an ELF file", Fails(Write("short.so", new byte[] { 0x7f, (byte)'E', (byte)'L' }[..length])));
+
+    [Fact]
+    public void Read_EmptyFile_IsNotElf() => Assert.Equal("not an ELF file", Fails(Write("empty.so", [])));
+
+    [Fact]
+    public void Read_MagicOnly_IsNotElf() => Assert.Equal("not an ELF file", Fails(Write("magic.so", [0x7f, (byte)'E', (byte)'L', (byte)'F'])));
+
+    [Fact]
+    public void Read_MagicThenLessThanAHeader_IsNotElf() =>
+        Assert.Equal("not an ELF file", Fails(Write("cut.so", new ElfBuilder { SoName = "libx.so" }.Build()[..63])));
+
+    [Theory]
+    [InlineData("{\"links\": []}")]
+    [InlineData("MZ\x90\0\x03\0\0\0")]
+    [InlineData("\x7f" + "ELf")]
+    [InlineData("ELF\x7f")]
+    [InlineData("!<arch>\n")]
+    public void Read_OtherFormats_AreNotElf(string start) =>
+        Assert.Equal("not an ELF file", Fails(Write("other.so", [.. Encoding.Latin1.GetBytes(start), .. new byte[4096]])));
+
+    [Fact]
+    public void Read_LargeNonElfFile_IsNotElf()
+    {
+        // a wildcard can catch a big file that isn't a library; it is refused on its first bytes (8 MiB keeps the test light)
+        var path = temp.Combine("model.onnx");
+        using (var stream = System.IO.File.Create(path)) stream.SetLength(8 << 20);
+        Fails(Write("warm-up.so", [0x4d, 0x5a, 0, 0]));
+        var allocated = GC.GetAllocatedBytesForCurrentThread();
+
+        var message = Fails(path);
+
+        // reading the file whole would allocate its 8 MiB
+        var used = GC.GetAllocatedBytesForCurrentThread() - allocated;
+        Assert.Equal("not an ELF file", message);
+        Assert.True(used < 256 << 10, $"allocated {used} bytes");
+    }
+
+    [Fact]
+    public void Read_SyntheticImageOnDisk_ReadsLikeTheBytes()
+    {
+        var image = new ElfBuilder { SoName = "libx.so.1", Needed = ["liby.so.1"], RPath = "/opt/a", RunPath = "/opt/b" }.Build();
+
+        var elf = ElfFile.Read(Write("libx.so.1", image));
+
+        Assert.Equal(("libx.so.1", "liby.so.1", "/opt/a", "/opt/b"), (elf.SoName, elf.Needed.Single(), elf.RPath.Single(), elf.RunPath.Single()));
+    }
+
+    [Theory]
+    [InlineData("x86_64")]
+    [InlineData("aarch64")]
+    public void Read_Fixture_StillReads(string arch) =>
+        Assert.Equal("libqclrb.so.1", ElfFile.Read(Fixtures.Path(arch, "libqclrb.so.1")).SoName);
+
+    [Fact]
+    public void Read_MissingFile_IsNotAFormatException() =>
+        Assert.ThrowsAny<System.IO.IOException>(() => ElfFile.Read(temp.Combine("gone.so")));
 }

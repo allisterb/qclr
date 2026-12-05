@@ -3,6 +3,7 @@ namespace QClr.Run;
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -30,13 +31,21 @@ public sealed record ElfFile(ushort Type, ushort Machine, string? SoName, IReadO
     #region Methods
     public static string? MachineArch(ushort machine) => machine switch { MachineX86_64 => "x86_64", MachineAArch64 => "aarch64", _ => null };
 
-    public static ElfFile Read(string path) => Read(File.ReadAllBytes(path));
+    /// <summary>Reads an ELF file, checking its magic before reading it whole (a wildcard can catch large non-ELF files).</summary>
+    public static ElfFile Read(string path)
+    {
+        using (var stream = File.OpenRead(path))
+        {
+            var magic = new byte[4];
+            if (stream.ReadAtLeast(magic, 4, throwOnEndOfStream: false) < 4 || !magic.AsSpan().SequenceEqual(Magic)) throw new FormatException("not an ELF file");
+        }
+        return Read(File.ReadAllBytes(path));
+    }
 
     /// <summary>Parses an ELF image; throws <see cref="FormatException"/> saying what is wrong.</summary>
     public static ElfFile Read(byte[] elf)
     {
-        if (elf.Length < 64 || elf[0] != 0x7f || elf[1] != (byte)'E' || elf[2] != (byte)'L' || elf[3] != (byte)'F')
-            throw new FormatException("not an ELF file");
+        if (elf.Length < 64 || !elf.AsSpan(0, 4).SequenceEqual(Magic)) throw new FormatException("not an ELF file");
         if (elf[4] != 2) throw new FormatException("not a 64-bit ELF file");
         if (elf[5] != 1) throw new FormatException("not a little-endian ELF file");
         var type = U16(elf, 16);
@@ -75,7 +84,10 @@ public sealed record ElfFile(ushort Type, ushort Machine, string? SoName, IReadO
         string Str(ulong offset) => offset < (ulong)(strEnd - strtab) ? CString(elf, strtab + (int)offset, strEnd)
                                                                        : throw new FormatException("string offset outside DT_STRTAB");
         IReadOnlyList<string> All(long tag) => entries.Where(e => e.Tag == tag).Select(e => Str(e.Value)).ToList();
-        IReadOnlyList<string> Paths(long tag) => All(tag).SelectMany(p => p.Split(':', StringSplitOptions.RemoveEmptyEntries)).ToList();
+        // one entry splits into up to 2048 folders, so the folders have a budget of their own
+        IReadOnlyList<string> Paths(long tag) => All(tag).SelectMany(p => p.Split(':', StringSplitOptions.RemoveEmptyEntries)).Take(MaxSearchFolders + 1).ToList();
+        var (rpath, runpath) = (Paths(TagRPath), Paths(TagRunPath));
+        if (rpath.Count + runpath.Count > MaxSearchFolders) throw new FormatException($"more than {MaxSearchFolders} DT_RPATH and DT_RUNPATH folders");
 
         // .gnu.version_r: Elf64_Verneed (cnt @2, file @4, aux @8, next @12) and Elf64_Vernaux (name @8, next @12), with
         // one budget for the whole walk, since a crafted file can share one aux chain among many entries
@@ -108,7 +120,7 @@ public sealed record ElfFile(ushort Type, ushort Machine, string? SoName, IReadO
         }
         // a position-independent executable is ET_DYN too: it has a program interpreter or DF_1_PIE
         var executable = segments.Any(g => g.Type == SegmentInterp) || ((Value(TagFlags1) ?? 0) & Flag1Pie) != 0;
-        return new(type, machine, All(TagSoName).FirstOrDefault(), All(TagNeeded), Paths(TagRPath), Paths(TagRunPath), files, names, executable);
+        return new(type, machine, All(TagSoName).FirstOrDefault(), All(TagNeeded), rpath, runpath, files, names, executable);
     }
 
     // An offset that leaves room for length bytes
@@ -140,6 +152,8 @@ public sealed record ElfFile(ushort Type, ushort Machine, string? SoName, IReadO
 
     public const ushort MachineAArch64 = 183;
 
+    private static readonly byte[] Magic = [0x7f, (byte)'E', (byte)'L', (byte)'F'];
+
     private const uint SegmentLoad = 1;
 
     private const uint SegmentDynamic = 2;
@@ -154,7 +168,7 @@ public sealed record ElfFile(ushort Type, ushort Machine, string? SoName, IReadO
 
     // Limits that real libraries are far below (PATH_MAX; ORT's largest has 22 version needs and about 100 dynamic
     // entries), so crafted input costs little
-    private const int MaxString = 4096, MaxVersionNeeds = 4096, MaxDynamicEntries = 4096;
+    private const int MaxString = 4096, MaxVersionNeeds = 4096, MaxDynamicEntries = 4096, MaxSearchFolders = 4096;
     #endregion
 }
 
@@ -201,8 +215,8 @@ public static class NativeLibraries
     /// <summary>Warnings about one library: a Linux build, or a DT_RPATH folder searched before LD_LIBRARY_PATH.</summary>
     public static IEnumerable<string> Warnings(ElfFile elf, string local) =>
         (elf.LooksLinux ? [$"warning: {local} looks like a Linux build (it needs ld-linux or GLIBC_ versions); QNX can't load it"] : Array.Empty<string>())
-        .Concat(elf.RPath.Where(p => p.StartsWith('/')).Select(p =>
-            $"warning: {local} has DT_RPATH {p}, which QNX's loader searches before LD_LIBRARY_PATH: a library there is loaded instead of the deployed one"));
+        .Concat(elf.RPath.Where(p => p.StartsWith('/')).Distinct(StringComparer.Ordinal).Select(p =>
+            $"warning: {local} has DT_RPATH {Printable(p)}, which QNX's loader searches before LD_LIBRARY_PATH: a library there is loaded instead of the deployed one"));
 
     /// <summary>
     /// Warnings for each NEEDED name that is neither another of <paramref name="libraries"/> nor in
@@ -213,13 +227,37 @@ public static class NativeLibraries
     {
         var names = libraries.Select(l => l.Name).ToHashSet(StringComparer.Ordinal);
         return libraries.SelectMany(l => l.Elf.Needed.Where(n => !names.Contains(n) && !available.Contains(n))
-                                          .Select(n => $"warning: native/{l.Name} needs {n}, which is in neither the native set, the runtime nor the target's library path; loading {l.Name} will fail"))
+                                          .Select(n => $"warning: native/{l.Name} needs {Printable(n)}, which is in neither the native set, the runtime nor the target's library path; loading {l.Name} will fail"))
                         .Distinct().ToList();
     }
 
     /// <summary>Shell text listing the file names in the target's default library path (<c>getconf _CS_LIBPATH</c>) and in <paramref name="folders"/>.</summary>
     public static string ListCommand(IEnumerable<string> folders) =>
         $"for d in $(getconf _CS_LIBPATH | tr ':' ' ') {RemoteShell.QuoteAll(folders)}; do ls -1 \"$d\" 2>/dev/null; done; true";
+
+    /// <summary>
+    /// The folders <see cref="ListCommand"/> lists besides the default path: the absolute ones in the user's
+    /// LD_LIBRARY_PATH and in the libraries' RPATH and RUNPATH. One RUNPATH strictly serves only its own library's
+    /// NEEDED, so merging them can hide a missing library, never invent one.
+    /// </summary>
+    public static IReadOnlyList<string> SearchFolders(IEnumerable<KeyValuePair<string, string>> environment, IEnumerable<NativeLibrary> libraries) =>
+        environment.Where(e => e.Key == "LD_LIBRARY_PATH").SelectMany(e => e.Value.Split(':'))
+                   .Concat(libraries.SelectMany(l => l.Elf.RPath.Concat(l.Elf.RunPath)))
+                   .Where(RemoteShell.IsAbsolutePath).Distinct(StringComparer.Ordinal).ToList();
+
+    /// <summary>The library names <see cref="MissingNeeded"/> takes as present: <see cref="ListCommand"/>'s lines and the runtime's <c>lib/</c> files.</summary>
+    public static IReadOnlySet<string> Available(string listing, IEnumerable<DeployFile> runtimeFiles) =>
+        listing.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+               .Concat(runtimeFiles.Select(f => f.Relative).Where(r => r.StartsWith("lib/", StringComparison.Ordinal)).Select(r => r[4..]))
+               .ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// A string from an ELF file, fit for a message: control, format (bidi, zero-width, the Tag block) and line or
+    /// paragraph separator characters become <c>?</c>, one per code point.
+    /// </summary>
+    public static string Printable(string s) =>
+        string.Concat(s.EnumerateRunes().Select(r => Rune.IsControl(r) || Rune.GetUnicodeCategory(r) is UnicodeCategory.Format or UnicodeCategory.LineSeparator
+                                                                                                  or UnicodeCategory.ParagraphSeparator ? "?" : r.ToString()));
 
     private static NativeLibrary Check(NativeFileSpec spec, string arch)
     {
@@ -235,7 +273,7 @@ public static class NativeLibraries
         if (elf.Arch != arch)
             throw new ToolException($"{spec.Local} is built for {elf.Arch ?? $"ELF machine {elf.Machine}"}, but its item says {arch}", "QCLR1049");
         var name = spec.Name ?? elf.SoName ?? Path.GetFileName(spec.Local);
-        if (!RemoteShell.IsName(name)) throw new ToolException($"{spec.Local}: its target name '{name}' isn't {RemoteShell.NameCharacters}", "QCLR1049");
+        if (!RemoteShell.IsName(name)) throw new ToolException($"{spec.Local}: its target name '{Printable(name)}' isn't {RemoteShell.NameCharacters}", "QCLR1049");
         return new(name, DeployFile.Of(spec.Local, $"{Folder}/{name}"), elf);
     }
     #endregion

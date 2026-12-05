@@ -82,12 +82,17 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    native-qclr1050: an item without Arch and one with Arch="arm" give one QCLR1050 naming both
                    ('<Include> (Arch "<value>")'), from dotnet build and from dotnet run, before anything is compiled
                    (no obj/**/<App>.dll).
-                   native-arch-case: Arch="X86_64" is refused the same way (Arch is matched case-sensitively).
-                   native-multi: a netnano1.0;net10.0 App with unconditional items builds; dotnet run -f netnano1.0's
-                   rsp has no --native-file, -f net10.0's has both items.
+                   native-arch-case: Arch="X86_64" is refused the same way (Arch is matched case-sensitively), alone
+                   and beside a good x86_64 item in either order, naming only the bad item.
+                   native-multi: a netnano1.0;net10.0 App with unconditional items builds; the netnano1.0 leg's rsps
+                   (dotnet run's and QClrDeploy's qclr-deploy.rsp) have no --native-file, net10.0's have both items.
                    native-no-build: dotnet run --no-build after native-rsp's build, with an item edited to
                    Arch="arm": the response-file task's QCLR1050, one per bad item (logged against the rsp, not
                    QClr.Mono.targets), stops it, and the old rsp isn't rewritten
+  debug-*          (task 0013) debug-rsp: -p:QClrDebugPort=0 -p:QClrStopOnStdin=true put "--debug 0" and
+                   "--stop-on-stdin" in a net10.0 App's run rsp, and neither is there without them; debug-qclr1052:
+                   QClrDebugPort 70000 or "abc", any value on the netnano1.0 leg, and any value with QClrRunLocal=true
+                   are QCLR1052 from dotnet run; an App whose Mono leg has a ProjectReference gets exactly one
   projectref       App -> Lib ProjectReference: Lib's .pe/.pdbx in App's output; QClrGetDeployFiles returns exactly
                    mscorlib.pe, SpikeLib.pe and SpikeApp.pe there
   release          the same in Release, with Debug.WriteLine kept (DEBUG defined by the App)
@@ -146,9 +151,9 @@ REFUSED_TEXT = "lacks QClr.Qnx or QClr.Device"
 PE_MARKER, PE_HASH, PE_STRINGS = 0, 0x14, 0x22
 WARNING = re.compile(r":\s*warning\s*([A-Za-z]*[0-9]*)\s*:")
 ERROR_CODE = re.compile(r":\s*error\s*([A-Za-z]*[0-9]*)\s*:")
-EXPECTED = 52  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
+EXPECTED = 54  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
 #                deployfiles-mono-references, 4 run-arguments, deploy-unicode, clean-response-files, 5 native-*,
-#                projectref, release, publish, deployfiles-outer-projectref, incremental, clean
+#                2 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean
 
 MAIN_CS = """namespace QClr.SdkTest
 {
@@ -1522,10 +1527,52 @@ def check_native_rsp(ctx, natives):
     return problems
 
 
-def native_bad_problems(ctx, label, items, bad):
+def check_debug_rsp(ctx):
+    """dotnet run -p:QClrDebugPort=0 -p:QClrStopOnStdin=true on a net10.0 App: the rsp has '--debug' then '0', and
+    '--stop-on-stdin' (task 0013); without them, neither."""
+    proj = native_app(ctx, "DebugApp", [])
+    rsp = proj.parent / "obj" / "Debug" / NET / "qclr-run.rsp"
+    problems = []
+    for label, extra, want in (("debug-rsp-on", ["-p:QClrDebugPort=0", "-p:QClrStopOnStdin=true"], True),
+                               ("debug-rsp-off", [], False)):
+        r = dotnet_run(ctx, label, proj, *extra)
+        lines = rsp.read_text(encoding="utf-8").split("\n") if rsp.is_file() else []
+        if not rsp.is_file() or re.search(r"error\s+(QCLR|CS|MSB)", r.out):
+            problems.append(f"{label}: dotnet run didn't get as far as the rsp (exit {r.rc}, errors {r.errors}, log {r.log})")
+            continue
+        has_debug = any(a == "--debug" and b == "0" for a, b in zip(lines, lines[1:]))
+        if has_debug != want or ("--stop-on-stdin" in lines) != want:
+            problems.append(f"{label}: --debug 0 {'missing' if want else 'present'} or --stop-on-stdin wrong in {rsp}: {lines[:12]}")
+    return problems
+
+
+def check_debug_qclr1052(ctx, multi):
+    """QClrDebugPort is QCLR1052 from dotnet run for a value outside 0 and 1024-65535 (Mono leg), for the netnano1.0
+    leg of the two-framework App, and with QClrRunLocal=true. It comes from the response-file task, not a build target,
+    since -p: also reaches referenced projects: the two-framework App's Mono leg, which has a ProjectReference, gets
+    exactly one distinct QCLR1052, logged against its own rsp."""
+    mono = ctx.plain / UNICODE_FOLDER / "DebugApp" / "DebugApp.csproj"
+    problems = []
+    for label, proj, extra in (("debug-1052-range", mono, ["-p:QClrDebugPort=70000"]),
+                               ("debug-1052-text", mono, ["-p:QClrDebugPort=abc"]),
+                               ("debug-1052-nano", multi, ["-f", NANO, "-p:QClrDebugPort=0"]),
+                               ("debug-1052-run-local", mono, ["-p:QClrDebugPort=0", "-p:QClrRunLocal=true"]),
+                               ("debug-1052-projectref", multi, ["-f", NET, "-p:QClrDebugPort=abc"])):
+        r = dotnet_run(ctx, label, proj, *extra)
+        if r.rc == 0 or "QCLR1052" not in r.errors:
+            problems.append(f"{label}: exit {r.rc}, errors {r.errors}, expected QCLR1052 (log {r.log})")
+        elif label == "debug-1052-projectref":
+            # MSBuild repeats an error in its summary: the distinct messages
+            lines = {l.strip() for l in r.out.splitlines() if "error QCLR1052:" in l}
+            if len(lines) != 1 or "MonoLib" in next(iter(lines)):
+                problems.append(f"{label}: QCLR1052 messages {sorted(lines)}, expected one, from {multi.name} (log {r.log})")
+    return problems
+
+
+def native_bad_problems(ctx, label, items, bad, good=()):
     """A net10.0 App whose items include bad ones: dotnet build and dotnet run each fail with one QCLR1050, from
     _QClrCheckNativeLibraries (BeforeBuild), whose message names every bad item as '<Include> (Arch "<value>")'
-    (bad: (Include, Arch) pairs), before anything compiles (no obj/**/<App>.dll)."""
+    (bad: (Include, Arch) pairs) and no good one, before anything compiles (no obj/**/<App>.dll)."""
     proj = native_app(ctx, label, items)
     problems = []
     for how, r in (("dotnet build", ctx.build(f"{label}-build", proj)),
@@ -1534,10 +1581,11 @@ def native_bad_problems(ctx, label, items, bad):
         messages = sorted(set(re.findall(r"error QCLR1050: (QClrNativeLibrary items need [^\[\n]*?)\s*(?:\[|$)",
                                          r.out, re.M)))
         named = [f'{include} (Arch "{arch}")' for include, arch in bad]
+        unnamed = [f'{include} (Arch "{arch}")' for include, arch in good]
         if r.rc == 0 or r.errors != ["QCLR1050"] or len(messages) != 1 or \
-                not all(n in messages[0] for n in named):
+                not all(n in messages[0] for n in named) or any(n in messages[0] for n in unnamed):
             problems.append(f"{how}: exit {r.rc}, errors {r.errors}, QCLR1050 messages {messages}; expected one naming "
-                            f"{named} (log {r.log})")
+                            f"{named} and not {unnamed} (log {r.log})")
         if compiled := [str(p) for p in proj.parent.glob(f"obj/**/{proj.stem}.dll")]:
             problems.append(f"{how}: compiled before QCLR1050: {compiled}")
     return problems
@@ -1553,14 +1601,19 @@ def check_native_qclr1050(ctx, natives):
 
 def check_native_arch_case(ctx, natives):
     """Arch="X86_64" is refused before the build too (the check is a case-sensitive regex, as qclr-run's, not a
-    condition's case-insensitive !=)."""
+    condition's case-insensitive !=), alone and beside a good x86_64 item in either order: batching on %(Arch) alone
+    would group the two spellings and judge both by the first; only the bad item is named."""
     item = "..\\natives\\x86_64\\libqclrb.so.1"
-    return native_bad_problems(ctx, "NativeCase", [native_item(item, "X86_64")], [(item, "X86_64")])
+    other = "..\\natives\\x86_64\\libqclra-plain.so.1"
+    good, bad = native_item(other, "x86_64"), native_item(item, "X86_64")
+    return (native_bad_problems(ctx, "NativeCase", [bad], [(item, "X86_64")]) +
+            native_bad_problems(ctx, "NativeCaseAfter", [good, bad], [(item, "X86_64")], [(other, "x86_64")]) +
+            native_bad_problems(ctx, "NativeCaseBefore", [bad, good], [(item, "X86_64")], [(other, "x86_64")]))
 
 
 def check_native_multi(ctx, natives):
-    """A netnano1.0;net10.0 App with unconditional QClrNativeLibrary items: both legs build, the netnano1.0 leg's rsp
-    has no --native-file and the net10.0 leg's has both items."""
+    """A netnano1.0;net10.0 App with unconditional QClrNativeLibrary items: both legs build, the netnano1.0 leg's rsps
+    (dotnet run's and QClrDeploy's) have no --native-file and the net10.0 leg's have both items."""
     proj = native_app(ctx, "NativeMulti", [native_item("..\\natives\\x86_64\\libqclrb.so.1", "x86_64"),
                                            native_item("..\\natives\\aarch64\\libqclrb.so.1", "aarch64")],
                       f"{NANO};{NET}")
@@ -1576,6 +1629,15 @@ def check_native_multi(ctx, natives):
             problems.append(f"{fw}: dotnet run didn't get as far as the rsp (exit {r.rc}, log {r.log})")
         elif sorted(got) != want or bad:
             problems.append(f"{fw}: --native-file values {got} {bad}, expected {want} ({rsp})")
+        # QClrDeploy's rsp, from the same task: the fake tool fails after writing it
+        r = ctx.build(f"native-multi-deploy-{fw}", proj, "-t:QClrDeploy", "-f", fw, f"-p:QClrRunTool={fake_tool(ctx)}",
+                      "-p:QClrDeployDir=/tmp/qclr-sdktest", *run_options(ctx)[0])
+        rsp = proj.parent / "obj" / "Debug" / fw / "qclr-deploy.rsp"
+        got, bad = native_lines(rsp)
+        if not rsp.is_file() or re.search(r"error\s+(CS|MSB)", r.out):
+            problems.append(f"{fw}: QClrDeploy didn't get as far as the rsp (exit {r.rc}, log {r.log})")
+        elif sorted(got) != want or bad:
+            problems.append(f"{fw}: QClrDeploy's --native-file values {got} {bad}, expected {want} ({rsp})")
     return problems
 
 
@@ -1686,6 +1748,8 @@ def main():
     run("native-arch-case", check_native_arch_case, ctx, natives)
     run("native-multi", check_native_multi, ctx, natives)
     run("native-no-build", check_native_no_build, ctx)  # edits native-rsp's App: after it
+    run("debug-rsp", check_debug_rsp, ctx)
+    run("debug-qclr1052", check_debug_qclr1052, ctx, multi)  # uses debug-rsp's App
     lib, app = app_projects(ctx)
     run("projectref", check_projectref, ctx, lib, app)
     run("release", check_release, ctx, lib, app)
