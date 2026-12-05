@@ -55,6 +55,7 @@ public sealed class Deployer
     /// </summary>
     public string UploadApp(string folderName, IReadOnlyList<DeployFile> files)
     {
+        RefuseSymlinkedFolders(AppFolder(folderName), files);
         try { return UploadAppFiles(folderName, files); }
         catch (Exception e) when (e is SshException or IOException or ToolException) { throw UploadFailed(e); }
     }
@@ -96,7 +97,8 @@ public sealed class Deployer
     /// <summary>Uploads <paramref name="files"/> to an absolute folder (a <c>QClrDeployDir</c>) as <see cref="UploadApp"/> does.</summary>
     public string UploadTo(string folder, IReadOnlyList<DeployFile> files)
     {
-        try { return UploadFiles(RemoteShell.AbsolutePath(folder, "deploy folder"), files); }
+        RefuseSymlinkedFolders(RemoteShell.AbsolutePath(folder, "deploy folder"), files);
+        try { return UploadFiles(folder, files); }
         catch (Exception e) when (e is SshException or IOException or ToolException) { throw UploadFailed(e); }
     }
 
@@ -299,6 +301,34 @@ public sealed class Deployer
         session.Run($"ls {RemoteShell.Quote(folder)} 2>/dev/null").Output
                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                .Where(RemoteShell.IsName).ToList();
+
+    /// <summary>
+    /// The subfolders, at every level, of <paramref name="relatives"/> (relative file paths), e.g. <c>a/b/c.txt</c> gives
+    /// <c>a</c> and <c>a/b</c>.
+    /// </summary>
+    public static IEnumerable<string> Subfolders(IEnumerable<string> relatives) =>
+        relatives.Where(r => r.Contains('/')).SelectMany(r =>
+        {
+            var parts = r.Split('/')[..^1];
+            return Enumerable.Range(1, parts.Length).Select(n => string.Join('/', parts.Take(n)));
+        }).Distinct(StringComparer.Ordinal);
+
+    /// <summary>Shell text printing each of <paramref name="folders"/> that is a symlink, one per line.</summary>
+    public static string SymlinkedFoldersCommand(IEnumerable<string> folders) =>
+        $"for d in {RemoteShell.QuoteAll(folders)}; do [ -L \"$d\" ] && echo \"$d\"; done; true";
+
+    // Refuses a subfolder of the deploy set (or of the files the manifest would delete) that is a symlink: uploads,
+    // mkdir -p and rm -f would all go through it, out of the deploy folder (task 0012 review: a QClrDeployDir whose
+    // native/ points at hand-staged libraries). Outside the upload's try, so the error isn't read as a full disk.
+    private void RefuseSymlinkedFolders(string app, IReadOnlyList<DeployFile> files)
+    {
+        var manifest = Manifest.Parse(session.ReadText(RemoteShell.Join(app, ManifestName)) ?? "").Keys;
+        var folders = Subfolders(files.Select(f => f.Relative).Concat(manifest)).Select(s => RemoteShell.Join(app, s)).ToList();
+        if (folders.Count == 0) return;
+        var linked = session.Checked(SymlinkedFoldersCommand(folders), "checking the app's folders").Trim();
+        if (linked.Length > 0)
+            throw new ToolException($"{linked.Split('\n')[0]} on {session.Target.Name} is a symlink; qclr-run won't write or delete through it: remove it, and deploy again");
+    }
 
     private void MakeFolders(string under, IEnumerable<DeployFile> files)
     {

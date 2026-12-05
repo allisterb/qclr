@@ -10,10 +10,13 @@ using System.Threading.Tasks;
 using Renci.SshNet;
 using Renci.SshNet.Common;
 
-/// <summary>What to run: the app's files, the runtime's files, and how (task 0011, "Running").</summary>
+/// <summary>
+/// What to run: the app's files, the runtime's files, and how (task 0011, "Running"). <see cref="Natives"/> are the
+/// Mono app's native libraries for the target's architecture (task 0012); their files are also in <see cref="AppFiles"/>.
+/// </summary>
 public sealed record RunRequest(string Runtime, string AppName, string Arch, IReadOnlyList<DeployFile> AppFiles,
                                 IReadOnlyList<DeployFile> RuntimeFiles, IReadOnlyList<KeyValuePair<string, string>> Environment,
-                                IReadOnlyList<string> ProgramArguments, bool Verbose);
+                                IReadOnlyList<string> ProgramArguments, bool Verbose, IReadOnlyList<NativeLibrary>? Natives = null);
 
 /// <summary>
 /// Deploys an app, runs it on the target, streams its output and stops it on Ctrl+C. Ctrl+C before the program starts
@@ -37,7 +40,7 @@ public sealed class Runner
 
     /// <summary>Execs the program on its runtime: <see cref="NanoClrExec"/> or <see cref="MonoExec"/>.</summary>
     public static string Exec(RunRequest request, string app, string runtime) =>
-        request.Runtime == "mono" ? MonoExec(app, runtime, request.AppName, request.Environment, request.ProgramArguments)
+        request.Runtime == "mono" ? MonoExec(app, runtime, request.AppName, request.Environment, request.ProgramArguments, request.Natives is { Count: > 0 })
                                   : NanoClrExec(app, runtime, request.AppFiles, request.Environment);
 
     /// <summary>The program a runtime folder starts, relative to it.</summary>
@@ -48,16 +51,20 @@ public sealed class Runner
     /// assemblies win over the runtime's; the runtime's lib/ holds CoreLib, the class libraries and the native shims.
     /// Globalization and time zones are invariant, as in mono_qnx_run.py and nf_qnx_ipc_test.py (no ICU or tzdata on
     /// QNX). The user's variables come last, so they can override these; a user MONO_PATH or LD_LIBRARY_PATH is joined
-    /// in (<see cref="WithSearchPaths"/>): app, user, runtime.
+    /// in (<see cref="WithSearchPaths"/>): app, user, runtime. With <paramref name="natives"/>, the app's
+    /// <c>native/</c> folder comes first in LD_LIBRARY_PATH: QNX's loader doesn't expand <c>$ORIGIN</c> or search a
+    /// library's own folder, so the libraries find each other only through it (task 0012, step 0).
     /// </summary>
-    public static string MonoExec(string app, string runtime, string appName, IEnumerable<KeyValuePair<string, string>> environment, IEnumerable<string> arguments)
+    public static string MonoExec(string app, string runtime, string appName, IEnumerable<KeyValuePair<string, string>> environment,
+                                  IEnumerable<string> arguments, bool natives = false)
     {
         var lib = RemoteShell.Join(runtime, "lib");
         var defaults = new KeyValuePair<string, string>[]
         {
             new("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1"), new("DOTNET_SYSTEM_TIMEZONE_INVARIANT", "1")
         };
-        var paths = WithSearchPaths(environment, ("MONO_PATH", lib, app), ("LD_LIBRARY_PATH", lib, null)).ToList();
+        var paths = WithSearchPaths(environment, ("MONO_PATH", lib, app),
+                                    ("LD_LIBRARY_PATH", lib, natives ? RemoteShell.Join(app, NativeLibraries.Folder) : null)).ToList();
         var env = paths.Take(2).Concat(defaults.Where(d => !environment.Any(e => e.Key == d.Key))).Concat(paths.Skip(2))
                        .Select(e => $"{e.Key}={RemoteShell.Quote(e.Value)}");
         return $"exec env {string.Join(' ', env)} {RemoteShell.Quote(RemoteShell.Join(runtime, MonoRunner))} " +
@@ -116,6 +123,7 @@ public sealed class Runner
         if (deployFolder is not null && Inside(deployFolder, session.Target.Root)) throw InsideRoot();
         var folder = deployFolder is null ? null : session.EnsureSafeFolder(deployFolder, "QClrDeployDir");
         if (folder is not null && Inside(folder, physicalRoot)) throw InsideRoot();
+        CheckNeeded(request);
         var deployer = new Deployer(session, physicalRoot, log);
         using (TargetLock.Acquire(session, physicalRoot, log, cancel: cancel))
         {
@@ -129,6 +137,22 @@ public sealed class Runner
             log($"uploaded {deployer.UploadedBytes / 1024} KiB");
             return app;
         }
+    }
+
+    // Warns about NEEDED libraries found nowhere (task 0012): one listing of the target's default library path, the
+    // user's LD_LIBRARY_PATH folders and the libraries' own absolute RPATH/RUNPATH folders; the runtime's lib/ is known
+    // locally
+    private void CheckNeeded(RunRequest request)
+    {
+        if (request.Natives is not { Count: > 0 } natives) return;
+        var userFolders = request.Environment.Where(e => e.Key == "LD_LIBRARY_PATH").SelectMany(e => e.Value.Split(':'))
+                                 .Concat(natives.SelectMany(n => n.Elf.RPath.Concat(n.Elf.RunPath)))
+                                 .Where(RemoteShell.IsAbsolutePath).Distinct(StringComparer.Ordinal);
+        var available = session.Run(NativeLibraries.ListCommand(userFolders)).Output
+                               .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                               .Concat(request.RuntimeFiles.Select(f => f.Relative).Where(r => r.StartsWith("lib/", StringComparison.Ordinal)).Select(r => r[4..]))
+                               .ToHashSet(StringComparer.Ordinal);
+        foreach (var w in NativeLibraries.MissingNeeded(natives, available)) log(w);
     }
 
     // run.sh and the deployed line, together: run.sh names the runtime folder the line keeps from being pruned
@@ -150,6 +174,7 @@ public sealed class Runner
         Console.CancelKeyPress += OnCancel;
         try
         {
+            CheckNeeded(request);
             var deployer = new Deployer(session, physicalRoot, log);
             using (TargetLock.Acquire(session, physicalRoot, log, cancel: cancel.Token))
             {

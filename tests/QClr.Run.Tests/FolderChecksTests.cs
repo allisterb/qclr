@@ -1,5 +1,7 @@
 namespace QClr.Run.Tests;
 
+using System.IO;
+using System.Linq;
 using Xunit;
 
 /// <summary>
@@ -178,6 +180,70 @@ public sealed class DeployerLayoutTests
     [InlineData("a b")]
     [InlineData("")]
     public void AppFolder_InvalidName_Throws(string name) => Assert.Throws<ToolException>(() => deployer.AppFolder(name));
+
+    [Fact]
+    public void Subfolders_GivesEveryLevelOfEachPath() =>
+        Assert.Equal(["a", "a/b"], Deployer.Subfolders(["a/b/c.txt"]));
+
+    [Fact]
+    public void Subfolders_TopLevelFiles_GiveNone() =>
+        Assert.Empty(Deployer.Subfolders(["App.dll", "App.pdb", ".qclr-manifest"]));
+
+    [Fact]
+    public void Subfolders_NoPaths_GiveNone() => Assert.Empty(Deployer.Subfolders([]));
+
+    [Fact]
+    public void Subfolders_AreDistinct_InFirstSeenOrder() =>
+        Assert.Equal(["native", "de", "data", "data/x", "data/x/y", "data/z"],
+                     Deployer.Subfolders(["App.dll", "native/libqclra.so", "native/libqclrb.so.1", "de/App.resources.dll", "data/x/y/1.bin", "data/x/2.bin", "data/z/3.bin"]));
+
+    [Fact]
+    public void Subfolders_AreCaseSensitive() =>
+        Assert.Equal(["De", "de"], Deployer.Subfolders(["De/a.dll", "de/b.dll"]));
+
+    [Fact]
+    public void Subfolders_SimilarPrefixes_AreSeparate() =>
+        Assert.Equal(["ab", "a", "a/b"], Deployer.Subfolders(["ab/x", "a/b/x"]));
+
+    [Fact]
+    public void SymlinkedFoldersCommand_GoldenString() =>
+        Assert.Equal("for d in '/tmp/qclr/apps/App-mono/de' '/data/it'\\''s/native'; do [ -L \"$d\" ] && echo \"$d\"; done; true",
+                     Deployer.SymlinkedFoldersCommand(["/tmp/qclr/apps/App-mono/de", "/data/it's/native"]));
+
+    [Fact]
+    public void SymlinkedFoldersCommand_WhenRun_PrintsOnlyTheLinkedFolders()
+    {
+        LocalShell.RequireShell();
+        using var outside = new TempFolder();
+        using var temp = new TempFolder();
+        Directory.CreateDirectory(temp.Combine("a"));
+        Directory.CreateDirectory(temp.Combine("real", "deeper"));
+        var link = temp.Combine("a", "b");
+        LocalShell.FolderLink(outside.Path, link);
+        try
+        {
+            string[] folders = [temp.Combine("a"), link, temp.Combine("real"), temp.Combine("real", "deeper"), temp.Combine("missing"), temp.Combine("a", "missing")];
+
+            var (code, output, error) = LocalShell.Run(Deployer.SymlinkedFoldersCommand(folders.Select(LocalShell.ShellPath)));
+
+            Assert.True(code == 0, error);
+            Assert.Equal($"{LocalShell.ShellPath(link)}\n", output);
+        }
+        finally { Directory.Delete(link); }
+    }
+
+    [Fact]
+    public void SymlinkedFoldersCommand_WhenRun_NoLinks_PrintsNothing()
+    {
+        LocalShell.RequireShell();
+        using var temp = new TempFolder();
+        Directory.CreateDirectory(temp.Combine("de"));
+
+        var (code, output, error) = LocalShell.Run(Deployer.SymlinkedFoldersCommand([LocalShell.ShellPath(temp.Combine("de")), LocalShell.ShellPath(temp.Combine("gone"))]));
+
+        Assert.True(code == 0, error);
+        Assert.Equal("", output);
+    }
 
     [Fact]
     public void ManifestName_IsTheHiddenManifest() => Assert.Equal(".qclr-manifest", Deployer.ManifestName);

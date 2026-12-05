@@ -21,6 +21,11 @@
     <ProjectReference Include="..\..\src\QClr.Run\QClr.Run.csproj" />
   </ItemGroup>
 
+  <!-- QNX probe libraries for the ELF tests (Fixtures/README.md) -->
+  <ItemGroup>
+    <None Include="Fixtures\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <!-- Microsoft.Testing.Platform's telemetry extension (Microsoft.Testing.Extensions.Telemetry, ApplicationInsights)
        registers itself through this build hook; removing it keeps test runs from sending telemetry for everyone who
        builds the project, rather than relying on TESTINGPLATFORM_TELEMETRY_OPTOUT being set -->

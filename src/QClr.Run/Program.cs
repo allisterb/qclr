@@ -91,16 +91,22 @@ public static class Program
     // The options run and deploy share
     private static (Arguments Args, Target Target, RunRequest Request) Request(string[] args, params string[] extra)
     {
-        var a = Arguments.Parse(args, "-v").Only([.. extra, "--runtime", "--app-name", "--target", "--arch", "--interpreter", "--mono-runtime", "--env", "--targets-file"]);
+        var a = Arguments.Parse(args, "-v").Only([.. extra, "--runtime", "--app-name", "--target", "--arch", "--interpreter", "--mono-runtime", "--env", "--targets-file", "--native-file"]);
         var runtime = a.Required("--runtime");
         if (runtime is not ("nanoclr" or "mono")) throw new ToolException($"--runtime must be nanoclr or mono, not '{runtime}'");
         var target = TargetStore.Load(a.Option("--targets-file")).Resolve(a.Option("--target"));
         var arch = a.Option("--arch") is { Length: > 0 } given ? given : target.Arch;
         if (!QClr.Run.Target.Architectures.Contains(arch)) throw new ToolException($"--arch must be one of {string.Join(", ", QClr.Run.Target.Architectures)}");
+        // native libraries are Mono's: nanoCLR has no P/Invoke (task 0012)
+        if (runtime == "nanoclr" && a.All("--native-file").Count > 0)
+            throw new ToolException("--native-file is for Mono apps: the nanoCLR runner has no P/Invoke", "QCLR1043");
+        var specs = a.All("--native-file").Select(NativeFileSpec.Parse).ToList();
+        var (natives, warnings) = NativeLibraries.Select(specs, arch);
+        foreach (var w in warnings) Console.Error.WriteLine($"[qclr-run] {w}");
         var request = new RunRequest(runtime, RemoteShell.Name(a.Required("--app-name"), "--app-name"), arch,
-                                     DeploySet(a.Positional.Select(AppFile)),
+                                     DeploySet(a.Positional.Select(AppFile).Concat(natives.Select(n => n.File))),
                                      runtime == "nanoclr" ? InterpreterFiles(a.Option("--interpreter"), arch) : MonoRuntimeFiles(a.Option("--mono-runtime"), arch),
-                                     a.All("--env").Select(RemoteShell.EnvironmentVariable).ToList(), a.Program, a.Flag("-v"));
+                                     a.All("--env").Select(RemoteShell.EnvironmentVariable).ToList(), a.Program, a.Flag("-v"), natives);
         if (request.AppFiles.Count == 0) throw new ToolException("no files to deploy");
         if (runtime == "mono" && !request.AppFiles.Any(f => f.Relative == request.AppName + ".dll"))
             throw new ToolException($"the deploy set has no {request.AppName}.dll at its top level, so Mono has nothing to start");
@@ -308,7 +314,8 @@ public static class Program
         qclr-run: deploy, run and stop QCLR apps on QNX targets over SSH (task 0011).
 
           qclr-run run     [@rsp] --runtime nanoclr|mono --app-name NAME (--interpreter DIR | --mono-runtime DIR)
-                           [--target NAME] [--arch ARCH] [--env NAME=VALUE]... [-v] FILE[|PATH]... [-- ARGS (Mono only)]
+                           [--target NAME] [--arch ARCH] [--env NAME=VALUE]... [--native-file ARCH|FILE[|NAME]]... (Mono only)
+                           [-v] FILE[|PATH]... [-- ARGS (Mono only)]
           qclr-run deploy  [@rsp] (the run options) [--deploy-dir /abs/folder]: uploads and writes run.sh, doesn't run
           qclr-run target  add NAME --host HOST --identity KEY [--port 22] [--user root] [--known-hosts FILE]
                                [--arch x86_64|aarch64] [--root /tmp/qclr] [--default] [--host-key SHA256:...]

@@ -347,6 +347,140 @@ public sealed class ProgramTests : IDisposable
         Assert.False(File.Exists(temp.Combine("other.json")));
     }
 
+    // --native-file (task 0012); the targets here are x86_64
+
+    private string MonoRuntime()
+    {
+        temp.File(Path.Combine("mono", Runner.MonoRunner), "");
+        temp.File(Path.Combine("mono", "lib", "System.Private.CoreLib.dll"), "");
+        temp.File(Path.Combine("mono", Program.MonoRuntimeMarker), "");
+        return temp.Combine("mono");
+    }
+
+    private async Task<(int Code, string Error)> RunMono(params string[] extra)
+    {
+        AddTarget("pi", isDefault: true);
+        var (code, _, error) = await RunTool(["run", "--runtime", "mono", "--app-name", "App", "--mono-runtime", MonoRuntime(), temp.File("App.dll", "dll"), .. extra]);
+        return (code, error);
+    }
+
+    [Fact]
+    public async Task Run_NativeFileWithNanoClr_IsQclr1043BeforeConnecting()
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (code, _, error) = await RunTool("run", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), AppFile(),
+                                             "--native-file", "x86_64|" + Fixtures.Path("x86_64", "libqclrb.so.1"));
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1043: --native-file is for Mono apps", error);
+    }
+
+    [Theory]
+    [InlineData("arm|C:/x.so")]
+    [InlineData("x86_64")]
+    [InlineData("nonsense")]
+    public async Task Run_MalformedNativeFileWithNanoClr_IsQclr1043NotQclr1049(string spec)
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (code, _, error) = await RunTool("run", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), AppFile(), "--native-file", spec);
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1043: --native-file is for Mono apps", error);
+    }
+
+    [Fact]
+    public async Task Deploy_NativeFileWithNanoClr_IsQclr1043Too()
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (_, _, error) = await RunTool("deploy", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), AppFile(),
+                                          "--native-file", "x86_64|" + Fixtures.Path("x86_64", "libqclrb.so.1"));
+
+        Assert.StartsWith("qclr-run : error QCLR1043: --native-file is for Mono apps", error);
+    }
+
+    [Theory]
+    [InlineData("arm|C:/x.so")]
+    [InlineData("x86_64")]
+    [InlineData("x86_64|")]
+    public async Task Run_BadNativeFileSpec_IsQclr1049(string spec)
+    {
+        var (code, error) = await RunMono("--native-file", spec);
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1049: --native-file", error);
+    }
+
+    [Fact]
+    public async Task Run_NativeFilesForAnotherArchOnly_IsQclr1049()
+    {
+        var (_, error) = await RunMono("--native-file", "aarch64|" + Fixtures.Path("aarch64", "libqclrb.so.1"));
+
+        Assert.Equal("qclr-run : error QCLR1049: the native libraries are for aarch64 only, not the target's x86_64", error.Trim());
+    }
+
+    [Fact]
+    public async Task Run_ArchOption_ChoosesTheNativeSet()
+    {
+        var (_, error) = await RunMono("--arch", "aarch64", "--native-file", "aarch64|" + Fixtures.Path("aarch64", "libqclrb.so.1"),
+                                       "--native-file", "x86_64|" + temp.Combine("never-read.so"));
+
+        Assert.Contains("has no key in", error);
+    }
+
+    [Fact]
+    public async Task Run_WrongMachineNativeFile_IsQclr1049()
+    {
+        var path = Fixtures.Path("aarch64", "libqclrb.so.1");
+
+        var (_, error) = await RunMono("--native-file", "x86_64|" + path);
+
+        Assert.Equal($"qclr-run : error QCLR1049: {path} is built for aarch64, but its item says x86_64", error.Trim());
+    }
+
+    [Fact]
+    public async Task Run_NativeLibraryAndAnAppFileAtTheSamePath_AreADeploySetConflict()
+    {
+        var other = temp.File("other.so", "not the library");
+
+        var (code, error) = await RunMono(other + "|native/libqclrb.so.1", "--native-file", "x86_64|" + Fixtures.Path("x86_64", "libqclrb.so.1"));
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error: the deploy set has different files at native/libqclrb.so.1: ", error);
+        Assert.Contains(other, error);
+        Assert.Contains(Fixtures.Path("x86_64", "libqclrb.so.1"), error);
+    }
+
+    [Fact]
+    public async Task Run_TwoNativeFilesUnderOneName_AreADeploySetConflict()
+    {
+        var (_, error) = await RunMono("--native-file", "x86_64|" + Fixtures.Path("x86_64", "libqclra-plain.so.1"),
+                                       "--native-file", "x86_64|" + Fixtures.Path("x86_64", "libqclra-runpath.so.1"));
+
+        Assert.StartsWith("qclr-run : error: the deploy set has different files at native/libqclra.so.1: ", error);
+    }
+
+    [Fact]
+    public async Task Run_RPathNativeFile_WarnsOnStderrAndGoesOn()
+    {
+        var path = Fixtures.Path("x86_64", "libqclra-rpath.so.1");
+
+        var (_, error) = await RunMono("--native-file", "x86_64|" + path + "|libqclra.so", "--native-file", "x86_64|" + Fixtures.Path("x86_64", "libqclrb.so.1"));
+
+        Assert.Contains($"[qclr-run] warning: {path} has DT_RPATH /tmp/qclr-ne0/rp,", error);
+        Assert.Contains("has no key in", error);
+    }
+
+    [Fact]
+    public async Task Run_NativeLibraryNamedLikeAReservedFile_IsAllowedBecauseItIsInNative()
+    {
+        var (_, error) = await RunMono("--native-file", "x86_64|" + Fixtures.Path("x86_64", "libqclrb.so.1") + "|run.sh");
+
+        Assert.Contains("has no key in", error);
+    }
+
     [Fact]
     public async Task TargetList_EmptyFile_SaysSo()
     {

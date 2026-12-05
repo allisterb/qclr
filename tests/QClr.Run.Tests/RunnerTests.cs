@@ -136,6 +136,87 @@ public sealed class RunnerTests
         Assert.StartsWith($"exec env MONO_PATH='{MonoApp}:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoRt}/lib' DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1' ", exec);
     }
 
+    // Native libraries (task 0012): <app>/native goes first in LD_LIBRARY_PATH, then the user's, then the runtime's lib/
+
+    private static NativeLibrary Native(string name) =>
+        new(name, new DeployFile($"native/{name}", "C:/libs/" + name, 1, new string('0', 64)), new ElfFile(3, 183, name, [], [], [], [], []));
+
+    [Fact]
+    public void MonoExec_WithNatives_GoldenString()
+    {
+        var exec = Runner.MonoExec(MonoApp, MonoRt, "App", [], ["a b"], natives: true);
+
+        Assert.Equal(
+            $"exec env MONO_PATH='{MonoApp}:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoApp}/native:{MonoRt}/lib' DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1' " +
+            $"DOTNET_SYSTEM_TIMEZONE_INVARIANT='1' '{MonoRt}/mono-sgen' '{MonoApp}/App.dll' 'a b'",
+            exec);
+    }
+
+    [Fact]
+    public void MonoExec_WithNativesAndAUserLdLibraryPath_PutsNativeFirstThenUserThenRuntime()
+    {
+        var exec = Runner.MonoExec(MonoApp, MonoRt, "App", [new("LD_LIBRARY_PATH", "/data/qclr-ort/lib:/opt/x"), new("MONO_PATH", "/u")], [], natives: true);
+
+        Assert.StartsWith(
+            $"exec env MONO_PATH='{MonoApp}:/u:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoApp}/native:/data/qclr-ort/lib:/opt/x:{MonoRt}/lib' ", exec);
+    }
+
+    [Fact]
+    public void MonoExec_WithoutNatives_HasNoNativeFolder() =>
+        Assert.DoesNotContain("/native", Runner.MonoExec(MonoApp, MonoRt, "App", [new("LD_LIBRARY_PATH", "/opt/x")], [], natives: false));
+
+    [Fact]
+    public void Exec_MonoRequestWithNatives_UsesTheNativeFolder()
+    {
+        var request = MonoRequest() with { Natives = [Native("libqclra.so")] };
+
+        Assert.Equal(Runner.MonoExec(MonoApp, MonoRt, "App", [], [], natives: true), Runner.Exec(request, MonoApp, MonoRt));
+    }
+
+    [Fact]
+    public void Exec_MonoRequestWithEmptyOrNoNatives_HasNoNativeFolder()
+    {
+        Assert.DoesNotContain("/native", Runner.Exec(MonoRequest() with { Natives = [] }, MonoApp, MonoRt));
+        Assert.DoesNotContain("/native", Runner.Exec(MonoRequest() with { Natives = null }, MonoApp, MonoRt));
+        Assert.Null(MonoRequest().Natives);
+    }
+
+    [Fact]
+    public void Exec_NanoClrRequest_IgnoresNatives() =>
+        Assert.Equal(Runner.NanoClrExec(App, Rt, nanoFiles, []), Runner.Exec(NanoRequest() with { Natives = [Native("libx.so")] }, App, Rt));
+
+    [Fact]
+    public void StartScript_MonoWithNatives_GoldenString()
+    {
+        var script = Runner.StartScript(MonoRequest([new("LD_LIBRARY_PATH", "/opt/x")]) with { Natives = [Native("libqclra.so")] }, MonoApp, MonoRt);
+
+        Assert.Equal(
+            "#!/bin/sh\n" +
+            "# Starts App on Mono. Written by qclr-run deploy; a redeploy rewrites it.\n" +
+            $"cd '{MonoApp}' || exit 1\n" +
+            RecordLine(MonoApp, MonoRt + "/mono-sgen") +
+            $"exec env MONO_PATH='{MonoApp}:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoApp}/native:/opt/x:{MonoRt}/lib' DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1' " +
+            $"DOTNET_SYSTEM_TIMEZONE_INVARIANT='1' '{MonoRt}/mono-sgen' '{MonoApp}/App.dll' \"$@\"\n",
+            script);
+    }
+
+    [Fact]
+    public void StartScript_MonoWithNatives_ExportsTheNativeFolderWhenRunBySh()
+    {
+        LocalShell.RequireShell();
+        using var temp = new TempFolder();
+        var app = LocalShell.ShellPath(temp.Path);
+        // a stand-in mono-sgen that prints the LD_LIBRARY_PATH it was started with
+        temp.File("mono-sgen", "printf '%s' \"$LD_LIBRARY_PATH\"\n");
+        var script = Runner.StartScript(MonoRequest() with { Natives = [Native("libqclra.so")] }, app, app);
+        temp.File("run.sh", script.Replace($"'{app}/mono-sgen'", $"sh '{app}/mono-sgen'"));
+
+        var (code, output, error) = LocalShell.Run($"sh '{app}/run.sh'");
+
+        Assert.True(code == 0, error);
+        Assert.Equal($"{app}/native:{app}/lib", output);
+    }
+
     [Fact]
     public void Command_Mono_GoldenString()
     {
