@@ -17,3 +17,6 @@
 [submodule "ext/bdwgc"]
 	path = ext/bdwgc
 	url = https://github.com/allisterb/bdwgc.git
+[submodule "ext/debugger-libs"]
+	path = ext/debugger-libs
+	url = https://github.com/allisterb/debugger-libs.git
