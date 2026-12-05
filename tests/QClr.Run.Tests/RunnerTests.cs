@@ -1,0 +1,301 @@
+namespace QClr.Run.Tests;
+
+using System.Collections.Generic;
+using System.Linq;
+using Xunit;
+
+/// <summary>Golden strings for the remote commands that start a program (task 0011, "Running").</summary>
+public sealed class RunnerTests
+{
+    private const string App = "/data/var/tmp/qclr/apps/App-nanoclr";
+
+    private const string MonoApp = "/data/var/tmp/qclr/apps/App-mono";
+
+    private const string Rt = "/data/var/tmp/qclr/runtimes/nanoclr-x86_64-0123456789ab";
+
+    private const string MonoRt = "/data/var/tmp/qclr/runtimes/mono-aarch64-ba9876543210";
+
+    // Hostile values that are still valid environment values (no NUL or newline)
+    private static readonly KeyValuePair<string, string>[] hostileEnvironment =
+    [
+        new("NANOCLR_HEAP_SIZE", "4M"),
+        new("MSG", "it's \"q\" $HOME `id` \\ a;b  c"),
+    ];
+
+    // Hostile program arguments: anything but NUL is allowed
+    private static readonly string[] hostileArguments = ["it's", "\"q\"", "$HOME", "`id`", "back\\slash", "a b", "line1\nline2", "", "@file", "--"];
+
+    private static DeployFile File(string relative) => new(relative, "C:/obj/" + relative, 1, new string('0', 64));
+
+    private static readonly DeployFile[] nanoFiles = [File("App.pe"), File("App.pdbx"), File("Lib.pe"), File("mscorlib.pe"), File("Other.PE")];
+
+    private static RunRequest NanoRequest(IReadOnlyList<KeyValuePair<string, string>>? environment = null) =>
+        new("nanoclr", "App", "x86_64", nanoFiles, [], environment ?? [], [], Verbose: false);
+
+    private static RunRequest MonoRequest(IReadOnlyList<KeyValuePair<string, string>>? environment = null, IReadOnlyList<string>? arguments = null) =>
+        new("mono", "App", "aarch64", [File("App.dll"), File("App.pdb")], [], environment ?? [], arguments ?? [], Verbose: false);
+
+    [Fact]
+    public void NanoClrExec_ExecsTheRunnerWithMscorlibFirstThenDeployOrder()
+    {
+        var exec = Runner.NanoClrExec(App, Rt, nanoFiles, []);
+
+        Assert.Equal(
+            $"exec env LD_LIBRARY_PATH='{Rt}/lib' '{Rt}/nanoFramework.nanoCLR.test' " +
+            $"'{App}/mscorlib.pe' '{App}/App.pe' '{App}/Lib.pe' '{App}/Other.PE'",
+            exec);
+    }
+
+    [Fact]
+    public void NanoClrExec_QuotesHostileEnvironmentValues()
+    {
+        var exec = Runner.NanoClrExec(App, Rt, [File("mscorlib.pe"), File("App.pe")], hostileEnvironment);
+
+        Assert.Equal(
+            $"exec env LD_LIBRARY_PATH='{Rt}/lib' NANOCLR_HEAP_SIZE='4M' MSG='it'\\''s \"q\" $HOME `id` \\ a;b  c' " +
+            $"'{Rt}/nanoFramework.nanoCLR.test' '{App}/mscorlib.pe' '{App}/App.pe'",
+            exec);
+    }
+
+    [Fact]
+    public void NanoClrExec_JoinsAUserLdLibraryPathBeforeTheRuntimes()
+    {
+        var exec = Runner.NanoClrExec(App, Rt, [File("App.pe")], [new("LD_LIBRARY_PATH", "/opt/lib"), new("X", "1")]);
+
+        Assert.Equal($"exec env LD_LIBRARY_PATH='/opt/lib:{Rt}/lib' X='1' '{Rt}/nanoFramework.nanoCLR.test' '{App}/App.pe'", exec);
+    }
+
+    [Fact]
+    public void NanoClrExec_PeFilesInSubfoldersAreIncludedByAbsolutePath()
+    {
+        var exec = Runner.NanoClrExec(App, Rt, [File("sub/Lib.pe"), File("mscorlib.pe"), File("content/data.txt")], []);
+
+        Assert.EndsWith($" '{App}/mscorlib.pe' '{App}/sub/Lib.pe'", exec);
+        Assert.DoesNotContain("data.txt", exec);
+    }
+
+    [Fact]
+    public void Command_NanoClr_GoldenString()
+    {
+        var command = Runner.Command(NanoRequest(hostileEnvironment), App, Rt);
+
+        Assert.Equal(
+            $"cd '{App}' && echo QCLRPID=$$ && exec env LD_LIBRARY_PATH='{Rt}/lib' NANOCLR_HEAP_SIZE='4M' " +
+            $"MSG='it'\\''s \"q\" $HOME `id` \\ a;b  c' '{Rt}/nanoFramework.nanoCLR.test' " +
+            $"'{App}/mscorlib.pe' '{App}/App.pe' '{App}/Lib.pe' '{App}/Other.PE'",
+            command);
+    }
+
+    [Fact]
+    public void MonoExec_Defaults_GoldenString()
+    {
+        var exec = Runner.MonoExec(MonoApp, MonoRt, "App", [], []);
+
+        Assert.Equal(
+            $"exec env MONO_PATH='{MonoApp}:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoRt}/lib' DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1' " +
+            $"DOTNET_SYSTEM_TIMEZONE_INVARIANT='1' '{MonoRt}/mono-sgen' '{MonoApp}/App.dll'",
+            exec);
+    }
+
+    [Fact]
+    public void MonoExec_QuotesEveryProgramArgument()
+    {
+        var exec = Runner.MonoExec(MonoApp, MonoRt, "App", [], hostileArguments);
+
+        Assert.EndsWith(
+            $"'{MonoRt}/mono-sgen' '{MonoApp}/App.dll' 'it'\\''s' '\"q\"' '$HOME' '`id`' 'back\\slash' 'a b' 'line1\nline2' '' '@file' '--'",
+            exec);
+    }
+
+    [Fact]
+    public void MonoExec_JoinsUserSearchPaths_AppUserRuntime_AndUserOverridesComeLast()
+    {
+        var exec = Runner.MonoExec(MonoApp, MonoRt, "App",
+            [new("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "0"), new("MONO_PATH", "/opt/extra"), new("LD_LIBRARY_PATH", "/opt/lib"), new("GREETING", "it's")], []);
+
+        Assert.Equal(
+            $"exec env MONO_PATH='{MonoApp}:/opt/extra:{MonoRt}/lib' LD_LIBRARY_PATH='/opt/lib:{MonoRt}/lib' " +
+            $"DOTNET_SYSTEM_TIMEZONE_INVARIANT='1' DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='0' GREETING='it'\\''s' " +
+            $"'{MonoRt}/mono-sgen' '{MonoApp}/App.dll'",
+            exec);
+    }
+
+    [Fact]
+    public void MonoExec_RepeatedUserSearchPaths_AreAllJoinedInOrder()
+    {
+        var exec = Runner.MonoExec(MonoApp, MonoRt, "App", [new("MONO_PATH", "/a"), new("MONO_PATH", "/b")], []);
+
+        Assert.StartsWith($"exec env MONO_PATH='{MonoApp}:/a:/b:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoRt}/lib' ", exec);
+    }
+
+    [Fact]
+    public void MonoExec_EmptyUserSearchPaths_AreDropped()
+    {
+        var exec = Runner.MonoExec(MonoApp, MonoRt, "App", [new("MONO_PATH", ""), new("LD_LIBRARY_PATH", "")], []);
+
+        Assert.StartsWith($"exec env MONO_PATH='{MonoApp}:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoRt}/lib' DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1' ", exec);
+    }
+
+    [Fact]
+    public void Command_Mono_GoldenString()
+    {
+        var command = Runner.Command(MonoRequest([new("MSG", "a b")], ["x y", "it's"]), MonoApp, MonoRt);
+
+        Assert.Equal(
+            $"cd '{MonoApp}' && echo QCLRPID=$$ && exec env MONO_PATH='{MonoApp}:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoRt}/lib' " +
+            $"DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1' DOTNET_SYSTEM_TIMEZONE_INVARIANT='1' MSG='a b' " +
+            $"'{MonoRt}/mono-sgen' '{MonoApp}/App.dll' 'x y' 'it'\\''s'",
+            command);
+    }
+
+    [Fact]
+    public void Exec_PicksTheRuntimesCommand()
+    {
+        Assert.Equal(Runner.NanoClrExec(App, Rt, nanoFiles, []), Runner.Exec(NanoRequest(), App, Rt));
+        Assert.Equal(Runner.MonoExec(MonoApp, MonoRt, "App", [], ["a"]), Runner.Exec(MonoRequest(arguments: ["a"]), MonoApp, MonoRt));
+    }
+
+    [Theory]
+    [InlineData("mono", "mono-sgen")]
+    [InlineData("nanoclr", "nanoFramework.nanoCLR.test")]
+    public void ProgramOf_NamesTheRuntimesExecutable(string runtime, string program) =>
+        Assert.Equal(program, Runner.ProgramOf(runtime));
+
+    [Fact]
+    public void WithSearchPaths_JoinsFirstUserRuntime_ThenTheOtherVariables()
+    {
+        var env = Runner.WithSearchPaths([new("A", "1"), new("P", "/u1"), new("B", "2"), new("P", "/u2")], ("P", "/rt", "/first"));
+
+        Assert.Equal([new("P", "/first:/u1:/u2:/rt"), new("A", "1"), new("B", "2")], env);
+    }
+
+    [Fact]
+    public void WithSearchPaths_NoUserValue_IsJustTheRuntimePart()
+    {
+        var env = Runner.WithSearchPaths([], ("LD_LIBRARY_PATH", "/rt/lib", null), ("MONO_PATH", "/rt/lib", ""));
+
+        Assert.Equal([new("LD_LIBRARY_PATH", "/rt/lib"), new("MONO_PATH", "/rt/lib")], env);
+    }
+
+    [Fact]
+    public void WithSearchPaths_DropsEmptyUserValues()
+    {
+        var env = Runner.WithSearchPaths([new("P", ""), new("P", "/u")], ("P", "/rt", null));
+
+        Assert.Equal([new("P", "/u:/rt")], env);
+    }
+
+    [Fact]
+    public void WithSearchPaths_NamesAreCaseSensitive()
+    {
+        var env = Runner.WithSearchPaths([new("ld_library_path", "/u")], ("LD_LIBRARY_PATH", "/rt", null));
+
+        Assert.Equal([new("LD_LIBRARY_PATH", "/rt"), new("ld_library_path", "/u")], env);
+    }
+
+    [Fact]
+    public void StartScript_NanoClr_GoldenString_PassesNoArguments()
+    {
+        var script = Runner.StartScript(NanoRequest([new("NANOCLR_GC_PROFILE", "lowlatency")]), App, Rt);
+
+        Assert.Equal(
+            "#!/bin/sh\n" +
+            "# Starts App on nanoCLR. Written by qclr-run deploy; a redeploy rewrites it.\n" +
+            $"cd '{App}' || exit 1\n" +
+            $"exec env LD_LIBRARY_PATH='{Rt}/lib' NANOCLR_GC_PROFILE='lowlatency' '{Rt}/nanoFramework.nanoCLR.test' " +
+            $"'{App}/mscorlib.pe' '{App}/App.pe' '{App}/Lib.pe' '{App}/Other.PE'\n",
+            script);
+        Assert.DoesNotContain("$@", script);
+    }
+
+    [Fact]
+    public void StartScript_Mono_GoldenString_PassesItsOwnArgumentsNotTheRequests()
+    {
+        var script = Runner.StartScript(MonoRequest(arguments: ["baked-in"]), MonoApp, MonoRt);
+
+        Assert.Equal(
+            "#!/bin/sh\n" +
+            "# Starts App on Mono. Written by qclr-run deploy; a redeploy rewrites it.\n" +
+            $"cd '{MonoApp}' || exit 1\n" +
+            $"exec env MONO_PATH='{MonoApp}:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoRt}/lib' DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1' " +
+            $"DOTNET_SYSTEM_TIMEZONE_INVARIANT='1' '{MonoRt}/mono-sgen' '{MonoApp}/App.dll' \"$@\"\n",
+            script);
+    }
+
+    [Fact]
+    public void StartScript_Mono_ForwardsArgumentsUnchangedWhenRunBySh()
+    {
+        LocalShell.RequireShell();
+        using var temp = new TempFolder();
+        var app = LocalShell.ShellPath(temp.Path);
+        // a stand-in "mono-sgen" that prints its arguments, one per line, so the script runs locally
+        var script = Runner.StartScript(MonoRequest(), app, app);
+        temp.File("mono-sgen", "shift\nfor a in \"$@\"; do printf '[%s]' \"$a\"; done\n");
+        temp.File("run.sh", script.Replace($"'{app}/mono-sgen'", $"sh '{app}/mono-sgen'"));
+
+        var (code, output, error) = LocalShell.Run($"sh '{app}/run.sh' 'it'\\''s' '$HOME' 'a b' ''");
+
+        Assert.True(code == 0, error);
+        Assert.Equal("[it's][$HOME][a b][]", output);
+    }
+
+    [Theory]
+    [InlineData(false, 0, null, 0)]
+    [InlineData(false, 7, null, 7)]
+    [InlineData(false, 1, "", 1)]
+    [InlineData(false, 255, null, 255)]
+    [InlineData(false, null, "TERM", 143)]
+    [InlineData(false, null, "KILL", 137)]
+    [InlineData(false, null, "SEGV", 139)]
+    [InlineData(false, null, "USR1", 144)]
+    [InlineData(false, null, "SIGUSR2", 145)]
+    [InlineData(false, 0, "TERM", 143)]
+    [InlineData(false, null, "NOSUCH", 255)]
+    [InlineData(false, null, null, 255)]
+    [InlineData(true, null, null, 130)]
+    [InlineData(true, 0, null, 130)]
+    [InlineData(true, null, "TERM", 130)]
+    [InlineData(true, 3, "KILL", 130)]
+    public void ExitCode_MapsStatusSignalAndUserStop(bool stoppedByUser, int? status, string? signal, int expected) =>
+        Assert.Equal(expected, Runner.ExitCode(stoppedByUser, status, signal));
+}
+
+public sealed class AppRunTests
+{
+    private const string App = "/tmp/qclr/apps/App-nanoclr";
+
+    private const string Exe = "/tmp/qclr/runtimes/nanoclr-x86_64-0123456789ab/nanoFramework.nanoCLR.test";
+
+    private static readonly AppRun run = new("4242", Exe, App);
+
+    [Fact]
+    public void Matches_SameExeAndAnArgumentInsideTheApp_IsTrue() =>
+        Assert.True(run.Matches(Exe, [Exe, App + "/mscorlib.pe", App + "/App.pe"]));
+
+    [Fact]
+    public void Matches_DifferentExe_IsFalse() =>
+        Assert.False(run.Matches("/proc/boot/sleep", ["sleep", App + "/App.pe"]));
+
+    [Fact]
+    public void Matches_ExeIsComparedExactly() =>
+        Assert.False(run.Matches(Exe + "2", [Exe, App + "/App.pe"]));
+
+    [Fact]
+    public void Matches_OnlyArgvZeroInsideTheApp_IsFalse() =>
+        Assert.False(run.Matches(Exe, [App + "/run.sh"]));
+
+    [Fact]
+    public void Matches_NoArguments_IsFalse() => Assert.False(run.Matches(Exe, []));
+
+    [Theory]
+    [InlineData(App)]
+    [InlineData(App + "2/App.pe")]
+    [InlineData("/tmp/qclr/apps/App-nanoclr-old/App.pe")]
+    [InlineData("/tmp/qclr/apps/Other-nanoclr/App.pe")]
+    [InlineData("x" + App + "/App.pe")]
+    public void Matches_ArgumentNotInsideTheAppFolder_IsFalse(string argument) =>
+        Assert.False(run.Matches(Exe, [Exe, argument]));
+
+    [Fact]
+    public void PathIn_IsRunPidInTheApp() => Assert.Equal(App + "/run.pid", AppRun.PathIn(App));
+}

@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Unit tests for src/QClr.Run (qclr-run, task 0011 step 5): everything that needs no QNX target. The integration
+       tests against a target are tools/qclr_run_test.py. xunit v3 test projects are executables. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>QClr.Run.Tests</RootNamespace>
+    <!-- dotnet test on the .NET 10 SDK runs VSTest unless global.json opts the repo into MTP ("test": {"runner":
+         "Microsoft.Testing.Platform"}), and Microsoft.Testing.Platform.MSBuild 2.5.2 fails VSTest for an MTP app
+         (https://aka.ms/dotnet-test-mtp-error). As a VSTest project, xunit.runner.visualstudio runs it; dotnet run
+         still runs the in-process xunit runner. Remove this if the repo adopts that global.json setting. -->
+    <IsTestingPlatformApplication>false</IsTestingPlatformApplication>
+  </PropertyGroup>
+
+  <!-- The packages below were vetted 2026-12-04 with their transitives (26 packages in all, including the SSH.NET set
+       through the project reference) and added by the user (CLAUDE.md "Adding a NuGet package"). -->
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\QClr.Run\QClr.Run.csproj" />
+  </ItemGroup>
+
+  <!-- Microsoft.Testing.Platform's telemetry extension (Microsoft.Testing.Extensions.Telemetry, ApplicationInsights)
+       registers itself through this build hook; removing it keeps test runs from sending telemetry for everyone who
+       builds the project, rather than relying on TESTINGPLATFORM_TELEMETRY_OPTOUT being set -->
+  <ItemGroup>
+    <TestingPlatformBuilderHook Remove="98058041-B5B6-4A75-9834-58E6DF796A22" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="xunit.v3" Version="4.0.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" />
+  </ItemGroup>
+
+</Project>

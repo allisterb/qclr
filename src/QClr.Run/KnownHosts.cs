@@ -138,8 +138,9 @@ public sealed class KnownHosts
         if (parts.Length != 4) return false;
         try
         {
+            // OpenSSH lowercases the host name before hashing it into known_hosts
             using var hmac = new HMACSHA1(Convert.FromBase64String(parts[2]));
-            return CryptographicOperations.FixedTimeEquals(hmac.ComputeHash(Encoding.ASCII.GetBytes(name)), Convert.FromBase64String(parts[3]));
+            return CryptographicOperations.FixedTimeEquals(hmac.ComputeHash(Encoding.ASCII.GetBytes(name.ToLowerInvariant())), Convert.FromBase64String(parts[3]));
         }
         catch (FormatException) { return false; }
     }

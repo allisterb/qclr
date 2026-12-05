@@ -1,0 +1,409 @@
+namespace QClr.Run.Tests;
+
+using System;
+using System.IO;
+using System.Linq;
+using System.Text.Json.Nodes;
+using Xunit;
+
+[Collection(EnvironmentCollection.Name)]
+public sealed class TargetStoreTests : IDisposable
+{
+    private readonly EnvironmentScope environment = new();
+
+    private readonly TempFolder temp = new();
+
+    private string FilePath => temp.Combine("QClr", "targets.json");
+
+    private static Target Pi(bool isDefault = false) =>
+        new("pi", "192.168.8.202", 22, "root", "~/.ssh/qflat_qnx_vm", null, "aarch64", "/tmp/qclr", isDefault);
+
+    private static Target Qemu(bool isDefault = false) =>
+        new("qemu", "qemu.local", 2222, "claude", "C:/keys/qemu", "C:/keys/known_hosts", "x86_64", "/data/qclr", isDefault);
+
+    public void Dispose()
+    {
+        temp.Dispose();
+        environment.Dispose();
+    }
+
+    [Fact]
+    public void Load_MissingFile_IsEmptyAndKeepsThePath()
+    {
+        var store = TargetStore.Load(FilePath);
+
+        Assert.Empty(store.Targets);
+        Assert.Equal(FilePath, store.Path);
+        Assert.False(File.Exists(FilePath));
+    }
+
+    [Fact]
+    public void Save_CreatesTheFolderAndTheFile()
+    {
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi());
+
+        store.Save();
+
+        Assert.True(File.Exists(FilePath));
+    }
+
+    [Fact]
+    public void PutSaveLoad_RoundTripsEveryField()
+    {
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi());
+        store.Put(Qemu(isDefault: true));
+        store.Save();
+
+        var reloaded = TargetStore.Load(FilePath);
+
+        Assert.Equal([Pi(), Qemu(isDefault: true)], reloaded.Targets);
+    }
+
+    [Fact]
+    public void Put_ExistingName_ReplacesInPlace()
+    {
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi());
+        store.Put(Qemu());
+
+        store.Put(Pi() with { Host = "pi4.local", Name = "PI" });
+
+        Assert.Equal(["PI", "qemu"], store.Targets.Select(t => t.Name));
+        Assert.Equal("pi4.local", store.Targets[0].Host);
+    }
+
+    [Fact]
+    public void Put_InvalidTarget_ThrowsAndAddsNothing()
+    {
+        var store = TargetStore.Load(FilePath);
+
+        Assert.Throws<ToolException>(() => store.Put(Pi() with { Arch = "mips" }));
+        Assert.Empty(store.Targets);
+    }
+
+    [Fact]
+    public void Put_DefaultTarget_ClearsTheOldDefault()
+    {
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi(isDefault: true));
+
+        store.Put(Qemu(isDefault: true));
+
+        Assert.Equal(["qemu"], store.Targets.Where(t => t.IsDefault).Select(t => t.Name));
+    }
+
+    [Fact]
+    public void Save_KeepsUnknownPropertiesAcrossARewrite()
+    {
+        temp.File(FilePath, """
+            {
+              "version": 1,
+              "extension": { "lastUsed": "pi" },
+              "targets": [
+                {
+                  "name": "pi", "host": "192.168.8.202", "port": 22, "user": "root", "identity": "~/.ssh/k",
+                  "arch": "aarch64", "root": "/tmp/qclr", "default": true,
+                  "debug": { "socket": "/tmp/nanoclr.sock", "localPort": 27000 }
+                }
+              ]
+            }
+            """);
+        var store = TargetStore.Load(FilePath);
+
+        store.Put(store.Find("pi")! with { Host = "pi4.local" });
+        store.Put(Qemu());
+        store.Save();
+
+        var json = JsonNode.Parse(File.ReadAllText(FilePath))!;
+        var pi = json["targets"]![0]!;
+        Assert.Equal("pi4.local", (string?)pi["host"]);
+        Assert.Equal("/tmp/nanoclr.sock", (string?)pi["debug"]!["socket"]);
+        Assert.Equal(27000, (int?)pi["debug"]!["localPort"]);
+        Assert.Equal("pi", (string?)json["extension"]!["lastUsed"]);
+        Assert.Equal(1, (int?)json["version"]);
+        Assert.Contains("\"localPort\": 27000", TargetStore.Load(FilePath).Describe("pi"));
+    }
+
+    [Fact]
+    public void Load_MissingOptionalFields_TakeTheDefaults()
+    {
+        temp.File(FilePath, """{ "targets": [ { "name": "pi", "host": "pi.local", "identity": "k" } ] }""");
+
+        var target = Assert.Single(TargetStore.Load(FilePath).Targets);
+
+        Assert.Equal(new Target("pi", "pi.local", 22, "root", "k", null, "x86_64", TargetStore.DefaultRoot, false), target);
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("")]
+    [InlineData("[]")]
+    [InlineData("""{ "version": 1 }""")]
+    [InlineData("""{ "targets": {} }""")]
+    public void Load_InvalidFile_ThrowsToolException(string content)
+    {
+        temp.File(FilePath, content);
+
+        Assert.Throws<ToolException>(() => TargetStore.Load(FilePath));
+    }
+
+    [Theory]
+    [InlineData("""{ "targets": [ 5 ] }""")]
+    [InlineData("""{ "targets": [ { "name": "pi", "port": "twenty-two" } ] }""")]
+    [InlineData("""{ "targets": [ { "name": 7 } ] }""")]
+    [InlineData("""{ "targets": [ { "name": "pi", "default": "yes" } ] }""")]
+    public void Targets_WhenAnEntryIsMalformed_ThrowsToolException(string content)
+    {
+        temp.File(FilePath, content);
+        var store = TargetStore.Load(FilePath);
+
+        Assert.Throws<ToolException>(() => store.Targets);
+    }
+
+    [Fact]
+    public void Find_IsCaseInsensitiveAndNullWhenMissing()
+    {
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi());
+
+        Assert.Equal("pi", store.Find("PI")?.Name);
+        Assert.Null(store.Find("qemu"));
+    }
+
+    [Fact]
+    public void Remove_DeletesOnlyThatTarget()
+    {
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi());
+        store.Put(Qemu());
+
+        Assert.True(store.Remove("Pi"));
+        Assert.False(store.Remove("pi"));
+        Assert.Equal(["qemu"], store.Targets.Select(t => t.Name));
+    }
+
+    [Fact]
+    public void SetDefault_MakesExactlyOneDefault()
+    {
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi(isDefault: true));
+        store.Put(Qemu());
+
+        store.SetDefault("QEMU");
+
+        Assert.Equal([false, true], store.Targets.Select(t => t.IsDefault));
+    }
+
+    [Fact]
+    public void SetDefault_UnknownName_ThrowsQclr1044()
+    {
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi());
+
+        Assert.Equal("QCLR1044", Assert.Throws<ToolException>(() => store.SetDefault("nope")).Code);
+    }
+
+    [Fact]
+    public void Describe_UnknownName_ThrowsQclr1044() =>
+        Assert.Equal("QCLR1044", Assert.Throws<ToolException>(() => TargetStore.Load(FilePath).Describe("nope")).Code);
+
+    [Fact]
+    public void Resolve_GivenName_WinsOverEnvironmentAndDefault()
+    {
+        var store = StoreWithPiDefaultAndQemu();
+        EnvironmentScope.Set("QCLR_TARGET", "pi");
+
+        Assert.Equal("qemu", store.Resolve("qemu").Name);
+    }
+
+    [Fact]
+    public void Resolve_NoName_UsesQclrTarget()
+    {
+        var store = StoreWithPiDefaultAndQemu();
+        EnvironmentScope.Set("QCLR_TARGET", "qemu");
+
+        Assert.Equal("qemu", store.Resolve(null).Name);
+        Assert.Equal("qemu", store.Resolve("").Name);
+    }
+
+    [Fact]
+    public void Resolve_NoNameAndEmptyQclrTarget_UsesTheDefault()
+    {
+        var store = StoreWithPiDefaultAndQemu();
+        EnvironmentScope.Set("QCLR_TARGET", "");
+
+        Assert.Equal("pi", store.Resolve(null).Name);
+    }
+
+    [Fact]
+    public void Resolve_NothingGivenAndNoDefault_ThrowsQclr1040()
+    {
+        var store = TargetStore.Load(FilePath);
+        store.Put(Qemu());
+
+        var e = Assert.Throws<ToolException>(() => store.Resolve(null));
+
+        Assert.Equal("QCLR1040", e.Code);
+        Assert.Contains(FilePath, e.Message);
+    }
+
+    [Fact]
+    public void Resolve_EmptyStore_ThrowsQclr1040() =>
+        Assert.Equal("QCLR1040", Assert.Throws<ToolException>(() => TargetStore.Load(FilePath).Resolve(null)).Code);
+
+    [Fact]
+    public void Resolve_UnknownName_ThrowsQclr1044()
+    {
+        var e = Assert.Throws<ToolException>(() => StoreWithPiDefaultAndQemu().Resolve("nope"));
+
+        Assert.Equal("QCLR1044", e.Code);
+        Assert.Contains("'nope'", e.Message);
+    }
+
+    [Fact]
+    public void Resolve_UnknownQclrTarget_ThrowsQclr1044RatherThanFallingBackToTheDefault()
+    {
+        var store = StoreWithPiDefaultAndQemu();
+        EnvironmentScope.Set("QCLR_TARGET", "gone");
+
+        Assert.Equal("QCLR1044", Assert.Throws<ToolException>(() => store.Resolve(null)).Code);
+    }
+
+    [Fact]
+    public void Resolve_InvalidEntryInFile_FailsValidation()
+    {
+        temp.File(FilePath, """{ "targets": [ { "name": "pi", "host": "pi.local", "identity": "k", "root": "relative" } ] }""");
+
+        var e = Assert.Throws<ToolException>(() => TargetStore.Load(FilePath).Resolve("pi"));
+
+        Assert.Contains("root", e.Message);
+    }
+
+    [Fact]
+    public void Save_LeavesNoTempFileBehind()
+    {
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi());
+        store.Save();
+        store.Put(Qemu());
+        store.Save();
+
+        Assert.Equal(["targets.json"], Directory.GetFiles(Path.GetDirectoryName(FilePath)!).Select(Path.GetFileName));
+        Assert.Equal(2, TargetStore.Load(FilePath).Targets.Count);
+    }
+
+    [Fact]
+    public void Save_ReplacesAnExistingFile()
+    {
+        temp.File(FilePath, """{ "targets": [] }""");
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi());
+
+        store.Save();
+
+        Assert.Single(TargetStore.Load(FilePath).Targets);
+    }
+
+    [Fact]
+    public void DefaultPath_HonoursQclrTargetsFile()
+    {
+        EnvironmentScope.Set("QCLR_TARGETS_FILE", FilePath);
+
+        Assert.Equal(FilePath, TargetStore.DefaultPath);
+        Assert.Equal(FilePath, TargetStore.Load().Path);
+    }
+
+    [Fact]
+    public void DefaultPath_WithoutOverride_IsThePerUserFile()
+    {
+        var expected = OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "QClr", "targets.json")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config/qclr/targets.json");
+
+        Assert.Equal(expected, TargetStore.DefaultPath);
+    }
+
+    [Theory]
+    [InlineData("~", "")]
+    [InlineData("~/.ssh/id", ".ssh/id")]
+    [InlineData("~\\keys\\id", "keys\\id")]
+    public void ExpandHome_ReplacesALeadingTilde(string path, string rest) =>
+        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), rest), TargetStore.ExpandHome(path));
+
+    [Theory]
+    [InlineData("/abs/id")]
+    [InlineData("C:/keys/id")]
+    [InlineData("~user/id")]
+    [InlineData("a~/b")]
+    public void ExpandHome_LeavesOtherPathsAlone(string path) => Assert.Equal(path, TargetStore.ExpandHome(path));
+
+    [Fact]
+    public void KnownHostsFile_DefaultsToTheUsersKnownHosts()
+    {
+        Assert.Equal(TargetStore.ExpandHome("~/.ssh/known_hosts"), Pi().KnownHostsFile);
+        Assert.Equal("C:/keys/known_hosts", Qemu().KnownHostsFile);
+        Assert.Equal(TargetStore.ExpandHome("~/.ssh/qflat_qnx_vm"), Pi().IdentityFile);
+    }
+
+    [Fact]
+    public void Validated_GoodTarget_ReturnsItself()
+    {
+        var pi = Pi();
+
+        Assert.Same(pi, pi.Validated());
+    }
+
+    [Theory]
+    [InlineData("name", "-pi", "target name")]
+    [InlineData("name", "my pi", "target name")]
+    [InlineData("name", "", "target name")]
+    [InlineData("host", "bad host", "not a host name")]
+    [InlineData("host", "", "not a host name")]
+    [InlineData("host", "pi;rm", "not a host name")]
+    [InlineData("port", "0", "port 0")]
+    [InlineData("port", "65536", "port 65536")]
+    [InlineData("user", "ro ot", "user")]
+    [InlineData("user", "-oProxyCommand=x", "user")]
+    [InlineData("arch", "arm", "architecture 'arm'")]
+    [InlineData("arch", "X86_64", "architecture")]
+    [InlineData("root", "tmp/qclr", "root")]
+    [InlineData("root", "/tmp/../etc", "root")]
+    [InlineData("root", "/tmp/qclr/", "root")]
+    [InlineData("identity", "", "no identity file")]
+    [InlineData("identity", "  ", "no identity file")]
+    public void Validated_BadField_ThrowsNamingIt(string field, string value, string expected)
+    {
+        var pi = Pi();
+        var bad = field switch
+        {
+            "name" => pi with { Name = value },
+            "host" => pi with { Host = value },
+            "port" => pi with { Port = int.Parse(value) },
+            "user" => pi with { User = value },
+            "arch" => pi with { Arch = value },
+            "root" => pi with { Root = value },
+            _ => pi with { Identity = value }
+        };
+
+        var e = Assert.Throws<ToolException>(() => bad.Validated());
+
+        Assert.Contains(expected, e.Message);
+    }
+
+    [Theory]
+    [InlineData("pi.local")]
+    [InlineData("192.168.8.202")]
+    [InlineData("::1")]
+    [InlineData("qnx-vm")]
+    public void Validated_HostNamesAndAddresses_Pass(string host) => (Pi() with { Host = host }).Validated();
+
+    private TargetStore StoreWithPiDefaultAndQemu()
+    {
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi(isDefault: true));
+        store.Put(Qemu());
+        return store;
+    }
+}

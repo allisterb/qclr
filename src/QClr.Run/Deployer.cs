@@ -67,7 +67,7 @@ public sealed class Deployer
         var name = $"{RemoteShell.Name(kind, "runtime")}-{RemoteShell.Name(arch, "architecture")}-{Manifest.RuntimeHash(files)}";
         var folder = RemoteShell.Join(RuntimesFolder, name);
         var q = RemoteShell.Quote(RuntimesFolder);
-        session.Checked($"mkdir -p {q} {RemoteShell.Quote(AppsFolder)} && for d in {q}/.*.part; do [ -e \"$d\" ] && rm -rf \"$d\"; done; true", "preparing the runtimes folder");
+        session.Checked($"mkdir -p {q} {RemoteShell.Quote(AppsFolder)} && {ClearParts(q, folders: true)}", "preparing the runtimes folder");
         // pruned on every run, not only before an upload: a folder moving back to a runtime that is already there
         // otherwise leaves its previous one behind with nothing referring to it
         Prune(keep: name, prefix: $"{kind}-{arch}-", replacing: forFolder);
@@ -106,8 +106,7 @@ public sealed class Deployer
     /// <summary>Records in <c>deployed</c> that <paramref name="folder"/> uses <paramref name="runtimeName"/>, replacing its old line.</summary>
     public void RecordDeployed(string runtimeName, string folder)
     {
-        var lines = Deployed().Where(d => d.Folder != folder).Append((Runtime: runtimeName, Folder: folder)).Select(d => $"{d.Runtime} {d.Folder}\n");
-        session.WriteText(DeployedFile, string.Concat(lines));
+        session.WriteText(DeployedFile, FormatDeployed(Deployed(), runtimeName, folder));
         session.Run("sync");
     }
 
@@ -117,7 +116,7 @@ public sealed class Deployer
     private string UploadFiles(string app, IReadOnlyList<DeployFile> files)
     {
         var q = RemoteShell.Quote(app);
-        session.Checked($"mkdir -p {q} && for f in {q}/.*.part; do [ -e \"$f\" ] && rm -f \"$f\"; done; true", "preparing the app folder");
+        session.Checked($"mkdir -p {q} && {ClearParts(q, folders: false)}", "preparing the app folder");
         var manifestPath = RemoteShell.Join(app, ManifestName);
         var (upload, delete) = Manifest.Diff(files, session.ReadText(manifestPath));
         MakeFolders(app, upload);
@@ -142,7 +141,8 @@ public sealed class Deployer
         var deleted = apps.Where(a => !live.Contains(RemoteShell.Join(AppsFolder, a))).ToList();
         foreach (var a in deleted) session.Checked($"rm -rf {RemoteShell.Quote(RemoteShell.Join(AppsFolder, a))}", $"deleting app {a}");
         var paths = deleted.Select(a => RemoteShell.Join(AppsFolder, a)).ToHashSet(StringComparer.Ordinal);
-        var lines = Deployed().Where(d => !paths.Contains(d.Folder)).Select(d => $"{d.Runtime} {d.Folder}\n");
+        // also the lines of deploy folders that no longer exist (a QClrDeployDir someone deleted)
+        var lines = LiveDeployed().Where(d => !paths.Contains(d.Folder)).Select(d => $"{d.Runtime} {d.Folder}\n");
         session.WriteText(DeployedFile, string.Concat(lines));
         session.Run("sync");
         return deleted;
@@ -157,18 +157,37 @@ public sealed class Deployer
                         .OfType<AppRun>().Where(r => r.IsLive(session)).ToList();
 
     /// <summary>The <c>deployed</c> file: one <c>runtime-name folder</c> line per deployed folder.</summary>
-    public IReadOnlyList<(string Runtime, string Folder)> Deployed() =>
-        (session.ReadText(DeployedFile) ?? "").Split('\n')
-            .Select(l => l.Trim().Split(' ', 2)).Where(p => p.Length == 2)
+    public IReadOnlyList<(string Runtime, string Folder)> Deployed() => ParseDeployed(session.ReadText(DeployedFile));
+
+    /// <summary>Parses a <c>deployed</c> file: one <c>runtime-name folder</c> line per folder; other lines are ignored.</summary>
+    public static IReadOnlyList<(string Runtime, string Folder)> ParseDeployed(string? text) =>
+        (text ?? "").Split('\n')
+            .Select(l => l.Trim().Split(' ', 2)).Where(p => p.Length == 2 && p[0].Length > 0 && p[1].Length > 0)
             .Select(p => (p[0], p[1])).ToList();
+
+    /// <summary>Rewrites <paramref name="deployed"/> with <paramref name="folder"/>'s line replaced (or added).</summary>
+    public static string FormatDeployed(IEnumerable<(string Runtime, string Folder)> deployed, string runtimeName, string folder) =>
+        string.Concat(deployed.Where(d => d.Folder != folder).Append((Runtime: runtimeName, Folder: folder)).Select(d => $"{d.Runtime} {d.Folder}\n"));
+
+    /// <summary>
+    /// The runtime folders to delete: those named <paramref name="prefix"/>…, other than <paramref name="keep"/>, that no
+    /// live run uses and no <c>deployed</c> line names, counting only lines whose folder still exists and not the line
+    /// of <paramref name="replacing"/>, the folder about to get a new runtime.
+    /// </summary>
+    public static IReadOnlyList<string> PruneCandidates(IEnumerable<string> runtimes, IEnumerable<(string Runtime, string Folder)> deployed,
+                                                         IReadOnlySet<string> existingFolders, IEnumerable<string> liveRuntimes,
+                                                         string? keep, string prefix, string? replacing)
+    {
+        var referenced = deployed.Where(d => existingFolders.Contains(d.Folder) && d.Folder != replacing).Select(d => d.Runtime)
+                                 .Concat(liveRuntimes).ToHashSet(StringComparer.Ordinal);
+        return runtimes.Where(n => n.StartsWith(prefix, StringComparison.Ordinal) && n != keep && !referenced.Contains(n)).ToList();
+    }
 
     private IReadOnlyList<string> Prune(string? keep, string prefix, string? replacing)
     {
-        var referenced = Deployed().Where(d => d.Folder != replacing).Select(d => d.Runtime)
-            .Concat(LiveRuns().Select(r => RuntimeOf(r.Exe)).OfType<string>())
-            .ToHashSet(StringComparer.Ordinal);
-        var deleted = List(RuntimesFolder)
-            .Where(n => n.StartsWith(prefix, StringComparison.Ordinal) && n != keep && !referenced.Contains(n)).ToList();
+        var all = Deployed();
+        var deleted = PruneCandidates(List(RuntimesFolder), all, ExistingFolders(all), LiveRuns().Select(r => RuntimeOf(r.Exe)).OfType<string>(),
+                                      keep, prefix, replacing);
         foreach (var n in deleted)
         {
             session.Checked($"rm -rf {RemoteShell.Quote(RemoteShell.Join(RuntimesFolder, n))}", $"deleting runtime {n}");
@@ -177,6 +196,46 @@ public sealed class Deployer
         if (deleted.Count > 0) session.Run("sync");
         return deleted;
     }
+
+    // The deployed lines whose folder still exists: a deleted QClrDeployDir no longer keeps its runtime
+    private IReadOnlyList<(string Runtime, string Folder)> LiveDeployed()
+    {
+        var all = Deployed();
+        var existing = ExistingFolders(all);
+        return all.Where(d => existing.Contains(d.Folder)).ToList();
+    }
+
+    // Which of the deployed folders exist on the target. Checked: a failed command must not read as "every folder is
+    // gone", which would prune deployed apps' runtimes.
+    private IReadOnlySet<string> ExistingFolders(IEnumerable<(string Runtime, string Folder)> deployed)
+    {
+        var folders = deployed.Select(d => d.Folder).Where(RemoteShell.IsAbsolutePath).Distinct().ToList();
+        return folders.Count == 0 ? new HashSet<string>()
+            : session.Checked($"for d in {RemoteShell.QuoteAll(folders)}; do [ -d \"$d\" ] && echo \"$d\"; done; true", "checking the deployed folders")
+                     .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Shell text that deletes the leftover <c>.part</c> files (and, with <paramref name="folders"/>, the runtime
+    /// <c>.part</c> folders) in <paramref name="quotedFolder"/>, truncating every file first. Only the tool's own names
+    /// match, <c>.&lt;name&gt;.&lt;32 hex&gt;.part</c>, so a user's own <c>.x.part</c> in a QClrDeployDir is left alone.
+    /// The SFTP connection of a killed tool sometimes outlives it (measured on the QEMU guest, 2026-12-04, in about half
+    /// the runs), and its sftp-server keeps the file open; deleting an open file doesn't free its blocks, truncating it
+    /// does. A symlink is removed, never followed; a file that can't be truncated is still deleted.
+    /// </summary>
+    public static string ClearParts(string quotedFolder, bool folders) =>
+        "qclr_trunc() { for qclr_t in \"$1\"/* \"$1\"/.[!.]* \"$1\"/..?*; do [ -L \"$qclr_t\" ] && continue; " +
+        "if [ -d \"$qclr_t\" ]; then (qclr_trunc \"$qclr_t\"); elif [ -f \"$qclr_t\" ]; then { true > \"$qclr_t\"; } 2>/dev/null; fi; done; }; " +
+        // in an app folder, a .part sits beside its file, in subfolders too (de/, data/): every real subfolder is visited
+        "qclr_clear() { " +
+        $"for qclr_p in \"$1\"/.*.{string.Concat(Enumerable.Repeat("[0-9a-f]", 32))}.part; do " +
+        "if [ -L \"$qclr_p\" ]; then rm -f \"$qclr_p\"; continue; fi; " +
+        (folders ? "if [ -d \"$qclr_p\" ]; then qclr_trunc \"$qclr_p\"; elif [ -f \"$qclr_p\" ]; then { true > \"$qclr_p\"; } 2>/dev/null; else continue; fi; "
+                 : "[ -f \"$qclr_p\" ] || continue; { true > \"$qclr_p\"; } 2>/dev/null; ") +
+        "rm -rf \"$qclr_p\"; done; " +
+        (folders ? "" : "for qclr_s in \"$1\"/* \"$1\"/.[!.]* \"$1\"/..?*; do [ -d \"$qclr_s\" ] && [ ! -L \"$qclr_s\" ] && (qclr_clear \"$qclr_s\"); done; ") +
+        "}; " +
+        $"qclr_clear {quotedFolder}; true";
 
     // A failed upload says how full the target is (the QEMU guest's /tmp is 61 MB)
     private ToolException UploadFailed(Exception e)

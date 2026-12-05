@@ -1,0 +1,1589 @@
+"""Integration test of qclr-run and QClr.Sdk's run and deploy (task 0011 step 5) against one QNX target over SSH.
+
+Usage: python -I tools/qclr_run_test.py --host HOST --known-hosts FILE [--identity KEY] [--interpreter DIR]
+                                        [--mono-runtime DIR] [--corelib DIR] [--mdp DIR] [--work DIR]
+
+  --host           the target (logged in as root); --known-hosts pins its host key (never modified: the test copies it)
+  --identity       SSH key (default ~/.ssh/qflat_qnx_vm)
+  --interpreter    posix nanoCLR build folder, {arch} = the target's (default the repo's
+                   ext/nf-interpreter/build/posix-qnx-{arch}-ipc); also the manifest packed into the SDK
+  --mono-runtime   a runtime-only Mono stage (mono_qnx_run.py --runtime-only --libs-pack ...; {arch} allowed). Without
+                   it, or when the target's /tmp lacks room for it, the Mono checks are reported as skipped
+  --corelib        mscorlib.dll/.pe/.pdbx for the test CoreLibrary package (default nf_corelib_build.py's output)
+  --mdp            the .NET 10 MetadataProcessor build packed into the SDK (as qclr_sdk_test.py)
+  --work           local scratch folder outside the repository (default %TEMP%\\qclr-runtest); emptied first, only if
+                   this tool made it
+
+Windows only: it stops runs with CTRL_BREAK_EVENT and kills tools with taskkill.
+
+Setup, in --work: packs src/QClr.Sdk (which publishes src/QClr.Run into it) at 0.1.0-runtest.<timestamp> into a feed
+of its own with a CoreLibrary-like package from --corelib, extracts the packed qclr-run (the CLI checks run the same
+binary the SDK runs), and builds the fixture apps once with that SDK: Ticker (4 ticks 100 ms apart), LongTicker (120
+ticks 500 ms apart), Sleeper (silent for 60 s), Decoy (silent for 30 min), Multi (netnano1.0;net10.0), MonoApp and
+Lib (net10.0); QLib (a netnano1.0 library) is left unbuilt. It writes a targets file of its own (QCLR_TARGETS_FILE),
+and a copy of --known-hosts for target add to append to.
+
+On the target it uses only /tmp/qclr-runtest (the target's root) and /tmp/qclr-runtest-<name> folders beside it;
+both are deleted at the start if a run left them, and at the end (qclr-run clean --all, then rm -rf and sync). Other
+folders, such as /tmp/qclr-vsdbg, /tmp/qclr-mono and /tmp/qclr-check, are never touched. Processes are stopped only
+by the PIDs this test started, or with qnx_procs.kill_from over its own folders. A decoy nanoCLR runner (the
+program name nf_qnx_debug.py runs, from /tmp/qclr-runtest-decoy) runs through the whole test and must survive it.
+
+Checks, one "[RUN] check <section>/<name>: ok|FAIL ...|skipped ..." line each:
+  targets/   add-known (a key known_hosts lists), add-unknown (refused, fingerprint printed), add-wrong-key (a
+             --host-key that doesn't match), add-pinned (a matching --host-key is accepted and appended), list (the
+             default marked)
+  hostkeys/  changed, revoked, unknown-host: run refuses each before anything is created on the target
+  runs/      first-upload (runtime and 3 of 3 files), filtered (Ticker's lines only, nothing on stderr), rerun (0 of 3
+             uploaded, runtime already there), live-output (ticks 500 ms apart: the first gap within 50 ms, since
+             qclr-run copies output before its start-up bookkeeping, the later ones within 100 ms), ctrl-break (130,
+             the program gone within 1 s), replace (a newer run stops the older, started first; the older exits 143),
+             killed-chatty (a killed tool's ticking program dies), killed-silent (a killed tool's
+             silent program is left, and the next run stops it), reused-pid (a sleep whose PID run.pid names survives)
+  locks/     stale-dead (a dead holder is taken over), stale-recycled (a holder PID that now runs sleep), live-wait (a
+             lock held from an open ssh connection makes a run wait about 60 s, then fail naming it), holder-gone (once
+             that connection drops the next run takes over at once), contention (two runs both wait on a held lock,
+             then both run when it is released), same-app (two runs of one app waiting on a held lock, released
+             together: whichever gets it first is replaced by the other and exits 143), unlock
+  errors/    qclr-run's own: args-nanoclr and env-name (QCLR1043), no-interpreter (QCLR1042), unknown-target (QCLR1044),
+             no-target (QCLR1040)
+  roots/     symlink, group-writable, other-owner (refused, nothing written), unmarked (a non-empty folder without
+             .qclr-root is refused even by clean, its file untouched), slash ('/')
+  updates/   changed-file (one file uploaded over the old), out-of-space (a filler leaves too little room: the upload
+             fails with the target's df), killed-upload (a tool killed while uploading a 12 MiB runtime; the rerun
+             takes the stale lock over without waiting and ends with that runtime whole; .part files still held open,
+             by a planted sleep and by the killed tool's sftp-server if it outlived its connection, are truncated, so
+             /tmp's free space comes back within 256 KiB), prune-back (back to the real build: the padded runtime is
+             deleted)
+  sdk/       run (dotnet run -p:QClrTarget), rsp-env (a QClrRunEnvironment value with ';', '$' and quotes, verbatim),
+             verbose, deploy (QClrDeploy; run.sh runs the app), run-sh-env, deployed-once (a redeploy keeps one line),
+             clean-runtimes (keeps the deployed app's runtime, deletes an unused one), deploy-dir (QClrDeployDir with
+             -f), deploy-dir-user-part (in that folder a redeploy clears only qclr-run's own .<name>.<32 hex>.part
+             leftovers, at the top and in a data/ subfolder: a user's .mine.part folder and .notes.part file stay
+             untouched, a tool-form leftover that is a symlink to a file outside is removed without touching that
+             file, and a symlinked subfolder isn't followed), deploy-dir-inside (refused,
+             nothing created), redeploy-interpreter (run.sh and deployed move to the new runtime, unused ones
+             pruned), run-rewrites-deployed, multi-nano (-f netnano1.0), run-local (QClrRunLocal on net10.0 runs on
+             this PC), changed-source (a one-line change uploads only the files that changed)
+  sdk-errors/ args (QCLR1043), unknown-target (QCLR1044), run-local-nano (QCLR1041), no-run-tool (QCLR1047),
+             no-interpreter (QCLR1042), deploy-error (QCLR1044 alone: no MSB3073 or QCLR1045), deploy-dir-multi
+             (QCLR1046), env-include (NAME=value, QCLR1043), deploy-library (QCLR1048 before building), no-mono-runtime
+             and mono-runtime-unset (QCLR1042)
+  mono/      run (arguments with space, '$' and quotes; environment; content file; first upload), stderr, cwd, rerun,
+             search-paths (LD_LIBRARY_PATH and MONO_PATH joined), exit-code, exception (1, text on stderr), ctrl-break,
+             killed-silent, deploy-run-sh (run.sh passes its arguments), multi-alternate (both legs in their own
+             folders; alternating -f uploads nothing), runtime-change (a redeploy with another Mono runtime: one
+             deployed line, the old runtime pruned)
+  hygiene/   decoy (the unrelated runner survived), nothing-left (no process of the test's left: no program run from
+             its folders, no sftp-server holding a file there, and no sftp-server or sshd-session that a killed tool
+             left still running), deploy-dir-gone (a
+             QClrDeployDir app on a runtime of its own whose folder is then deleted: clean --runtimes prunes that
+             runtime and keeps the one live apps use, clean --apps drops its deployed line and keeps the live deploy
+             folder's), clean-all (the last deploy folder deleted too: clean --all leaves no runtime and no deployed
+             line)
+
+"[RUN] measure" lines give figures behind the checks: runs/first-line-delay (500 ms less the first tick gap),
+updates/killed-upload-sftp-left (whether the killed tool's sftp-server outlived its connection, holding its .part file
+open; the test ends it after the rerun) and updates/killed-upload-space (free space after the rerun and expected).
+
+Every command's output is saved under --work/logs. Exits 0 only if no check failed and every expected check passed or
+was skipped (the Mono checks only).
+"""
+import argparse, json, os, re, shlex, shutil, signal, stat, subprocess, sys, tempfile, threading, time, uuid, zipfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # no tools/__pycache__ from the imports below
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script's folder off sys.path
+import qclr_sdk_test as sdk  # noqa: E402  (its package and project helpers)
+import qnx_procs  # noqa: E402  (stops only this test's own processes on the target)
+
+REPO = sdk.REPO
+DEFAULT_INTERPRETER = REPO / "ext" / "nf-interpreter" / "build" / "posix-qnx-{arch}-ipc"
+DEFAULT_IDENTITY = Path.home() / ".ssh" / "qflat_qnx_vm"
+DEFAULT_WORK = Path(tempfile.gettempdir()) / "qclr-runtest"
+MARKER_FILE = ".qclr-runtest"  # --work is emptied only when it holds this (or is empty)
+NANO, NET = sdk.NANO, sdk.NET
+RUNNER, MONO = "nanoFramework.nanoCLR.test", "mono-sgen"
+TARGET = "runtest"
+ROOT = "/tmp/qclr-runtest"
+SIBLINGS = ("bin", "decoy", "link", "linked", "gw", "own", "full", "dd", "dd2", "dd3", "victim", "fill")  # /tmp/qclr-runtest-<name>
+ENV_NAME, ENV_VALUE = "QCLR_GREETING", "semi;colon $HOME 'quoted'"
+PADDING = 12 * 1024 * 1024  # appended to the runner for the out-of-space and killed-upload checks
+NANO_ROOM = 20 * 1024  # KiB the nanoCLR checks need on the target's /tmp (the padded runtime, a 4 MiB held file)
+SPACE_MARGIN = 256  # KiB: free space "back where it was" after the killed upload's rerun
+FIRST_GAP_TOLERANCE = 50  # ms around 500 for the first tick gap (the later ones get 100)
+# KiB of the test's own beside the Mono runtime while the Mono checks run: one nanoCLR runtime (about 0.9 MiB), the
+# decoy's copy of it, and the app folders
+MONO_MARGIN = 3 * 1024
+SECTIONS = {"targets": 5, "hostkeys": 3, "runs": 9, "locks": 7, "errors": 5, "roots": 5, "updates": 4, "sdk": 15,
+            "sdk-errors": 11, "mono": 12, "hygiene": 4}
+EXPECTED = sum(SECTIONS.values())  # 80
+STARTED = re.compile(r"started pid (\d+)")
+DF_LINE = re.compile(r"\s\d+\s+\d+\s+\d+\s+\d+%")
+DEPLOYED = re.compile(r"deployed (\S+) to [^:\s]+:(\S+); start it there with (\S+)")
+
+META_ITEM = sdk.pkg(sdk.META_PKG)
+TICKER_CS = """using System.Diagnostics;
+using System.Threading;
+
+namespace Ticker
+{
+    public static class Program
+    {
+        public static void Main()
+        {
+            for (var i = 1; i <= 4; i++)
+            {
+                Debug.WriteLine("tick " + i);
+                Thread.Sleep(100);
+            }
+            Debug.WriteLine("ticker done");
+        }
+    }
+}
+"""
+TICKER_LINES = ["tick 1", "tick 2", "tick 3", "tick 4", "ticker done"]
+LONG_TICKER_CS = TICKER_CS.replace("Ticker", "LongTicker").replace("i <= 4", "i <= 120") \
+    .replace("Sleep(100)", "Sleep(500)").replace("ticker done", "long ticker done")
+SLEEPER_CS = """using System.Threading;
+
+namespace %s
+{
+    // Silent: a program that never writes doesn't die when its SSH channel closes
+    public static class Program
+    {
+        public static void Main() => Thread.Sleep(%d);
+    }
+}
+"""
+MULTI_CS = """namespace Multi
+{
+    public static class Program
+    {
+#if NETNANOFRAMEWORK
+        public static void Main() => System.Diagnostics.Debug.WriteLine("multi on nanoCLR");
+#else
+        public static void Main() => System.Console.WriteLine("multi on Mono");
+#endif
+    }
+}
+"""
+QLIB_CS = "namespace QLib { public static class L { public static int X => 1; } }\n"
+LIB_CS = 'namespace Lib { public static class Greeter { public static string Greet(string s) => "hello " + s; } }\n'
+MONO_APP_CS = """using System;
+using System.IO;
+using System.Threading;
+
+public static class Program
+{
+    public static int Main(string[] args)
+    {
+        if (args.Length > 0 && args[0] == "sleep") { Thread.Sleep(60000); return 0; }
+        if (args.Length > 0 && args[0] == "tick") { for (var i = 1; i <= 120; i++) { Console.WriteLine("tick " + i); Thread.Sleep(500); } return 0; }
+        if (args.Length > 0 && args[0] == "throw") throw new InvalidOperationException("boom from Mono");
+        if (args.Length > 1 && args[0] == "exit") return int.Parse(args[1]);
+        if (args.Length > 0 && args[0] == "paths")
+        {
+            Console.WriteLine("LD_LIBRARY_PATH=" + Environment.GetEnvironmentVariable("LD_LIBRARY_PATH"));
+            Console.WriteLine("MONO_PATH=" + Environment.GetEnvironmentVariable("MONO_PATH"));
+            return 0;
+        }
+        Console.WriteLine(Lib.Greeter.Greet("mono"));
+        Console.WriteLine("args: " + string.Join("|", args));
+        Console.WriteLine("env: " + Environment.GetEnvironmentVariable("QCLR_GREETING"));
+        Console.WriteLine("settings: " + File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "data", "settings.txt")));
+        Console.WriteLine("cwd: " + Directory.GetCurrentDirectory());
+        Console.Error.WriteLine("to stderr");
+        return 0;
+    }
+}
+"""
+MONO_ARGS = ["a", "b c", "d$e", "f'g"]
+EXTRA_LIBS = "/data/extra-libs"
+
+
+def fail(msg):
+    sys.exit(f"qclr_run_test: {msg}")
+
+
+def sh_quote(s):
+    """Single-quoted for QNX's sh, as qclr-run quotes ('\\'' for ')."""
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+class Checks:
+    def __init__(self):
+        self.results = []  # (section, name, "ok" | "fail" | "skip")
+
+    def __call__(self, name, problems):
+        ok = not problems
+        self.results.append((name.split("/")[0], name, "ok" if ok else "fail"))
+        print(f"[RUN] check {name}: " + ("ok" if ok else "FAIL " + "; ".join(problems)), flush=True)
+        return ok
+
+    def skip(self, name, why):
+        self.results.append((name.split("/")[0], name, "skip"))
+        print(f"[RUN] check {name}: skipped ({why})", flush=True)
+
+    def count(self, status, section=None):
+        return sum(s == status and (section is None or sec == section) for sec, _, s in self.results)
+
+
+class Result:
+    def __init__(self, rc, out, err, log, seconds):
+        self.rc, self.out, self.err, self.log, self.seconds = rc, out, err, log, seconds
+
+    @property
+    def text(self):
+        return self.out + self.err
+
+    @property
+    def lines(self):
+        return self.out.splitlines()
+
+    def brief(self, n=400):
+        return f"exit {self.rc}, {self.seconds:.1f}s, stdout {self.out[-n:]!r}, stderr {self.err[-n:]!r} (log {self.log})"
+
+
+class Live:
+    """A started process whose stdout and stderr lines are collected, with their arrival times, as they come."""
+
+    def __init__(self, ctx, label, args, cwd=None, stdin=subprocess.DEVNULL):
+        self.ctx, self.args, self.log = ctx, args, ctx.next_log(label)
+        self.started = time.monotonic()
+        self.p = subprocess.Popen(args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd,
+                                  env=ctx.env, text=True, encoding="utf-8", errors="replace",
+                                  creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        self.lines = {"out": [], "err": []}
+        self.cond = threading.Condition()
+        self.threads = [threading.Thread(target=self._read, args=(k, s), daemon=True)
+                        for k, s in (("out", self.p.stdout), ("err", self.p.stderr))]
+        for t in self.threads:
+            t.start()
+        self.rc = None
+        ctx.live.append(self)
+
+    def _read(self, key, stream):
+        for line in iter(stream.readline, ""):
+            with self.cond:
+                self.lines[key].append((time.monotonic(), line.rstrip("\r\n")))
+                self.cond.notify_all()
+
+    def text(self, key):
+        with self.cond:
+            return "\n".join(l for _, l in self.lines[key])
+
+    def wait_for(self, pattern, key="err", timeout=60):
+        """The first match of pattern in a line of key, waiting up to timeout; None if none came (or the process
+        ended without one)."""
+        rx = re.compile(pattern)
+
+        def found():
+            return next((m for _, l in self.lines[key] if (m := rx.search(l))), None)
+        deadline = time.monotonic() + timeout
+        with self.cond:
+            while (m := found()) is None and time.monotonic() < deadline:
+                if self.p.poll() is not None and not any(t.is_alive() for t in self.threads):
+                    return None
+                self.cond.wait(0.2)
+            return m
+
+    def send(self, text):
+        """Writes text as UTF-8 bytes: a text-mode pipe would turn '\\n' into '\\r\\n' on Windows."""
+        self.p.stdin.buffer.write(text.encode("utf-8"))
+        self.p.stdin.buffer.flush()
+
+    def brk(self):
+        self.p.send_signal(signal.CTRL_BREAK_EVENT)
+
+    def kill(self):
+        """Kills the process and its children (dotnet run starts qclr-run as a child)."""
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.p.pid)], capture_output=True)
+        self.p.wait(30)
+
+    def finish(self, timeout=120):
+        """Waits for the exit (killing the process after timeout) and returns the exit code."""
+        try:
+            self.rc = self.p.wait(timeout)
+        except subprocess.TimeoutExpired:
+            self.kill()
+            self.rc = None
+        self.ended = time.monotonic()
+        for t in self.threads:
+            t.join(10)
+        self.log.write_text(subprocess.list2cmdline(self.args) + f"\n[exit {self.rc}]\n\n[stdout]\n" + self.text("out")
+                            + "\n\n[stderr]\n" + self.text("err") + "\n", encoding="utf-8")
+        if self in self.ctx.live:
+            self.ctx.live.remove(self)
+        return self.rc
+
+    def brief(self, n=300):
+        return f"exit {self.rc}, stdout {self.text('out')[-n:]!r}, stderr {self.text('err')[-n:]!r} (log {self.log})"
+
+
+class Remote:
+    """ssh to the target as root, with the host key pinned by --known-hosts."""
+
+    def __init__(self, a):
+        self.base = ["ssh", "-i", str(a.identity), "-o", "IdentitiesOnly=yes", "-o",
+                     f"UserKnownHostsFile={a.known_hosts.as_posix()}", "-o", "StrictHostKeyChecking=yes", "-o",
+                     "BatchMode=yes", "-o", "ConnectTimeout=10", "root" + "@" + a.host]
+
+    def run(self, cmd, timeout=120, data=None):
+        r = subprocess.run(self.base + [cmd], capture_output=True, timeout=timeout, input=data,
+                           stdin=subprocess.DEVNULL if data is None else None)
+        return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+
+    def out(self, cmd, timeout=120):
+        return self.run(cmd, timeout)[1]
+
+    def put(self, local, remote):
+        rc, _, err = self.run(f"cat > {shlex.quote(remote)}", data=Path(local).read_bytes())
+        if rc:
+            fail(f"copying {local} to the target's {remote} failed: {err.strip()}")
+
+    def put_text(self, remote, text, folders=()):
+        """Writes text to a remote file exactly (bytes, no newline translation), making folders first."""
+        mk = f"mkdir -p {' '.join(map(shlex.quote, folders))} && " if folders else ""
+        rc, _, err = self.run(f"{mk}cat > {shlex.quote(remote)}", data=text.encode("utf-8"))
+        if rc:
+            raise RuntimeError(f"writing the target's {remote} failed: {err.strip()}")
+
+    def alive(self, pid):
+        return self.out(f"kill -0 {pid} 2>/dev/null && echo yes").strip() == "yes"
+
+    def gone_within(self, pid, seconds):
+        deadline = time.monotonic() + seconds
+        while self.alive(pid):
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.3)
+        return True
+
+
+class Context:
+    def __init__(self, a, work):
+        self.a, self.work = a, work
+        self.logs, self.feed, self.projects = work / "logs", work / "feed", work / "projects"
+        self.targets, self.known = work / "targets.json", work / "known_hosts"
+        english = {"DOTNET_CLI_UI_LANGUAGE": "en", "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1",
+                   "MSBUILDDISABLENODEREUSE": "1"}
+        self.pack_env = {**os.environ, **english}  # the pack uses the repo's own NuGet settings, as qclr_sdk_test.py
+        self.env = {**{k: v for k, v in os.environ.items()
+                       if k not in ("CI", "TF_BUILD", "GITHUB_ACTIONS", "QCLR_TARGET", "QCLR_TARGETS_FILE")},
+                    **english, "NUGET_PACKAGES": str(work / "packages"), "QCLR_TARGETS_FILE": str(self.targets)}
+        self.remote = Remote(a)
+        self.runs, self.live = 0, []
+        self.tool = self.version = self.arch = self.tmp_phys = self.phys = None
+        self.interpreter = str(a.interpreter)  # may hold {arch}
+        self.real = self.padded_name = None  # the runtime folder names of the real and padded interpreter builds
+        self.fake = self.padded = None  # interpreter folder patterns: one byte and PADDING bytes added to the runner
+        self.ticker_folder = None  # where QClrDeploy put Ticker
+        self.decoy_pid = None
+        self.strays = []  # (sftp-server, sshd-session monitor) a killed tool left, ended by the test
+        self.mono_skip = None  # why the Mono checks are skipped, or None
+
+    def next_log(self, label):
+        self.runs += 1
+        return self.logs / f"{self.runs:03d}-{label}.txt"
+
+    def run(self, label, args, cwd=None, env=None, timeout=600):
+        log = self.next_log(label)
+        t0 = time.monotonic()
+        try:
+            r = subprocess.run(args, cwd=cwd, env=env or self.env, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+            rc, out, err = r.returncode, r.stdout, r.stderr
+        except subprocess.TimeoutExpired as e:
+            rc, out, err = None, str(e.stdout or ""), str(e.stderr or "") + f"\n[timed out after {timeout}s]"
+        log.write_text(subprocess.list2cmdline(args) + f"\n[exit {rc}]\n\n[stdout]\n{out}\n\n[stderr]\n{err}\n",
+                       encoding="utf-8")
+        return Result(rc, out, err, log, time.monotonic() - t0)
+
+    def qclr(self, label, *args, env=None, timeout=300):
+        return self.run(label, ["dotnet", str(self.tool), *args], env=env, timeout=timeout)
+
+    def qclr_live(self, label, *args):
+        return Live(self, label, ["dotnet", str(self.tool), *args])
+
+    def dotnet(self, label, *args, timeout=600):
+        return self.run(label, ["dotnet", *args], cwd=self.projects, timeout=timeout)
+
+    def dotnet_live(self, label, *args):
+        return Live(self, label, ["dotnet", *args], cwd=self.projects)
+
+    def held(self, label, cmd):
+        """An ssh command kept open, with a pipe to its stdin."""
+        return Live(self, label, self.remote.base + [cmd], stdin=subprocess.PIPE)
+
+    # --- the target -------------------------------------------------------------------------------------------------
+
+    def ls(self, folder, hidden=False):
+        return set(self.remote.out(f"ls {'-a ' if hidden else ''}{folder} 2>/dev/null").split()) - {".", ".."}
+
+    def runtimes(self, hidden=False):
+        return self.ls(f"{self.phys}/runtimes", hidden)
+
+    def deployed(self):
+        """[(runtime name, folder)] from the root's deployed file."""
+        return [tuple(l.split(" ", 1)) for l in self.remote.out(f"cat {self.phys}/deployed 2>/dev/null").splitlines()
+                if " " in l.strip()]
+
+    def ours(self):
+        """'pid exe' of every process run from the root or the test's bin folder (not the decoy, which must live)."""
+        roots = [f"{p}/qclr-runtest{s}/*" for p in ("/tmp", self.tmp_phys) for s in ("", "-bin")]
+        return self.remote.out(r"""for f in /proc/[0-9]*/exefile; do p=${f#/proc/}; p=${p%/exefile}
+[ "$p" = "$$" ] && continue
+e=$(tr -d '\000' < "$f" 2>/dev/null) || continue
+case "$e" in """ + "|".join(roots) + r""") echo "$p $e";; esac
+done; true""").strip()
+
+    def leftovers(self):
+        """A problem if any process of the test's is still running."""
+        left = self.ours()
+        return [f"still running on the target: {left!r}"] if left else []
+
+    def start_sleep(self, seconds=300):
+        """Starts the test's own copy of sleep (toybox: the copy keeps the name) and returns its PID."""
+        pid = self.remote.out(f"{ROOT}-bin/sleep {seconds} </dev/null >/dev/null 2>&1 & echo $!").strip()
+        if not pid.isdigit():
+            raise RuntimeError(f"could not start {ROOT}-bin/sleep: {pid!r}")
+        return pid
+
+    def dead_pid(self):
+        """The PID of a process that has exited."""
+        return self.remote.out("sh -c 'echo $$'").strip()
+
+    def make_lock(self, holder, exe_cmd="echo /system/bin/sshd-session"):
+        lock = f"{self.phys}/.lock"
+        rc, out, err = self.remote.run(f"mkdir -m 700 {lock} && echo {holder} > {lock}/holder && "
+                                       f"date +%s > {lock}/time && {exe_cmd} > {lock}/exe")
+        if rc:
+            raise RuntimeError(f"could not make a lock: {(out + err).strip()}")
+
+    def lock_exists(self):
+        return self.remote.out(f"[ -e {self.phys}/.lock ] && echo yes").strip() == "yes"
+
+    def hold_lock(self, label):
+        """Holds the target lock from an open ssh connection, as qclr-run does: its sshd-session ($PPID) is the
+        holder. Writing 'release' releases it; killing the connection leaves it stale."""
+        lock, gone = f"{self.phys}/.lock", f"{self.phys}/.lock-gone.runtest$$"
+        h = self.held(label, f"""mkdir -m 700 {lock} || {{ echo busy; exit 1; }}
+echo $PPID > {lock}/holder; date +%s > {lock}/time; cat /proc/$PPID/exefile > {lock}/exe
+echo "held $PPID"
+if read x && [ "$x" = release ]; then mv {lock} {gone} && rm -rf {gone}; echo released; fi""")
+        m = h.wait_for(r"^held (\d+)$", "out", 30)
+        if not m:
+            h.kill()
+            h.finish()
+            raise RuntimeError(f"could not hold the lock: {h.brief()}")
+        return h, m[1]
+
+    def sftp_holding(self, folder, prefix=False):
+        """[(sftp-server pid, its connection's sshd-session monitor pid)] for each sftp-server with a file in folder (a
+        physical path; with prefix, any path starting with it) open."""
+        out = self.remote.out(f"""pidin -F '%a %e %n' | while read p pp n; do
+case "$n" in */sftp-server) pidin -p $p fds 2>/dev/null | grep -q -F {shlex.quote(folder + ('' if prefix else '/'))} || continue
+m=$(pidin -p $pp -F '%e' | tail -1); echo "$p $(echo $m)";; esac; done; true""")
+        return [tuple(l.split()) for l in out.splitlines() if len(l.split()) == 2]
+
+    def end_strays(self, strays):
+        """Ends a killed tool's leftover sftp-server and its sshd-session monitor, only while the server's PID still
+        runs sftp-server with the recorded monitor as its grandparent, and the monitor still runs sshd-session (PIDs
+        are reused): nothing is signalled before both checks."""
+        for sftp, monitor in strays:
+            # pidin pads its columns with spaces: echo $s trims them
+            self.remote.run(f"""s=$(pidin -p {sftp} -F '%e %n' | tail -1); s=$(echo $s)
+case "$s" in *sftp-server) ;; *) exit 0;; esac
+c=${{s%% *}}; m=$(pidin -p $c -F '%e' | tail -1); m=$(echo $m)
+[ "$m" = {monitor} ] || exit 0
+kill -TERM {sftp}
+case "$(pidin -p {monitor} -F '%n' | tail -1)" in *sshd-session*) kill -TERM {monitor};; esac""")
+
+    def stray_left(self):
+        """Problems for leftover SSH processes of the test's: an sftp-server holding a file under its folders, or an
+        sftp-server/sshd-session the killed-upload check recorded that still runs that program."""
+        problems = [f"sftp-server {s} (sshd {m}) holds a file in {self.tmp_phys}/qclr-runtest*"
+                    for s, m in self.sftp_holding(f"{self.tmp_phys}/qclr-runtest", prefix=True)]
+        for sftp, monitor in self.strays:
+            out = self.remote.out(f"pidin -p {sftp} -F '%n' | tail -1; pidin -p {monitor} -F '%n' | tail -1")
+            if "sftp-server" in out or "sshd-session" in out:
+                problems.append(f"the killed tool's sftp-server {sftp} or sshd-session {monitor} still runs: {out!r}")
+        return problems
+
+    def kill_ours(self):
+        """SIGKILL to everything run from the test's own remote folders (runtimes, its sleep, the decoy)."""
+        folders = [f"{ROOT}/runtimes/{n}" for n in self.ls(f"{ROOT}/runtimes") if qnx_procs.FOLDER.fullmatch(f"/{n}")]
+        folders += [f"{ROOT}-bin", f"{ROOT}-decoy"]
+        self.remote.run(qnx_procs.kill_from("KILL", *folders))
+
+    def remove_remote(self):
+        names = " ".join([ROOT] + [f"{ROOT}-{s}" for s in SIBLINGS])
+        return self.remote.run(f"rm -rf {names}; sync")
+
+    # --- qclr-run command lines ------------------------------------------------------------------------------------
+
+    def files(self, project, assembly, pdbx=False):
+        out = self.projects / project / "bin" / "Debug" / NANO
+        return [str(out / "mscorlib.pe"), str(out / f"{assembly}.pe")] + ([str(out / f"{assembly}.pdbx")] if pdbx else [])
+
+    def run_args(self, app, *extra, interpreter=None, files=None):
+        """qclr-run run for one of the CLI apps (ticker, longticker, sleeper)."""
+        files = files or {"ticker": self.files("Ticker", "Ticker", True),
+                          "longticker": self.files("LongTicker", "LongTicker"),
+                          "sleeper": self.files("Sleeper", "Sleeper")}[app]
+        return ["run", "--runtime", "nanoclr", "--app-name", app, "--interpreter", interpreter or self.interpreter,
+                *extra, *files]
+
+    def targets_variant(self, name, **changes):
+        """A copy of the targets file with the target's fields changed; returns its path."""
+        doc = json.loads(self.targets.read_text(encoding="utf-8"))
+        for t in doc["targets"]:
+            if t["name"] == TARGET:
+                t.update(changes)
+        path = self.work / f"targets-{name}.json"
+        path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+        return path
+
+
+# --- setup -----------------------------------------------------------------------------------------------------------
+
+def prepare_work(work):
+    if work == REPO or REPO in work.parents:
+        fail("--work must be outside the repository")
+    for d in work.parents:  # MSBuild would import these into every fixture
+        for f in ("Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"):
+            if (d / f).exists():
+                fail(f"{d / f} would be imported by the fixtures: use a --work elsewhere")
+    if work.exists():
+        if not work.is_dir() or (any(work.iterdir()) and not (work / MARKER_FILE).is_file()):
+            fail(f"{work} exists and was not made by this tool: remove it or choose another --work")
+
+        def writable(func, path, _):
+            os.chmod(path, stat.S_IWRITE)
+            func(path)
+        shutil.rmtree(work, **({"onexc": writable} if sys.version_info >= (3, 12) else {"onerror": writable}))
+    work.mkdir(parents=True)
+    (work / MARKER_FILE).write_text("made by tools/qclr_run_test.py; emptied on each run\n", encoding="utf-8")
+    for d in ("feed", "packages", "logs", "projects"):
+        (work / d).mkdir()
+
+
+def probe_target(ctx):
+    """The target's architecture and physical /tmp; removes what an earlier run of this test left there."""
+    rc, out, err = ctx.remote.run("uname -p; cd -P /tmp && pwd -P")
+    lines = out.split()
+    if rc or len(lines) < 2:
+        fail(f"cannot reach {ctx.a.host}: {(out + err).strip()}")
+    ctx.arch = "aarch64" if lines[0].startswith("aarch64") else "x86_64" if lines[0].startswith("x86_64") else None
+    if ctx.arch is None:
+        fail(f"unknown processor {lines[0]!r} from uname -p")
+    ctx.tmp_phys = lines[1]
+    ctx.phys = f"{ctx.tmp_phys}/{ROOT.rsplit('/', 1)[1]}"
+    if ctx.remote.out(f"ls -d {ROOT} {ROOT}-* 2>/dev/null").strip():
+        print(f"removing what an earlier run left on the target: {ROOT}*", flush=True)
+        ctx.kill_ours()
+        ctx.remove_remote()
+
+
+def free_kib(ctx, path="/tmp"):
+    fields = ctx.remote.out(f"df -k {path}").split()
+    return int(fields[3]) if len(fields) >= 4 and fields[3].isdigit() else 0
+
+
+def settled_free_kib(ctx, path, seconds=15):
+    """df's free KiB once two readings a second apart agree: qnx6 frees deleted blocks some time after rm and sync."""
+    last, deadline = None, time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        ctx.remote.run("sync")
+        now = free_kib(ctx, path)
+        if now == last:
+            return now
+        last = now
+        time.sleep(1)
+    return last
+
+
+def parts_kib(ctx):
+    """KiB that .part leftovers in the root's runtimes folder take up (du)."""
+    out = ctx.remote.out(f"du -sk {ctx.phys}/runtimes/.*.part 2>/dev/null")
+    return sum(int(l.split()[0]) for l in out.splitlines() if l.split() and l.split()[0].isdigit())
+
+
+def pack_sdk(ctx):
+    ctx.version = "0.1.0-runtest." + time.strftime("%Y%m%d%H%M%S")
+    r = ctx.run("pack-sdk", ["dotnet", "pack", str(sdk.SDK_PROJ), "-nologo", "-tl:off", "-nodeReuse:false", "-o",
+                             str(ctx.feed), "-p:RestoreLockedMode=true",
+                             f"-p:QClrMetadataProcessorDir={ctx.a.mdp}{os.sep}",
+                             f"-p:QClrInterpreterBuild={ctx.interpreter}{os.sep}",
+                             f"-p:NuspecOutputPath={ctx.work / 'pack-obj'}{os.sep}", f"-p:Version={ctx.version}"],
+                cwd=REPO, env=ctx.pack_env)
+    nupkg = ctx.feed / f"QClr.Sdk.{ctx.version}.nupkg"
+    if r.rc or not nupkg.is_file():
+        fail(f"dotnet pack of {sdk.SDK_PROJ} failed: {r.brief()}")
+    # the CLI checks run the qclr-run the SDK carries, so both halves test one binary
+    tool_dir = ctx.work / "qclr-run"
+    with zipfile.ZipFile(nupkg) as z:
+        for n in z.namelist():
+            if n.startswith(sdk.RUN_IN_PACKAGE) and not n.endswith("/"):
+                dest = tool_dir / n[len(sdk.RUN_IN_PACKAGE):]
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(z.read(n))
+    ctx.tool = tool_dir / sdk.RUN_DLL
+    if not ctx.tool.is_file():
+        fail(f"{nupkg} has no {sdk.RUN_IN_PACKAGE}{sdk.RUN_DLL}")
+    mscorlib = {f"lib/{NANO}/mscorlib.{e}": ctx.a.corelib / f"mscorlib.{e}" for e in ("dll", "pe", "pdbx")}
+    sdk.nupkg(ctx.feed, sdk.CORELIB_PKG, [sdk.dependencies([])], mscorlib)
+    sdk.nupkg(ctx.feed, sdk.META_PKG, [sdk.dependencies([sdk.CORELIB_PKG])], {})
+
+
+def write_projects(ctx):
+    p = ctx.projects
+    config = ET.Element("configuration")
+    for section, extra in (("packageSources", {"local": str(ctx.feed)}), ("fallbackPackageFolders", {}),
+                           ("auditSources", {})):
+        s = ET.SubElement(config, section)
+        ET.SubElement(s, "clear")
+        for k, v in extra.items():
+            ET.SubElement(s, "add", key=k, value=v)
+    ET.SubElement(ET.SubElement(config, "config"), "add", key="globalPackagesFolder", value=str(ctx.work / "packages"))
+    ET.indent(config)
+    (p / "nuget.config").write_text(sdk.xml(config), encoding="utf-8")
+    (p / "global.json").write_text(json.dumps({"msbuild-sdks": {"QClr.Sdk": ctx.version}}, indent=2) + "\n",
+                                   encoding="utf-8")
+    # outside the repository the SDK has no default interpreter build
+    props = ET.Element("Project")
+    group = ET.SubElement(props, "PropertyGroup")
+    ET.SubElement(group, "QClrInterpreterBuild").text = ctx.interpreter + os.sep
+    if ctx.a.mono_runtime:
+        ET.SubElement(group, "QClrMonoRuntime").text = str(ctx.a.mono_runtime) + os.sep
+    ET.indent(props)
+    (p / "Directory.Build.props").write_text(ET.tostring(props, encoding="unicode") + "\n", encoding="utf-8")
+
+    nano = dict(OutputType="Exe", TargetFramework=NANO, DefineConstants="$(DefineConstants);DEBUG")
+    env_item = ("QClrRunEnvironment", {"Include": ENV_NAME, "Value": ENV_VALUE})
+    bad_env = ("QClrRunEnvironment", {"Include": "A=1", "Value": "x", "Condition": "'$(QClrRunTestBadEnv)' == 'true'"})
+    sdk.write_project(p / "Ticker", "Ticker", nano, [(None, [META_ITEM, env_item, bad_env])], {"Program.cs": TICKER_CS})
+    sdk.write_project(p / "LongTicker", "LongTicker", nano, [(None, [META_ITEM])], {"Program.cs": LONG_TICKER_CS})
+    sdk.write_project(p / "Sleeper", "Sleeper", nano, [(None, [META_ITEM])],
+                      {"Program.cs": SLEEPER_CS % ("Sleeper", 60000)})
+    sdk.write_project(p / "Decoy", "Decoy", nano, [(None, [META_ITEM])], {"Program.cs": SLEEPER_CS % ("Decoy", 1800000)})
+    sdk.write_project(p / "Multi", "Multi", dict(OutputType="Exe", TargetFrameworks=f"{NANO};{NET}"),
+                      [(sdk.NANOCLR_ONLY, [META_ITEM])], {"Program.cs": MULTI_CS})
+    sdk.write_project(p / "QLib", "QLib", dict(TargetFramework=NANO), [(None, [META_ITEM])], {"Lib.cs": QLIB_CS})
+    sdk.write_project(p / "Lib", "Lib", dict(TargetFramework=NET, ImplicitUsings="disable"), [],
+                      {"Greeter.cs": LIB_CS}, sdk="Microsoft.NET.Sdk")
+    sdk.write_project(p / "MonoApp", "MonoApp", dict(OutputType="Exe", TargetFramework=NET),
+                      [(None, [("ProjectReference", {"Include": "..\\Lib\\Lib.csproj"}),
+                               ("None", {"Include": "data\\settings.txt", "CopyToOutputDirectory": "PreserveNewest"}),
+                               env_item, ("QClrRunEnvironment", {"Include": "LD_LIBRARY_PATH", "Value": EXTRA_LIBS})])],
+                      {"Program.cs": MONO_APP_CS})
+    (p / "MonoApp" / "data").mkdir()
+    (p / "MonoApp" / "data" / "settings.txt").write_text("x=1", encoding="utf-8")
+    for name in ("Ticker", "LongTicker", "Sleeper", "Decoy", "Multi", "MonoApp"):  # QLib stays unbuilt (QCLR1048)
+        r = ctx.dotnet(f"build-{name}", "build", name, "-nologo", "-tl:off", "-v:q")
+        if r.rc:
+            fail(f"building {name} failed: {r.brief(1500)}")
+
+
+def make_interpreters(ctx):
+    """Copies of the real build whose runner differs: by one byte (fake) and by PADDING bytes (padded)."""
+    real = Path(ctx.interpreter.replace("{arch}", ctx.arch))
+    for name, tail in (("fake", b"\0"), ("padded", b"\0" * PADDING)):
+        folder = ctx.work / f"interp-{name}-{ctx.arch}"
+        (folder / "bin").mkdir(parents=True)
+        (folder / "lib").mkdir()
+        (folder / "bin" / RUNNER).write_bytes((real / "bin" / RUNNER).read_bytes() + tail)
+        shutil.copy(real / "lib" / "nanoFramework.nanoCLR.so", folder / "lib")
+    ctx.fake = str(ctx.work / "interp-fake-{arch}")
+    ctx.padded = str(ctx.work / "interp-padded-{arch}")
+
+
+def start_decoy(ctx):
+    """A runner outside the root, as nf_qnx_debug.py starts one in its own folder: qclr-run must never stop it."""
+    real = Path(ctx.interpreter.replace("{arch}", ctx.arch))
+    d = f"{ROOT}-decoy"
+    out = ctx.projects / "Decoy" / "bin" / "Debug" / NANO
+    ctx.remote.run(f"mkdir -m 700 {d} {d}/lib {ROOT}-bin && cp \"$(command -v sleep)\" {ROOT}-bin/sleep")
+    for local, remote in ((real / "bin" / RUNNER, f"{d}/{RUNNER}"), (real / "lib" / "nanoFramework.nanoCLR.so",
+                          f"{d}/lib/nanoFramework.nanoCLR.so"), (out / "mscorlib.pe", f"{d}/mscorlib.pe"),
+                          (out / "Decoy.pe", f"{d}/Decoy.pe")):
+        ctx.remote.put(local, remote)
+    # a simple command in the background, so $! is the runner's own PID
+    pid = ctx.remote.out(f"chmod 700 {d}/{RUNNER}; cd {d}; LD_LIBRARY_PATH={d}/lib {d}/{RUNNER} {d}/mscorlib.pe "
+                         f"{d}/Decoy.pe </dev/null >/dev/null 2>&1 & echo $!").strip()
+    time.sleep(1)
+    exe = ctx.remote.out(f"tr -d '\\000' < /proc/{pid}/exefile 2>/dev/null").strip() if pid.isdigit() else ""
+    if exe != f"{d}/{RUNNER}":
+        fail(f"the decoy runner didn't start (pid {pid!r}, exefile {exe!r})")
+    ctx.decoy_pid = pid
+
+
+# --- targets and host keys ---------------------------------------------------------------------------------------------
+
+def known_line(ctx):
+    for line in ctx.a.known_hosts.read_text(encoding="utf-8").splitlines():
+        f = line.split()
+        if len(f) >= 3 and f[1] == "ssh-ed25519" and ctx.a.host in f[0].split(","):
+            return line, f[2]
+    fail(f"{ctx.a.known_hosts} has no plain '{ctx.a.host} ssh-ed25519' line to build the host-key checks from")
+
+
+def add_args(ctx, name, known, *extra):
+    return ["target", "add", name, "--host", ctx.a.host, "--identity", str(ctx.a.identity), "--known-hosts", str(known),
+            "--root", ROOT, *extra]
+
+
+def check_targets(ctx):
+    shutil.copy(ctx.a.known_hosts, ctx.known)
+    r = ctx.qclr("target-add", *add_args(ctx, TARGET, ctx.known))
+    add_known = [] if r.rc == 0 and ctx.arch in r.out and ctx.targets.is_file() else [r.brief()]
+    empty = ctx.work / "empty_known_hosts"
+    empty.write_text("", encoding="utf-8")
+    r = ctx.qclr("target-add-unknown", *add_args(ctx, "pinned", empty))
+    fp = next((w.rstrip(",.") for w in r.err.split() if w.startswith("SHA256:")), None)
+    unknown = [] if r.rc == 125 and fp and "--host-key" in r.err else [r.brief()]
+    r = ctx.qclr("target-add-wrong", *add_args(ctx, "pinned", empty, "--host-key", "SHA256:AAAA"))
+    wrong = [] if r.rc == 125 and "not SHA256:AAAA" in r.err and not empty.read_text() else [r.brief()]
+    r = ctx.qclr("target-add-pinned", *add_args(ctx, "pinned", empty, "--host-key", fp or "SHA256:none"))
+    recorded = empty.read_text(encoding="utf-8")
+    pinned = [] if r.rc == 0 and ctx.a.host in recorded and "ssh-ed25519" in recorded else [r.brief(), f"known_hosts {recorded!r}"]
+    r = ctx.qclr("target-list", "target", "list")
+    lines = r.out.splitlines()
+    listed = [] if r.rc == 0 and lines and lines[0].startswith(f"* {TARGET}") and any("pinned" in l for l in lines) \
+        else [r.brief()]
+    return add_known, unknown, wrong, pinned, listed
+
+
+def check_hostkeys(ctx):
+    """Each refused before anything exists on the target: the root isn't even created."""
+    line, key = known_line(ctx)
+    i = 60
+    bad = key[:i] + ("A" if key[i] != "A" else "B") + key[i + 1:]
+    files = {"changed": (f"{ctx.a.host} ssh-ed25519 {bad}\n", "DOES NOT MATCH"),
+             "revoked": (f"{line}\n@revoked * ssh-ed25519 {key}\n", "REVOKES"),
+             "unknown-host": ("", "has no key in")}
+    results = []
+    for name, (text, expect) in files.items():
+        known = ctx.work / f"{name}_known_hosts"
+        known.write_text(text, encoding="utf-8")
+        r = ctx.qclr(f"hostkey-{name}", *ctx.run_args("ticker", "--targets-file",
+                                                       str(ctx.targets_variant(name, knownHosts=str(known)))))
+        problems = [] if r.rc == 125 and expect in r.err else [r.brief()]
+        if ctx.remote.out(f"[ -e {ROOT} ] && echo exists").strip():
+            problems.append(f"{ROOT} exists on the target after the refused run")
+        results.append(problems)
+    return tuple(results)
+
+
+# --- runs ------------------------------------------------------------------------------------------------------------
+
+def check_first_runs(ctx):
+    r = ctx.qclr("run-first", *ctx.run_args("ticker", "-v"))
+    m = re.search(r"uploaded runtime (nanoclr-\S+)", r.err)
+    first = [] if r.rc == 0 and m and "3 of 3 files uploaded" in r.err else [r.brief()]
+    ctx.real = m[1] if m else None
+    if ctx.remote.out(f"cat {ROOT}/.qclr-root >/dev/null && echo marked").strip() != "marked":
+        first.append(f"{ROOT} has no .qclr-root marker")
+    r = ctx.qclr("run-filtered", *ctx.run_args("ticker"))
+    filtered = [] if r.rc == 0 and r.lines == TICKER_LINES and r.err.strip() == "" else [r.brief()]
+    r = ctx.qclr("run-rerun", *ctx.run_args("ticker", "-v"))
+    rerun = [] if r.rc == 0 and "0 of 3 files uploaded" in r.err and "already on" in r.err \
+        and "uploaded runtime" not in r.err else [r.brief()]
+    return first, filtered, rerun
+
+
+def check_ctrl_break(ctx):
+    """LongTicker's ticks arrive 500 ms apart while it runs; Ctrl+Break then stops it."""
+    p = ctx.qclr_live("run-ctrl-break", *ctx.run_args("longticker", "-v"))
+    m = p.wait_for(STARTED.pattern, "err", 60)
+    p.wait_for(r"^tick 7$", "out", 30)
+    t_break = time.monotonic()
+    p.brk()
+    rc = p.finish(60)
+    with p.cond:
+        ticks = [t for t, l in p.lines["out"] if re.fullmatch(r"tick \d+", l)]
+    gaps = [round((b - a) * 1000) for a, b in zip(ticks, ticks[1:])]
+    # qclr-run once held the first lines back while it wrote run.pid and released the lock (first gaps of 330-440 ms
+    # where plain ssh gives 500); it now copies output as soon as the PID line arrives (first gaps of 501 ms). The
+    # first gap gets a tighter bound, so a 60-100 ms return of that delay fails.
+    live = [] if len(gaps) >= 6 and abs(gaps[0] - 500) <= FIRST_GAP_TOLERANCE and \
+        all(abs(g - 500) <= 100 for g in gaps[1:]) else \
+        [f"tick gaps {gaps} ms, expected 500 +- {FIRST_GAP_TOLERANCE} for the first, +- 100 after ({p.brief()})"]
+    print(f"[RUN] measure runs/first-line-delay: {500 - gaps[0] if gaps else '?'} ms (first tick gap {gaps[:1]} ms)",
+          flush=True)
+    # the tool exits 130 only once it has seen the program gone, so its exit bounds the program's end
+    seconds = p.ended - t_break
+    stop = [] if rc == 130 and m else [p.brief()]
+    if m and ctx.remote.alive(m[1]):
+        stop.append(f"pid {m[1]} still alive after the tool exited")
+    if seconds > 1:
+        stop.append(f"the tool took {seconds:.1f}s to exit after Ctrl+Break, not within 1 s")
+    print(f"  Ctrl+Break: tool exited {seconds:.2f}s after the break; tick gaps {gaps} ms", flush=True)
+    return live, stop + ctx.leftovers()
+
+
+def check_replace(ctx):
+    """A newer run of an app replaces the older one, which exits 143. The newer starts once the older's PID is known."""
+    a = ctx.qclr_live("run-replace-older", *ctx.run_args("longticker", "-v"))
+    ma = a.wait_for(STARTED.pattern, "err", 60)
+    if not ma:
+        a.kill()
+        a.finish()
+        return [f"the first run didn't start: {a.brief()}"]
+    b = ctx.qclr_live("run-replace-newer", *ctx.run_args("longticker", "-v"))
+    rc_a = a.finish(60)
+    mb = b.wait_for(STARTED.pattern, "err", 60)
+    b.wait_for(r"^tick 1$", "out", 30)
+    b.brk()
+    rc_b = b.finish(60)
+    problems = [] if rc_a == 143 and rc_b == 130 and mb and \
+        re.search(rf"stopping the previous run of longticker on {TARGET} \(pid {ma[1]}\)", b.text("err")) \
+        else [f"older {a.brief()}", f"newer {b.brief()}"]
+    if ctx.remote.alive(ma[1]):
+        problems.append(f"the older run's pid {ma[1]} is alive")
+    return problems + ctx.leftovers()
+
+
+def check_killed(ctx):
+    """A killed tool: a chatty program dies on its next write; a silent one is left, and the next run stops it."""
+    k = ctx.qclr_live("run-killed-chatty", *ctx.run_args("longticker", "-v"))
+    m = k.wait_for(STARTED.pattern, "err", 60)
+    k.wait_for(r"^tick 2$", "out", 30)
+    k.kill()
+    k.finish()
+    chatty = [] if m and ctx.remote.gone_within(m[1], 5) else [f"pid {m and m[1]} still alive 5 s after its tool was "
+                                                               f"killed ({k.brief()})"]
+    chatty += ctx.leftovers()
+    k = ctx.qclr_live("run-killed-silent", *ctx.run_args("sleeper", "-v"))
+    m = k.wait_for(STARTED.pattern, "err", 60)
+    k.kill()
+    k.finish()
+    time.sleep(2)
+    left = bool(m) and ctx.remote.alive(m[1])
+    r = ctx.qclr_live("run-after-killed", *ctx.run_args("sleeper", "-v"))
+    m2 = r.wait_for(STARTED.pattern, "err", 60)
+    r.brk()
+    rc = r.finish(60)
+    silent = [] if left and m2 and rc == 130 and \
+        re.search(rf"stopping the previous run of sleeper on {TARGET} \(pid {m[1]}\)", r.text("err")) \
+        else [f"left={left} {r.brief()}"]
+    if m and ctx.remote.alive(m[1]):
+        silent.append(f"the killed tool's program, pid {m[1]}, is alive")
+    return chatty, silent + ctx.leftovers()
+
+
+def check_reused_pid(ctx):
+    """run.pid naming a live PID that now runs another program: the run goes ahead and leaves that process alone."""
+    pid = ctx.start_sleep()
+    app = f"{ctx.phys}/apps/ticker-nanoclr"
+    ctx.remote.run(f"printf '%s\\n' {pid} {ctx.phys}/runtimes/{ctx.real}/{RUNNER} {app} > {app}/run.pid")
+    r = ctx.qclr("run-reused-pid", *ctx.run_args("ticker"))
+    survived = ctx.remote.alive(pid)
+    ctx.remote.run(f"kill -KILL {pid}")
+    return [] if r.rc == 0 and survived and "previous" not in r.err else [f"survived={survived} {r.brief()}"]
+
+
+# --- locks -----------------------------------------------------------------------------------------------------------
+
+def check_stale_locks(ctx):
+    ctx.make_lock(ctx.dead_pid())
+    r = ctx.qclr("lock-stale-dead", *ctx.run_args("ticker"))
+    dead = [] if r.rc == 0 and "taking over a stale lock" in r.err and "is gone" in r.err else [r.brief()]
+    pid = ctx.start_sleep()
+    sshd = ctx.remote.out("tr -d '\\000' < /proc/$PPID/exefile").strip()
+    ctx.make_lock(pid, "cat /proc/$PPID/exefile")
+    r = ctx.qclr("lock-stale-recycled", *ctx.run_args("ticker"))
+    ctx.remote.run(f"kill -KILL {pid}")
+    recycled = [] if r.rc == 0 and f"PID {pid} now runs" in r.err and f"not {sshd}" in r.err else [r.brief()]
+    return dead, recycled
+
+
+def check_live_lock(ctx):
+    """One held lock: a run waits about 60 s and fails naming its holder; once the holder's connection drops, the
+    next run takes it over without waiting."""
+    holder, sshd = ctx.hold_lock("lock-holder-1")
+    t0 = time.monotonic()
+    r = ctx.qclr("lock-live-wait", *ctx.run_args("ticker"), timeout=180)
+    waited = time.monotonic() - t0
+    live = [] if r.rc == 125 and "is locked by another run" in r.err and f"sshd {sshd}" in r.err and 58 < waited < 90 \
+        else [f"waited {waited:.0f}s, {r.brief()}"]
+    print(f"  a run waited {waited:.1f}s for the held lock", flush=True)
+    holder.kill()
+    holder.finish()
+    time.sleep(1)  # the holder's sshd-session exits when its connection drops
+    r = ctx.qclr("lock-holder-gone", *ctx.run_args("ticker", "-v"))
+    gone = [] if r.rc == 0 and "taking over a stale lock" in r.err and f"sshd {sshd}, is gone" in r.err and \
+        "waiting for the lock" not in r.err else [r.brief()]
+    return live, gone
+
+
+def check_contention(ctx):
+    """Two runs started while the lock is held both wait; released, both run."""
+    holder, sshd = ctx.hold_lock("lock-holder-2")
+    a = ctx.qclr_live("lock-contention-a", *ctx.run_args("ticker", "-v"))
+    b = ctx.qclr_live("lock-contention-b", *ctx.run_args("longticker", "-v"))
+    waits = [bool(p.wait_for(f"waiting for the lock on {TARGET}, held by sshd {sshd}", "err", 30)) for p in (a, b)]
+    holder.send("release\n")
+    released = bool(holder.wait_for("^released$", "out", 30))
+    holder.finish(30)
+    rc_a = a.finish(120)
+    ran_b = bool(b.wait_for(r"^tick 1$", "out", 90))
+    b.brk()
+    rc_b = b.finish(60)
+    problems = [] if all(waits) and released and rc_a == 0 and "ticker done" in a.text("out") and ran_b and rc_b == 130 \
+        else [f"waited {waits}, released {released}", f"a {a.brief()}", f"b {b.brief()}"]
+    return problems + ctx.leftovers()
+
+
+def check_same_app(ctx):
+    """Two runs of one app started together: made deterministic by starting both while the lock is held, so both are
+    waiting when it is released. Whichever takes it first starts; the other then takes it and replaces that run, which
+    exits 143. Either order passes."""
+    holder, sshd = ctx.hold_lock("lock-holder-3")
+    runs = [ctx.qclr_live(f"lock-same-app-{n}", *ctx.run_args("longticker", "-v")) for n in "ab"]
+    waits = [bool(p.wait_for(f"waiting for the lock on {TARGET}, held by sshd {sshd}", "err", 30)) for p in runs]
+    holder.send("release\n")
+    released = bool(holder.wait_for("^released$", "out", 30))
+    holder.finish(30)
+    stopping = rf"stopping the previous run of longticker on {TARGET} \(pid (\d+)\)"
+    deadline, newer = time.monotonic() + 90, None
+    while newer is None and time.monotonic() < deadline:
+        newer = next((p for p in runs if p.wait_for(stopping, "err", 0.5)), None)
+    older = next((p for p in runs if p is not newer), None) if newer else None
+    m_old = older.wait_for(STARTED.pattern, "err", 5) if older else None
+    m_stop = newer.wait_for(stopping, "err", 1) if newer else None
+    rc_old = older.finish(60) if older else None
+    m_new = newer.wait_for(STARTED.pattern, "err", 60) if newer else None
+    for p in runs:
+        if p.rc is None and p in ctx.live:
+            p.brk()
+            p.finish(60)
+    replaced = bool(m_old and m_stop and m_stop[1] == m_old[1])
+    problems = [] if all(waits) and released and replaced and rc_old == 143 and m_new and newer.rc == 130 and \
+        not older.wait_for(stopping, "err", 0) else \
+        [f"waited {waits}, released {released}, replaced {replaced}"] + [p.brief() for p in runs]
+    return problems + ctx.leftovers()
+
+
+def check_unlock(ctx):
+    ctx.make_lock(ctx.dead_pid())
+    r = ctx.qclr("unlock", "unlock", TARGET)
+    r2 = ctx.qclr("unlock-again", "unlock", TARGET)
+    return [] if r.rc == 0 and f"removed the lock on {TARGET}" in r.out and not ctx.lock_exists() and r2.rc == 0 and \
+        f"{TARGET} is not locked" in r2.out else [r.brief(), r2.brief()]
+
+
+# --- qclr-run's own errors -------------------------------------------------------------------------------------------
+
+def check_errors(ctx):
+    def coded(r, code):
+        return [] if r.rc == 125 and f"qclr-run : error {code}:" in r.err else [r.brief()]
+    nowhere = str(ctx.work / "nowhere" / "{arch}")
+    return (coded(ctx.qclr("error-args", *ctx.run_args("ticker"), "--", "x"), "QCLR1043"),
+            coded(ctx.qclr("error-env-name", *ctx.run_args("ticker", "--env", "BAD-NAME=1")), "QCLR1043"),
+            coded(ctx.qclr("error-interpreter", *ctx.run_args("ticker", interpreter=nowhere)), "QCLR1042"),
+            coded(ctx.qclr("error-target", *ctx.run_args("ticker", "--target", "nope")), "QCLR1044"),
+            coded(ctx.qclr("error-no-target", *ctx.run_args("ticker"),
+                           env={**ctx.env, "QCLR_TARGETS_FILE": str(ctx.work / "none.json")}), "QCLR1040"))
+
+
+def check_roots(ctx):
+    d = {s: f"{ROOT}-{s}" for s in SIBLINGS}
+    ctx.remote.run(f"mkdir -m 700 {d['linked']} && ln -s {d['linked']} {d['link']}; "
+                   f"mkdir -m 770 {d['gw']}; mkdir -m 700 {d['own']} && chown 100 {d['own']}; "
+                   f"mkdir -m 700 {d['full']} && echo data > {d['full']}/precious")
+
+    def empty(folder):
+        listed = ctx.ls(folder, hidden=True)
+        return [] if not listed else [f"{folder} now holds {sorted(listed)}"]
+
+    def refused(label, root, expect, command="run"):
+        args = ctx.run_args("ticker") if command == "run" else ["clean", TARGET, "--all"]
+        r = ctx.qclr(f"root-{label}", *args, "--targets-file", str(ctx.targets_variant(label, root=root)))
+        return [] if r.rc == 125 and expect in r.err else [r.brief()]
+    results = (refused("symlink", d["link"], "is a symlink") + empty(d["linked"]),
+               refused("gw", d["gw"], "writable by group or others") + empty(d["gw"]),
+               refused("own", d["own"], "owned by uid 100") + empty(d["own"]),
+               refused("unmarked", d["full"], "isn't a QCLR root", "clean"),
+               refused("slash", "/", "can't be a QCLR root", "clean"))
+    full = ctx.ls(d["full"], hidden=True)
+    precious = ctx.remote.out(f"cat {d['full']}/precious").strip()
+    if full != {"precious"} or precious != "data":
+        results[3].append(f"the unmarked folder changed: {sorted(full)}, precious {precious!r}")
+    ctx.remote.run(" ".join(["rm -rf"] + [d[s] for s in ("link", "linked", "gw", "own", "full")]) + "; sync")
+    return results
+
+
+# --- updates ---------------------------------------------------------------------------------------------------------
+
+def check_changed_file(ctx):
+    files = ctx.files("Ticker", "Ticker", True)
+    changed = ctx.work / "changed" / "Ticker.pdbx"
+    changed.parent.mkdir()
+    changed.write_bytes(Path(files[2]).read_bytes() + b"\n")
+    r = ctx.qclr("update-changed-file", *ctx.run_args("ticker", "-v", files=files[:2] + [f"{changed}|Ticker.pdbx"]))
+    size = ctx.remote.out(f"ls -ln {ROOT}/apps/ticker-nanoclr/Ticker.pdbx").split()
+    remote = int(size[4]) if len(size) > 4 and size[4].isdigit() else None
+    return [] if r.rc == 0 and "1 of 3 files uploaded" in r.err and remote == changed.stat().st_size \
+        else [f"remote size {remote}, local {changed.stat().st_size}", r.brief()]
+
+
+def check_out_of_space(ctx):
+    """A filler file leaves 2 MiB on the target's /tmp: the padded runtime's upload fails, naming df's figures."""
+    free = free_kib(ctx, ROOT)
+    fill = f"{ROOT}-fill"
+    ctx.remote.run(f"mkdir -m 700 {fill} && dd if=/dev/zero of={fill}/filler bs=1024 count={max(free - 2048, 0)} "
+                   f"2>/dev/null; sync", timeout=300)
+    left = free_kib(ctx, ROOT)
+    try:
+        r = ctx.qclr("update-out-of-space", *ctx.run_args("ticker", "-v", interpreter=ctx.padded))
+    finally:
+        ctx.remote.run(f"rm -rf {fill}; sync")
+    problems = [] if left * 1024 < PADDING else [f"the filler left {left} KiB free"]
+    df = [l for l in r.err.splitlines() if DF_LINE.search(l)]
+    return problems + ([] if r.rc == 125 and f"uploading to {TARGET} failed" in r.err and df else [r.brief()])
+
+
+def check_killed_upload(ctx):
+    """A tool killed while it uploads the padded runtime; rerun at once, the next run takes the stale lock over
+    without waiting, discards the .part folder and ends with that runtime whole. Leftover .part files that a process
+    still holds open are truncated before they are deleted, so the target's free space comes back: a 4 MiB file in a
+    planted .part folder, held open by the test's sleep, and the killed tool's own .part file when its sftp-server
+    outlives the connection (it doesn't always)."""
+    runtimes = f"{ctx.phys}/runtimes"
+    held = f"{runtimes}/.runtest-held.{uuid.uuid4().hex}.part"  # qclr-run's own .<name>.<32 chars>.part form
+    holder = ctx.remote.out(f"mkdir -p {held} && dd if=/dev/zero of={held}/file bs=1024 count=4096 2>/dev/null && "
+                            f"sync; {ROOT}-bin/sleep 600 >> {held}/file 2>/dev/null </dev/null & echo $!").strip()
+    before = settled_free_kib(ctx, ROOT) + parts_kib(ctx)  # the space with no .part leftovers
+    # The runtime's .part folder holds the runner at its top (the padded 12 MiB file, uploaded first): the kill comes
+    # as soon as it has bytes on the target, so even a fast link can't finish the upload first
+    watcher = ctx.held("update-upload-watcher", f"""old=$(ls -d {runtimes}/.*.part 2>/dev/null); echo ready
+i=0; while [ $i -lt 1200 ]; do
+for d in {runtimes}/.*.part; do [ -d "$d" ] || continue; echo "$old" | grep -qx "$d" && continue
+[ -s "$d/{RUNNER}" ] && {{ echo "part $d"; exit 0; }}; done
+sleep 0.05; i=$((i+1)); done; echo timeout""")
+    problems = []
+    if not watcher.wait_for("^ready$", "out", 30):
+        problems.append(f"the watcher didn't start: {watcher.brief()}")
+    k = ctx.qclr_live("update-killed-upload", *ctx.run_args("ticker", "-v", interpreter=ctx.padded))
+    m = watcher.wait_for(r"^part (\S+)$", "out", 90)
+    k.kill()
+    k.finish()
+    watcher.finish(30)
+    part = m[1] if m else None
+    if not part or ctx.remote.out(f"[ -d {part} ] && echo yes").strip() != "yes":
+        problems.append(f"no .part folder left mid-upload (watcher {watcher.brief()}, tool {k.brief()})")
+    if "uploaded runtime" in k.text("err"):
+        problems.append("the killed tool finished its upload first")
+    # The killed tool's SFTP connection: its sftp-server should exit with the connection. Sometimes (2 runs in 4 on
+    # the QEMU guest, 2026-12-04) sshd never sees the connection drop (ClientAliveInterval 0), and the sftp-server
+    # keeps the .part file open, so deleting it alone wouldn't free its blocks. It is left alone until the rerun has
+    # cleared the .part folder, then ended with its sshd-session (this test's own connection's).
+    strays, deadline = [], time.monotonic() + 5
+    while part and (strays := ctx.sftp_holding(part)) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    print(f"[RUN] measure updates/killed-upload-sftp-left: {len(strays)} sftp-server(s) of the killed tool still "
+          f"held its .part file 5 s after the kill{f' (pid, sshd monitor) {strays}' if strays else ''}", flush=True)
+    ctx.strays += strays
+    time.sleep(1)  # the killed tool's sshd-session exits when its connection drops
+    try:
+        r = ctx.qclr("update-after-killed", *ctx.run_args("ticker", "-v", interpreter=ctx.padded))
+        m = re.search(r"uploaded runtime (nanoclr-\S+)", r.err)
+        ctx.padded_name = m[1] if m else None
+        now = ctx.runtimes(hidden=True)
+        padded = Path(ctx.padded.replace("{arch}", ctx.arch))
+        runner = padded / "bin" / RUNNER
+        size = ctx.remote.out(f"ls -ln {runtimes}/{ctx.padded_name}/{RUNNER}").split() if m else []
+        if not (r.rc == 0 and "ticker done" in r.lines and "taking over a stale lock" in r.err and m
+                and "waiting for the lock" not in r.err):
+            problems.append(r.brief())
+        if m and now != {ctx.padded_name}:
+            problems.append(f"runtimes {sorted(now)}, expected only {ctx.padded_name}")
+        if m and (len(size) < 5 or size[4] != str(runner.stat().st_size)):
+            problems.append(f"the runner on the target is {size[4:5]} bytes, not {runner.stat().st_size}")
+        # with the held files' blocks freed, the space is what it was less the rerun's runtime (qnx6 frees lazily)
+        expected = before - sum(-(-f.stat().st_size // 4096) * 4 for f in padded.rglob("*") if f.is_file())
+        deadline = time.monotonic() + 10
+        while abs((after := free_kib(ctx, ROOT)) - expected) > SPACE_MARGIN and time.monotonic() < deadline:
+            ctx.remote.run("sync")
+            time.sleep(1)
+        print(f"[RUN] measure updates/killed-upload-space: {after} KiB free after the rerun, {expected} expected "
+              f"({before} before the killed upload, less the rerun's runtime)", flush=True)
+        if abs(after - expected) > SPACE_MARGIN:
+            problems.append(f"{after} KiB free after the rerun, expected {expected} +- {SPACE_MARGIN}: a held .part "
+                            f"file's blocks weren't freed")
+        if ctx.remote.out(f"[ -e {held} ] && echo exists").strip():
+            problems.append(f"the planted {held} is still there")
+    finally:
+        ctx.remote.run(f"kill -KILL {holder}" if holder.isdigit() else "true")
+        ctx.end_strays(strays)
+    if not holder.isdigit():
+        problems.append(f"the planted .part file's holder didn't start: {holder!r}")
+    return problems + ctx.leftovers()
+
+
+def check_prune_back(ctx):
+    r = ctx.qclr("update-prune-back", *ctx.run_args("ticker", "-v"))
+    now = ctx.runtimes()
+    return [] if r.rc == 0 and f"deleted unused runtime {ctx.padded_name}" in r.err and now == {ctx.real} \
+        else [f"runtimes {sorted(now)}, expected {{{ctx.real}}}", r.brief()]
+
+
+# --- the SDK ---------------------------------------------------------------------------------------------------------
+
+def deploy_folder(r):
+    m = DEPLOYED.search(r.out)
+    return (m[2], m[3]) if m else (None, None)
+
+
+def deployed_line(ctx, folder):
+    return [d for d in ctx.deployed() if d[1] == folder]
+
+
+def check_sdk_runs(ctx):
+    r = ctx.dotnet("sdk-run", "run", "--project", "Ticker", f"-p:QClrTarget={TARGET}")
+    run = [] if r.rc == 0 and r.lines[-5:] == TICKER_LINES else [r.brief()]
+    rsp = ctx.projects / "Ticker" / "obj" / "Debug" / NANO / "qclr-run.rsp"
+    lines = rsp.read_text(encoding="utf-8").split("\n") if rsp.is_file() else []
+    rsp_env = [] if f"{ENV_NAME}={ENV_VALUE}" in lines else [f"no '{ENV_NAME}={ENV_VALUE}' line in {rsp}: {lines}"]
+    r = ctx.dotnet("sdk-verbose", "run", "--project", "Ticker", "-p:QClrRunVerbose=true")
+    verbose = [] if r.rc == 0 and "Ready." in r.out and "[qclr-run]" in r.err else [r.brief()]
+    return run, rsp_env, verbose
+
+
+def check_sdk_deploy(ctx):
+    r = ctx.dotnet("sdk-deploy", "build", "Ticker", "-t:QClrDeploy", "-nologo")
+    folder, script = deploy_folder(r)
+    ctx.ticker_folder = folder
+    out = ctx.remote.out(f"{script} 2>&1") if script else ""
+    deploy = [] if r.rc == 0 and script == f"{folder}/run.sh" and "ticker done" in out and "tick 1" in out \
+        else [r.brief(), f"run.sh printed {out[-300:]!r}"]
+    text = ctx.remote.out(f"cat {script}") if script else ""
+    env = [] if f"{ENV_NAME}={sh_quote(ENV_VALUE)}" in text else [f"run.sh: {text!r}"]
+    once = deployed_line(ctx, folder)
+    r2 = ctx.dotnet("sdk-redeploy", "build", "Ticker", "-t:QClrDeploy", "-nologo")
+    twice = deployed_line(ctx, folder)
+    deployed = [] if r2.rc == 0 and len(once) == 1 and len(twice) == 1 else [f"deployed lines {once} then {twice}",
+                                                                             r2.brief()]
+    return deploy, env, deployed
+
+
+def check_clean_runtimes(ctx):
+    """clean --runtimes deletes a runtime nothing uses and keeps the one the deployed app's run.sh names."""
+    r = ctx.qclr("sdk-fake-runtime", *ctx.run_args("ticker", "-v", interpreter=ctx.fake))
+    m = re.search(r"uploaded runtime (nanoclr-\S+)", r.err)
+    fake = m[1] if m else None
+    c = ctx.qclr("sdk-clean-runtimes", "clean", TARGET, "--runtimes")
+    now = ctx.runtimes()
+    out = ctx.remote.out(f"{ctx.ticker_folder}/run.sh 2>&1") if ctx.ticker_folder else ""
+    return [] if r.rc == 0 and fake and c.rc == 0 and f"deleted runtime {fake}" in c.out and now == {ctx.real} and \
+        "ticker done" in out else [f"runtimes {sorted(now)}, run.sh {out[-200:]!r}", r.brief(), c.brief()]
+
+
+def check_deploy_dir(ctx):
+    dd = f"{ROOT}-dd"
+    r = ctx.dotnet("sdk-deploy-dir", "build", "Multi", "-t:QClrDeploy", "-f", NANO, f"-p:QClrDeployDir={dd}", "-nologo")
+    folder, script = deploy_folder(r)
+    out = ctx.remote.out(f"{dd}/run.sh 2>&1")
+    deploy_dir = [] if r.rc == 0 and folder == f"{ctx.tmp_phys}/{dd.rsplit('/', 1)[1]}" and \
+        "multi on nanoCLR" in out else [r.brief(), f"run.sh printed {out[-300:]!r}"]
+    inside = f"{ROOT}/apps/inside"
+    r = ctx.dotnet("sdk-deploy-dir-inside", "build", "Ticker", "-t:QClrDeploy", f"-p:QClrDeployDir={inside}", "-nologo")
+    made = ctx.remote.out(f"[ -e {inside} ] && echo exists").strip()
+    inside_ = [] if r.rc != 0 and "inside the target's QCLR root" in r.out and not made else [r.brief(), f"made={made}"]
+    return deploy_dir, inside_
+
+
+def check_deploy_dir_user_part(ctx):
+    """A redeploy to a QClrDeployDir clears only qclr-run's own leftovers (.<name>.<32 hex>.part files), in the
+    folder and its real subfolders, and never follows a symlink:
+    - kept: a user's .mine.part folder and .notes.part file, contents intact;
+    - cleared: a tool-form leftover at the top and one in a data/ subfolder;
+    - a tool-form leftover that is a symlink to a victim file outside the folder: the link goes, the victim stays;
+    - a symlinked subfolder pointing at a folder outside holding a tool-form leftover: not followed, so that stays."""
+    dd, victim = f"{ROOT}-dd", f"{ROOT}-victim"
+    tool_part, sub_part = (f"{dd}/.Multi.pe.{uuid.uuid4().hex}.part", f"{dd}/data/.settings.txt.{uuid.uuid4().hex}.part")
+    link_part, outside_part = f"{dd}/.mscorlib.pe.{uuid.uuid4().hex}.part", f"{victim}/dir/.x.{uuid.uuid4().hex}.part"
+    victim_text = "victim data, not qclr-run's\n" * 100
+    ctx.remote.run(f"mkdir -p {dd}/.mine.part {dd}/data && echo 'user data' > {dd}/.mine.part/keep && "
+                   f"echo notes > {dd}/.notes.part && echo leftover > {tool_part} && echo leftover > {sub_part}")
+    ctx.remote.put_text(f"{victim}/victim.txt", victim_text, folders=[victim, f"{victim}/dir"])
+    ctx.remote.run(f"echo outside > {outside_part} && ln -s {victim}/victim.txt {link_part} && "
+                   f"ln -s {victim}/dir {dd}/linkdir; sync")
+    r = ctx.dotnet("sdk-deploy-dir-user-part", "build", "Multi", "-t:QClrDeploy", "-f", NANO,
+                   f"-p:QClrDeployDir={dd}", "-nologo")
+    state = ctx.remote.out(f"""cat {dd}/.mine.part/keep {dd}/.notes.part
+for f in {tool_part} {sub_part} {outside_part}; do [ -e "$f" ] && echo "exists ${{f##*/}}" || echo "gone ${{f##*/}}"; done
+[ -L {link_part} ] || [ -e {link_part} ] && echo "link kept" || echo "link gone"
+cat {outside_part} 2>/dev/null""").splitlines()
+    want = ["user data", "notes", f"gone {tool_part.rsplit('/', 1)[1]}", f"gone {sub_part.rsplit('/', 1)[1]}",
+            f"exists {outside_part.rsplit('/', 1)[1]}", "link gone", "outside"]
+    problems = [] if r.rc == 0 and state == want else [f"after the redeploy {state}, expected {want}", r.brief()]
+    after = ctx.remote.out(f"cat {victim}/victim.txt")
+    if after != victim_text:
+        problems.append(f"the victim file changed: {len(after)} bytes, not {len(victim_text)}")
+    out = ctx.remote.out(f"{dd}/run.sh 2>&1")
+    if "multi on nanoCLR" not in out:
+        problems.append(f"run.sh printed {out[-200:]!r}")
+    ctx.remote.run(f"rm -f {dd}/linkdir; rm -rf {victim}; sync")
+    return problems
+
+
+def check_sdk_redeploys(ctx):
+    """A redeploy with another interpreter moves run.sh and the deployed line to the new runtime; dotnet run then
+    moves them back. Nothing unused is left either time."""
+    folder = ctx.ticker_folder
+
+    def state():
+        line = deployed_line(ctx, folder)
+        return (line[0][0] if len(line) == 1 else None), ctx.remote.out(f"cat {folder}/run.sh"), ctx.runtimes(), \
+            {d[0] for d in ctx.deployed()}
+    r = ctx.dotnet("sdk-redeploy-interpreter", "build", "Ticker", "-t:QClrDeploy",
+                   f"-p:QClrInterpreterBuild={ctx.fake}{os.sep}", "-nologo")
+    rt, script, names, refs = state()
+    out = ctx.remote.out(f"{folder}/run.sh 2>&1")
+    redeploy = [] if r.rc == 0 and rt and rt != ctx.real and f"/runtimes/{rt}/" in script and names <= refs and \
+        "ticker done" in out else [f"line {rt}, runtimes {sorted(names)}, referenced {sorted(refs)}", r.brief()]
+    r = ctx.dotnet("sdk-run-rewrites", "run", "--project", "Ticker")
+    rt2, script, names, refs = state()
+    rewrites = [] if r.rc == 0 and rt2 == ctx.real and f"/runtimes/{rt2}/" in script and names <= refs and \
+        rt not in names else [f"line {rt2}, runtimes {sorted(names)}, referenced {sorted(refs)}", r.brief()]
+    return redeploy, rewrites
+
+
+def check_sdk_misc(ctx):
+    r = ctx.dotnet("sdk-multi-nano", "run", "--project", "Multi", "-f", NANO)
+    multi = [] if r.rc == 0 and r.lines[-1:] == ["multi on nanoCLR"] else [r.brief()]
+    r = ctx.dotnet("sdk-run-local", "run", "--project", "Multi", "-f", NET, "-p:QClrRunLocal=true")
+    local = [] if r.rc == 0 and r.lines[-1:] == ["multi on Mono"] and "qclr-run" not in r.text else [r.brief()]
+    return multi, local
+
+
+def check_changed_source(ctx):
+    """A one-line change: of the deploy set (the rsp's <local>|<relative> lines), only the files whose bytes changed
+    are uploaded, the .pe among them."""
+    rsp = ctx.projects / "Ticker" / "obj" / "Debug" / NANO / "qclr-run.rsp"
+    deploy = [l.split("|", 1)[0] for l in rsp.read_text(encoding="utf-8").splitlines() if "|" in l]
+    before = {f: Path(f).read_bytes() for f in deploy}
+    program = ctx.projects / "Ticker" / "Program.cs"
+    program.write_text(TICKER_CS.replace("Thread.Sleep(100)", "Thread.Sleep(101)"), encoding="utf-8")
+    r = ctx.dotnet("sdk-changed-source", "run", "--project", "Ticker", "-p:QClrRunVerbose=true")
+    changed = [Path(f).name for f in deploy if Path(f).read_bytes() != before[f]]
+    m = re.search(r"Ticker-nanoclr: (\d+) of (\d+) files uploaded", r.err)
+    print(f"  the one-line change altered {changed} of {[Path(f).name for f in deploy]}", flush=True)
+    return [] if r.rc == 0 and "Ticker.pe" in changed and m and int(m[1]) == len(changed) and \
+        int(m[2]) == len(deploy) and "ticker done" in r.out else [f"changed locally {changed}", r.brief()]
+
+
+def check_sdk_errors(ctx):
+    def coded(r, code, texts=()):
+        return [] if r.rc not in (0, None) and code in r.text and all(t in r.text for t in texts) else [r.brief()]
+    nowhere = ctx.work / "nowhere"
+    results = (
+        coded(ctx.dotnet("sdk-error-args", "run", "--project", "Ticker", "--", "arg"), "QCLR1043"),
+        coded(ctx.dotnet("sdk-error-target", "run", "--project", "Ticker", "-p:QClrTarget=nope"), "QCLR1044"),
+        coded(ctx.dotnet("sdk-error-run-local", "run", "--project", "Ticker", "-p:QClrRunLocal=true"), "QCLR1041"),
+        coded(ctx.dotnet("sdk-error-run-tool", "run", "--project", "Ticker",
+                         f"-p:QClrRunTool={nowhere / 'qclr-run.dll'}"), "QCLR1047"),
+        coded(ctx.dotnet("sdk-error-interpreter", "run", "--project", "Ticker",
+                         f"-p:QClrInterpreterBuild={nowhere / '{arch}'}{os.sep}"), "QCLR1042"))
+    r = ctx.dotnet("sdk-error-deploy", "build", "Ticker", "-t:QClrDeploy", "-p:QClrTarget=nope", "-nologo")
+    deploy = [] if r.rc != 0 and "QCLR1044" in r.out and "MSB3073" not in r.out and "QCLR1045" not in r.out \
+        else [r.brief()]
+    multi = coded(ctx.dotnet("sdk-error-deploy-dir", "build", "Multi", "-t:QClrDeploy",
+                             f"-p:QClrDeployDir={ROOT}-dd2", "-nologo"), "QCLR1046")
+    include = coded(ctx.dotnet("sdk-error-env-include", "run", "--project", "Ticker", "-p:QClrRunTestBadEnv=true"),
+                    "QCLR1043", ["Value="])
+    r = ctx.dotnet("sdk-error-library", "build", "QLib", "-t:QClrDeploy", "-nologo")
+    library = coded(r, "QCLR1048") + (["QLib was built"] if (ctx.projects / "QLib" / "bin").exists() else [])
+    mono = coded(ctx.dotnet("sdk-error-mono-missing", "run", "--project", "MonoApp",
+                            f"-p:QClrMonoRuntime={nowhere / '{arch}'}{os.sep}"), "QCLR1042", ["Mono runtime"])
+    unset = coded(ctx.dotnet("sdk-error-mono-unset", "run", "--project", "MonoApp", "-p:QClrMonoRuntime="),
+                  "QCLR1042", ["set QClrMonoRuntime"])
+    return (*results, deploy, multi, include, library, mono, unset)
+
+
+# --- Mono ------------------------------------------------------------------------------------------------------------
+
+def mono_run(ctx, label, *args, verbose=False):
+    return ctx.dotnet(label, "run", "--project", "MonoApp", *(["-p:QClrRunVerbose=true"] if verbose else []), "--", *args)
+
+
+def check_mono_runs(ctx):
+    r = mono_run(ctx, "mono-run", *MONO_ARGS, verbose=True)
+    print(f"  first Mono run (runtime upload): {r.seconds:.0f}s", flush=True)
+    lines = r.lines
+    run = [] if r.rc == 0 and "hello mono" in lines and f"args: {'|'.join(MONO_ARGS)}" in lines and \
+        f"env: {ENV_VALUE}" in lines and "settings: x=1" in lines and "uploaded runtime mono-" in r.err else [r.brief()]
+    stderr = [] if "to stderr" in r.err and "to stderr" not in r.out else [r.brief()]
+    cwd = [] if f"cwd: {ctx.phys}/apps/MonoApp-mono" in lines else [r.brief()]
+    r = mono_run(ctx, "mono-rerun", verbose=True)
+    rerun = [] if r.rc == 0 and "already on" in r.err and re.search(r"MonoApp-mono: 0 of \d+ files uploaded", r.err) \
+        else [r.brief()]
+    r = mono_run(ctx, "mono-paths", "paths")
+    ld = next((l.split("=", 1)[1] for l in r.lines if l.startswith("LD_LIBRARY_PATH=")), "")
+    mp = next((l.split("=", 1)[1] for l in r.lines if l.startswith("MONO_PATH=")), "")
+    lib = re.fullmatch(rf"{re.escape(EXTRA_LIBS)}:({re.escape(ctx.phys)}/runtimes/mono-{ctx.arch}-[0-9a-f]+/lib)", ld)
+    paths = [] if r.rc == 0 and lib and mp == f"{ctx.phys}/apps/MonoApp-mono:{lib[1]}" else [f"LD {ld!r}, MONO {mp!r}"]
+    r = mono_run(ctx, "mono-exit", "exit", "7")
+    exit_ = [] if r.rc == 7 else [r.brief()]
+    r = mono_run(ctx, "mono-throw", "throw")
+    throw = [] if r.rc == 1 and "boom from Mono" in r.err else [r.brief()]
+    return run, stderr, cwd, rerun, paths, exit_, throw
+
+
+def check_mono_stops(ctx):
+    p = ctx.dotnet_live("mono-ctrl-break", "run", "--project", "MonoApp", "-p:QClrRunVerbose=true", "--", "tick")
+    m = p.wait_for(STARTED.pattern, "err", 120)
+    ticked = bool(p.wait_for(r"^tick 2$", "out", 60))
+    p.brk()
+    rc = p.finish(60)
+    brk = [] if m and ticked and rc == 130 and not ctx.remote.alive(m[1]) else [p.brief()]
+    brk += ctx.leftovers()
+    k = ctx.dotnet_live("mono-killed", "run", "--project", "MonoApp", "-p:QClrRunVerbose=true", "--", "sleep")
+    m = k.wait_for(STARTED.pattern, "err", 120)
+    k.kill()
+    k.finish()
+    time.sleep(2)
+    left = bool(m) and ctx.remote.alive(m[1])
+    r = ctx.dotnet_live("mono-after-killed", "run", "--project", "MonoApp", "-p:QClrRunVerbose=true", "--", "sleep")
+    m2 = r.wait_for(STARTED.pattern, "err", 120)
+    r.brk()
+    rc = r.finish(60)
+    killed = [] if left and m2 and rc == 130 and \
+        re.search(rf"stopping the previous run of MonoApp on {TARGET} \(pid {m[1]}\)", r.text("err")) \
+        else [f"left={left} {r.brief()}"]
+    return brk, killed + ctx.leftovers()
+
+
+def check_mono_deploy(ctx):
+    r = ctx.dotnet("mono-deploy", "build", "MonoApp", "-t:QClrDeploy", "-nologo")
+    folder, script = deploy_folder(r)
+    out = ctx.remote.out(f"{script} one 'two three' 2>&1") if script else ""
+    return [] if r.rc == 0 and "args: one|two three" in out and "hello mono" in out else [r.brief(), f"run.sh {out!r}"]
+
+
+def check_multi_alternate(ctx):
+    """Each leg has its own folder; alternating -f uploads nothing the second time."""
+    first = ctx.dotnet("mono-multi-net", "run", "--project", "Multi", "-f", NET, "-p:QClrRunVerbose=true")
+    nano = ctx.dotnet("mono-multi-nano-again", "run", "--project", "Multi", "-f", NANO, "-p:QClrRunVerbose=true")
+    net = ctx.dotnet("mono-multi-net-again", "run", "--project", "Multi", "-f", NET, "-p:QClrRunVerbose=true")
+    apps = ctx.ls(f"{ctx.phys}/apps")
+    problems = [] if first.rc == 0 and "multi on Mono" in first.lines else [first.brief()]
+    problems += [] if nano.rc == 0 and re.search(r"Multi-nanoclr: 0 of \d+ files uploaded", nano.err) else [nano.brief()]
+    problems += [] if net.rc == 0 and re.search(r"Multi-mono: 0 of \d+ files uploaded", net.err) and \
+        "multi on Mono" in net.lines else [net.brief()]
+    return problems + ([] if {"Multi-nanoclr", "Multi-mono"} <= apps else [f"apps {sorted(apps)}"])
+
+
+def check_mono_runtime_change(ctx):
+    """A redeploy with another Mono runtime (one file more): one deployed line naming it, the old runtime pruned."""
+    src = Path(str(ctx.a.mono_runtime).replace("{arch}", ctx.arch))
+    changed = ctx.work / "mono-changed"
+    shutil.copytree(src, changed)
+    (changed / "lib" / "qclr-runtest-extra.txt").write_text("a changed runtime\n", encoding="utf-8")
+    before = {n for n in ctx.runtimes() if n.startswith("mono-")}
+    r = ctx.dotnet("mono-runtime-change", "build", "MonoApp", "-t:QClrDeploy", f"-p:QClrMonoRuntime={changed}{os.sep}",
+                   "-p:QClrRunVerbose=true", "-nologo")
+    folder, script = deploy_folder(r)
+    m = re.search(r"uploaded runtime (mono-\S+)", r.out + r.err)
+    now = {n for n in ctx.runtimes() if n.startswith("mono-")}
+    lines = deployed_line(ctx, folder)
+    out = ctx.remote.out(f"{script} 2>&1") if script else ""
+    return [] if r.rc == 0 and m and now == {m[1]} and len(before) == 1 and not before & now and \
+        lines == [(m[1], folder)] and "hello mono" in out else \
+        [f"mono runtimes {sorted(before)} then {sorted(now)}, lines {lines}, run.sh {out[-200:]!r}", r.brief()]
+
+
+# --- the end ---------------------------------------------------------------------------------------------------------
+
+def check_hygiene(ctx):
+    decoy = [] if ctx.decoy_pid and ctx.remote.alive(ctx.decoy_pid) else [f"the decoy runner (pid {ctx.decoy_pid}) is gone"]
+    left = ctx.leftovers() + ctx.stray_left()
+    return decoy, left, check_deploy_dir_gone(ctx), check_clean_all(ctx)
+
+
+def check_deploy_dir_gone(ctx):
+    """A deploy folder that no longer exists keeps nothing: clean --runtimes prunes its runtime, clean --apps drops
+    its deployed line. The live deploy folder (sdk/deploy-dir's) and its runtime stay."""
+    gone, live = f"{ROOT}-dd3", f"{ctx.tmp_phys}/{ROOT.rsplit('/', 1)[1]}-dd"
+    r = ctx.dotnet("hygiene-deploy-dir-gone", "build", "Multi", "-t:QClrDeploy", "-f", NANO,
+                   f"-p:QClrDeployDir={gone}", f"-p:QClrInterpreterBuild={ctx.fake}{os.sep}", "-nologo")
+    folder, _ = deploy_folder(r)
+    line = deployed_line(ctx, folder) if folder else []
+    own = line[0][0] if len(line) == 1 else None
+    problems = [] if r.rc == 0 and own and own != ctx.real else [f"deployed lines {line}", r.brief()]
+    ctx.remote.run(f"rm -rf {gone}; sync")
+    rr = ctx.qclr("hygiene-clean-runtimes", "clean", TARGET, "--runtimes")
+    names = ctx.runtimes()
+    if not (rr.rc == 0 and own and f"deleted runtime {own}" in rr.out and own not in names and ctx.real in names):
+        problems += [f"runtimes after clean --runtimes {sorted(names)}", rr.brief()]
+    apps = ctx.ls(f"{ctx.phys}/apps")
+    ra = ctx.qclr("hygiene-clean-apps", "clean", TARGET, "--apps")
+    deleted = set(re.findall(r"^deleted app (\S+)$", ra.out, re.M))
+    rest = ctx.deployed()
+    if not (ra.rc == 0 and deleted == apps and not ctx.ls(f"{ctx.phys}/apps") and folder
+            and all(d[1] != folder for d in rest) and rest == [(ctx.real, live)]):
+        problems += [f"apps {sorted(apps)}, deleted {sorted(deleted)}, deployed after clean --apps {rest}", ra.brief()]
+    return problems
+
+
+def check_clean_all(ctx):
+    """With the last deploy folder deleted too, clean --all leaves no runtime and an empty deployed file."""
+    ctx.remote.run(f"rm -rf {ROOT}-dd; sync")
+    r = ctx.qclr("clean-all", "clean", TARGET, "--all")
+    names, rest = ctx.runtimes(), ctx.deployed()
+    return [] if r.rc == 0 and f"deleted runtime {ctx.real}" in r.out and not names and not rest and \
+        not ctx.ls(f"{ctx.phys}/apps") else [f"runtimes left {sorted(names)}, deployed {rest}", r.brief()]
+
+
+def cleanup(ctx):
+    for p in list(ctx.live):
+        try:
+            p.kill()
+            p.finish(10)
+        except Exception:  # best effort: everything below still runs
+            pass
+    if ctx.phys:
+        ctx.kill_ours()
+        ctx.end_strays(ctx.strays)  # already ended unless a check crashed; each PID's identity is checked again
+        rc, out, err = ctx.remove_remote()
+        if rc or ctx.remote.out(f"ls -d {ROOT} {ROOT}-* 2>/dev/null").strip():
+            print(f"warning: could not remove {ROOT}* from the target: {(out + err).strip()}", flush=True)
+
+
+def main():
+    started = time.monotonic()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", required=True)
+    ap.add_argument("--known-hosts", type=Path, required=True)
+    ap.add_argument("--identity", type=Path, default=DEFAULT_IDENTITY)
+    ap.add_argument("--interpreter", default=str(DEFAULT_INTERPRETER))
+    ap.add_argument("--mono-runtime")
+    ap.add_argument("--corelib", type=Path, default=sdk.DEFAULT_CORELIB)
+    ap.add_argument("--mdp", type=Path, default=sdk.DEFAULT_MDP)
+    ap.add_argument("--work", type=Path, default=DEFAULT_WORK)
+    a = ap.parse_args()
+    if os.name != "nt":
+        fail("Windows only (CTRL_BREAK_EVENT, taskkill)")
+    a.corelib, a.mdp, a.known_hosts, a.identity = (a.corelib.resolve(), a.mdp.resolve(), a.known_hosts.resolve(),
+                                                   a.identity.expanduser().resolve())
+    a.interpreter = str(Path(a.interpreter).resolve())
+    for f in [*(a.corelib / f"mscorlib.{e}" for e in ("dll", "pe", "pdbx")), a.mdp / sdk.MDP_DLL, a.known_hosts,
+              a.identity, sdk.SDK_PROJ]:
+        if not f.is_file():
+            fail(f"missing {f}")
+    for tool in ("dotnet", "ssh", "taskkill"):
+        if shutil.which(tool) is None:
+            fail(f"{tool} is not on PATH")
+    work = a.work.resolve()
+    prepare_work(work)
+    ctx = Context(a, work)
+
+    probe_target(ctx)
+    real = Path(ctx.interpreter.replace("{arch}", ctx.arch))
+    for f in (real / "bin" / RUNNER, real / "lib" / "nanoFramework.nanoCLR.so"):
+        if not f.is_file():
+            fail(f"missing {f} (--interpreter)")
+    if a.mono_runtime:
+        mono = Path(a.mono_runtime.replace("{arch}", ctx.arch)).resolve()
+        if not (mono / MONO).is_file() or not (mono / ".qclr-mono-runtime").is_file():
+            fail(f"{mono} isn't a runtime-only Mono stage (mono_qnx_run.py --runtime-only --libs-pack ...)")
+        a.mono_runtime = str(Path(a.mono_runtime).resolve())
+    free = free_kib(ctx)
+    if free < NANO_ROOM:
+        fail(f"the target's /tmp has {free} KiB free; the nanoCLR checks need {NANO_ROOM}")
+    if not a.mono_runtime:
+        ctx.mono_skip = "no --mono-runtime"
+    else:
+        need = sum(-(-f.stat().st_size // 4096) * 4 for f in mono.rglob("*") if f.is_file()) + MONO_MARGIN  # 4 KiB blocks
+        if free < need:
+            ctx.mono_skip = f"the target's /tmp has {free} KiB free and the Mono checks need about {need}"
+    if ctx.mono_skip:
+        print(f"the Mono checks are skipped: {ctx.mono_skip}", flush=True)
+
+    check = Checks()
+    section_times = {}
+
+    def run(names, func, *args):
+        names = (names,) if isinstance(names, str) else names
+        t0 = time.monotonic()
+        try:
+            results = func(*args)
+            for name, problems in zip(names, (results,) if len(names) == 1 else results):
+                check(name, problems)
+        except Exception as e:  # a crashed check fails; the others still run
+            for name in names:
+                check(name, [f"crashed: {e!r}"])
+        section = names[0].split("/")[0]
+        section_times[section] = section_times.get(section, 0) + time.monotonic() - t0
+
+    try:  # the setup too: a failure there (fail() is a SystemExit) still ends the decoy and removes the folders
+        pack_sdk(ctx)
+        write_projects(ctx)
+        make_interpreters(ctx)
+        start_decoy(ctx)
+        print(f"setup: QClr.Sdk {ctx.version}, target {a.host} ({ctx.arch}, /tmp -> {ctx.tmp_phys}, {free} KiB "
+              f"free), decoy pid {ctx.decoy_pid}, {time.monotonic() - started:.0f} s", flush=True)
+        run(("targets/add-known", "targets/add-unknown", "targets/add-wrong-key", "targets/add-pinned", "targets/list"),
+            check_targets, ctx)
+        run(("hostkeys/changed", "hostkeys/revoked", "hostkeys/unknown-host"), check_hostkeys, ctx)
+        run(("runs/first-upload", "runs/filtered", "runs/rerun"), check_first_runs, ctx)
+        run(("runs/live-output", "runs/ctrl-break"), check_ctrl_break, ctx)
+        run("runs/replace", check_replace, ctx)
+        run(("runs/killed-chatty", "runs/killed-silent"), check_killed, ctx)
+        run("runs/reused-pid", check_reused_pid, ctx)
+        run(("locks/stale-dead", "locks/stale-recycled"), check_stale_locks, ctx)
+        run(("locks/live-wait", "locks/holder-gone"), check_live_lock, ctx)
+        run("locks/contention", check_contention, ctx)
+        run("locks/same-app", check_same_app, ctx)
+        run("locks/unlock", check_unlock, ctx)
+        run(("errors/args-nanoclr", "errors/env-name", "errors/no-interpreter", "errors/unknown-target",
+             "errors/no-target"), check_errors, ctx)
+        run(("roots/symlink", "roots/group-writable", "roots/other-owner", "roots/unmarked", "roots/slash"),
+            check_roots, ctx)
+        run("updates/changed-file", check_changed_file, ctx)
+        run("updates/out-of-space", check_out_of_space, ctx)
+        run("updates/killed-upload", check_killed_upload, ctx)
+        run("updates/prune-back", check_prune_back, ctx)
+        run(("sdk/run", "sdk/rsp-env", "sdk/verbose"), check_sdk_runs, ctx)
+        run(("sdk/deploy", "sdk/run-sh-env", "sdk/deployed-once"), check_sdk_deploy, ctx)
+        run("sdk/clean-runtimes", check_clean_runtimes, ctx)
+        run(("sdk/deploy-dir", "sdk/deploy-dir-inside"), check_deploy_dir, ctx)
+        run("sdk/deploy-dir-user-part", check_deploy_dir_user_part, ctx)
+        run(("sdk/redeploy-interpreter", "sdk/run-rewrites-deployed"), check_sdk_redeploys, ctx)
+        run(("sdk/multi-nano", "sdk/run-local"), check_sdk_misc, ctx)
+        run("sdk/changed-source", check_changed_source, ctx)
+        run(("sdk-errors/args", "sdk-errors/unknown-target", "sdk-errors/run-local-nano", "sdk-errors/no-run-tool",
+             "sdk-errors/no-interpreter", "sdk-errors/deploy-error", "sdk-errors/deploy-dir-multi",
+             "sdk-errors/env-include", "sdk-errors/deploy-library", "sdk-errors/no-mono-runtime",
+             "sdk-errors/mono-runtime-unset"), check_sdk_errors, ctx)
+        mono_checks = [(("mono/run", "mono/stderr", "mono/cwd", "mono/rerun", "mono/search-paths", "mono/exit-code",
+                         "mono/exception"), check_mono_runs), (("mono/ctrl-break", "mono/killed-silent"), check_mono_stops),
+                       ("mono/deploy-run-sh", check_mono_deploy), ("mono/multi-alternate", check_multi_alternate),
+                       ("mono/runtime-change", check_mono_runtime_change)]
+        for names, func in mono_checks:
+            if ctx.mono_skip:
+                for name in (names,) if isinstance(names, str) else names:
+                    check.skip(name, ctx.mono_skip)
+            else:
+                run(names, func, ctx)
+        run(("hygiene/decoy", "hygiene/nothing-left", "hygiene/deploy-dir-gone", "hygiene/clean-all"),
+            check_hygiene, ctx)
+    finally:
+        cleanup(ctx)
+
+    for section, expected in SECTIONS.items():
+        print(f"[RUN] section {section}: pass={check.count('ok', section)} fail={check.count('fail', section)} "
+              f"skip={check.count('skip', section)} expected={expected} time={section_times.get(section, 0):.0f}s")
+    passed, failed, skipped = check.count("ok"), check.count("fail"), check.count("skip")
+    print(f"[RUN] summary pass={passed} fail={failed} skip={skipped} expected={EXPECTED} "
+          f"time={time.monotonic() - started:.0f}s")
+    print(f"output: {work}")
+    sys.exit(0 if failed == 0 and passed + skipped == len(check.results) == EXPECTED else 1)
+
+
+if __name__ == "__main__":
+    main()

@@ -166,10 +166,11 @@ public sealed class Runner
                     if (!previous.Stop(session)) throw new ToolException($"the previous run (pid {previous.Pid}) on {session.Target.Name} won't stop");
                 }
                 cancel.Token.ThrowIfCancellationRequested();
-                await StartAsync(Command(request, app, runtime), RemoteShell.Join(runtime, ProgramOf(request.Runtime)), app);
+                // nanoCLR's own startup output is filtered; Mono prints none
+                await StartAsync(Command(request, app, runtime), RemoteShell.Join(runtime, ProgramOf(request.Runtime)), app,
+                                 request.Runtime == "nanoclr" && !request.Verbose ? new StartupFilter() : null);
             }
-            // nanoCLR's own startup output is filtered; Mono prints none
-            return await StreamAsync(physicalRoot, request.Runtime == "nanoclr" && !request.Verbose ? new StartupFilter() : null);
+            return await StreamAsync(physicalRoot);
         }
         catch (OperationCanceledException) when (execution is null)
         {
@@ -183,9 +184,10 @@ public sealed class Runner
         }
     }
 
-    // Starts the command and records its PID in run.pid, under the caller's lock. If anything fails once the program
-    // may be running, it is stopped before the error goes on.
-    private async Task StartAsync(string commandText, string exe, string app)
+    // Starts the command, starts copying its output as soon as its PID line arrives (before the bookkeeping, so the
+    // first lines aren't held back), and records the PID in run.pid, under the caller's lock. If anything fails once
+    // the program may be running, it is stopped before the error goes on.
+    private async Task StartAsync(string commandText, string exe, string app, StartupFilter? filter)
     {
         var c = command = session.Ssh.CreateCommand(commandText);
         Task started;
@@ -206,6 +208,7 @@ public sealed class Runner
             }
             if (!first.StartsWith("QCLRPID=")) throw new ToolException($"unexpected first line from {session.Target.Name}: {first}");
             run = new AppRun(first[8..].Trim(), exe, app);
+            pumps = Pump(c, stdout, filter);
             run.Write(session);
             log($"started pid {run.Pid}");
             lock (stoppers)
@@ -220,13 +223,16 @@ public sealed class Runner
             catch (Exception e) when (IsQuiet(e)) { }
             try { run?.Kill(session); }
             catch (Exception e) when (IsQuiet(e)) { }
+            // a pump already started ends with the channel; let it finish before the command is disposed
+            try { pumps?.Wait(TimeSpan.FromSeconds(2)); }
+            catch (Exception) { }
             throw;
         }
     }
 
-    private async Task<int> StreamAsync(string physicalRoot, StartupFilter? filter)
+    // Copies the program's stdout (through the filter) and stderr to the console until the channel ends
+    private static Task Pump(SshCommand c, StreamReader reader, StartupFilter? filter)
     {
-        var (c, reader, started) = (command!, stdout!, execution!);
         var outTask = Task.Run(async () =>
         {
             while (await reader.ReadLineAsync() is { } line)
@@ -238,6 +244,12 @@ public sealed class Runner
             using var stderr = new StreamReader(c.ExtendedOutputStream);
             while (await stderr.ReadLineAsync() is { } line) Console.Error.WriteLine(line.TrimEnd('\r'));
         });
+        return Task.WhenAll(outTask, errTask);
+    }
+
+    private async Task<int> StreamAsync(string physicalRoot)
+    {
+        var (c, started) = (command!, execution!);
         try { await started; }
         catch (OperationCanceledException) { }
         catch (Exception e) when (IsConnectionLoss(e))
@@ -245,7 +257,7 @@ public sealed class Runner
             Console.Error.WriteLine($"qclr-run : error : the connection to {session.Target.Name} was lost ({e.Message}); pid {run?.Pid ?? "?"} may still be running");
             return 255;
         }
-        await Quietly(Task.WhenAll(outTask, errTask).WaitAsync(TimeSpan.FromSeconds(5)));
+        await Quietly((pumps ?? Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(5)));
         Task[] stops;
         lock (stoppers) stops = [.. stoppers];
         await Quietly(Task.WhenAll(stops));
@@ -329,6 +341,9 @@ public sealed class Runner
     private SshCommand? command;
 
     private StreamReader? stdout;
+
+    // Copying the program's output, started as soon as its PID line arrives
+    private Task? pumps;
 
     private Task? execution;
 
