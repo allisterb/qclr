@@ -73,6 +73,9 @@ public sealed class RemoteShellTests
     [InlineData("a$b", false)]
     [InlineData("ünï", false)]
     [InlineData("a\nb", false)]
+    [InlineData("a\n", false)]
+    [InlineData("App.pe\r\n", false)]
+    [InlineData("\n", false)]
     [InlineData("a\\b", false)]
     public void IsName_AcceptsOnlyPortableNames(string name, bool expected) =>
         Assert.Equal(expected, RemoteShell.IsName(name));
@@ -94,6 +97,9 @@ public sealed class RemoteShellTests
     [InlineData("/tmp/a b", false)]
     [InlineData("/tmp/$x", false)]
     [InlineData("/tmp/'x'", false)]
+    [InlineData("/tmp/x\n", false)]
+    [InlineData("/tmp\n/x", false)]
+    [InlineData("/\n", false)]
     public void IsAbsolutePath_AcceptsOnlyAbsolutePathsOfNames(string path, bool expected) =>
         Assert.Equal(expected, RemoteShell.IsAbsolutePath(path));
 
@@ -116,6 +122,8 @@ public sealed class RemoteShellTests
     [InlineData("de/", false)]
     [InlineData("de\\x.dll", false)]
     [InlineData("a b/x", false)]
+    [InlineData("x.pe\n", false)]
+    [InlineData("de\n/x.dll", false)]
     public void IsRelativePath_ValidatesEverySegment(string path, bool expected) =>
         Assert.Equal(expected, RemoteShell.IsRelativePath(path));
 
@@ -138,6 +146,7 @@ public sealed class RemoteShellTests
     [InlineData("a/../b")]
     [InlineData("-x")]
     [InlineData("a/.")]
+    [InlineData("x.pe\n")]
     public void RelativePath_WhenSegmentRefused_Throws(string path) =>
         Assert.Throws<ToolException>(() => RemoteShell.RelativePath(path, "deploy path"));
 
@@ -157,6 +166,8 @@ public sealed class RemoteShellTests
     [InlineData("=x")]
     [InlineData("A$=x")]
     [InlineData("ÄB=x")]
+    [InlineData("A\n=x")]
+    [InlineData("A\r\n=x")]
     public void EnvironmentVariable_WhenNameInvalid_ThrowsQclr1043(string assignment)
     {
         var e = Assert.Throws<ToolException>(() => RemoteShell.EnvironmentVariable(assignment));
@@ -229,6 +240,7 @@ public sealed class DeployFileTests
     [InlineData("de/-x")]
     [InlineData("/abs/App.pe")]
     [InlineData("a b.pe")]
+    [InlineData("x.pe\n")]
     [InlineData("")]
     public void Of_WhenRelativePathRefused_ThrowsBeforeReadingTheFile(string relative)
     {

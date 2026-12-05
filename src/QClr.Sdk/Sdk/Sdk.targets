@@ -52,8 +52,12 @@
     <_QClrInRepo Condition="Exists('$(MSBuildThisFileDirectory)..\QClr.Sdk.csproj')">true</_QClrInRepo>
     <_QClrRepoRoot Condition="'$(_QClrInRepo)' == 'true'">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\..\'))</_QClrRepoRoot>
     <QClrRunTool Condition="'$(QClrRunTool)' == '' and Exists('$(MSBuildThisFileDirectory)tools\QClr.Run\qclr-run.dll')">$(MSBuildThisFileDirectory)tools\QClr.Run\qclr-run.dll</QClrRunTool>
-    <QClrRunTool Condition="'$(QClrRunTool)' == '' and '$(_QClrInRepo)' == 'true' and Exists('$(_QClrRepoRoot)src\QClr.Run\bin\Release\net10.0\qclr-run.dll')">$(_QClrRepoRoot)src\QClr.Run\bin\Release\net10.0\qclr-run.dll</QClrRunTool>
-    <QClrRunTool Condition="'$(QClrRunTool)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)src\QClr.Run\bin\Debug\net10.0\qclr-run.dll</QClrRunTool>
+    <_QClrRunRelease Condition="'$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)src\QClr.Run\bin\Release\net10.0\qclr-run.dll</_QClrRunRelease>
+    <_QClrRunDebug Condition="'$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)src\QClr.Run\bin\Debug\net10.0\qclr-run.dll</_QClrRunDebug>
+    <!-- the newer of the two (a missing file dates from 1601): packing QClr.Sdk refreshes the Release build, building
+         or testing QClr.Run the Debug one -->
+    <QClrRunTool Condition="'$(QClrRunTool)' == '' and '$(_QClrInRepo)' == 'true' and Exists('$(_QClrRunRelease)') and $([System.IO.File]::GetLastWriteTime('$(_QClrRunRelease)').Ticks) &gt;= $([System.IO.File]::GetLastWriteTime('$(_QClrRunDebug)').Ticks)">$(_QClrRunRelease)</QClrRunTool>
+    <QClrRunTool Condition="'$(QClrRunTool)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRunDebug)</QClrRunTool>
     <QClrRunTool Condition="'$(QClrRunTool)' == ''">$(MSBuildThisFileDirectory)tools\QClr.Run\qclr-run.dll</QClrRunTool>
     <QClrInterpreterBuild Condition="'$(QClrInterpreterBuild)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)ext\nf-interpreter\build\posix-qnx-{arch}-ipc\</QClrInterpreterBuild>
     <_QClrDotnet>$(DOTNET_HOST_PATH)</_QClrDotnet>
@@ -186,6 +190,11 @@
     </PropertyGroup>
     <Error Condition="'$(_QClrDeployExit)' != '0' and !$(_QClrDeployText.Contains('qclr-run : error'))" Code="QCLR1045"
            Text="qclr-run deploy failed (exit $(_QClrDeployExit))." />
+  </Target>
+
+  <!-- the response files are written after the build's IncrementalClean, so FileWrites can't record them -->
+  <Target Name="_QClrCleanResponseFiles" AfterTargets="Clean" Condition="'$(TargetFramework)' != ''">
+    <Delete Files="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-run.rsp'));$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-deploy.rsp'))" />
   </Target>
 
   <UsingTask TaskName="QClrWriteResponseFile" TaskFactory="RoslynCodeTaskFactory"

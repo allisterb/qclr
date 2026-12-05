@@ -92,12 +92,16 @@ public sealed class Runner
     }
 
     /// <summary>
-    /// The <c>run.sh</c> a deploy writes: it starts the app as <c>qclr-run run</c> does, for boot scripts. A Mono
-    /// program also gets run.sh's own arguments; the posix nanoCLR runner takes none.
+    /// The <c>run.sh</c> a deploy writes: it starts the app as <c>qclr-run run</c> does, for boot scripts, and records
+    /// the run in <c>run.pid</c> as the tool does (exec keeps the PID), so pruning and <c>clean</c> keep its runtime and
+    /// folder and a later <c>qclr-run run</c> of the app replaces it. A Mono program also gets run.sh's own arguments;
+    /// the posix nanoCLR runner takes none.
     /// </summary>
     public static string StartScript(RunRequest request, string app, string runtime) =>
         $"#!/bin/sh\n# Starts {request.AppName} on {(request.Runtime == "mono" ? "Mono" : "nanoCLR")}. Written by qclr-run deploy; a redeploy rewrites it.\n" +
-        $"cd {RemoteShell.Quote(app)} || exit 1\n{Exec(request with { ProgramArguments = [] }, app, runtime)}{(request.Runtime == "mono" ? " \"$@\"" : "")}\n";
+        $"cd {RemoteShell.Quote(app)} || exit 1\n" +
+        $"{{ printf '%s\\n' \"$$\" {RemoteShell.Quote(RemoteShell.Join(runtime, ProgramOf(request.Runtime)))} {RemoteShell.Quote(app)} > .run.pid.$$ && mv -f .run.pid.$$ run.pid; }} 2>/dev/null || rm -f .run.pid.$$\n" +
+        $"{Exec(request with { ProgramArguments = [] }, app, runtime)}{(request.Runtime == "mono" ? " \"$@\"" : "")}\n";
 
     /// <summary>
     /// Uploads the runtime and the app (to <c>apps/&lt;name&gt;-&lt;runtime&gt;</c>, or <paramref name="deployFolder"/>,
@@ -110,7 +114,7 @@ public sealed class Runner
         bool Inside(string path, string root) => path == root || path.StartsWith(root.TrimEnd('/') + "/", StringComparison.Ordinal);
         ToolException InsideRoot() => new($"QClrDeployDir {deployFolder} is inside the target's QCLR root {session.Target.Root}; choose a folder outside it, or leave QClrDeployDir unset");
         if (deployFolder is not null && Inside(deployFolder, session.Target.Root)) throw InsideRoot();
-        var folder = deployFolder is null ? null : session.EnsureSafeFolder(deployFolder);
+        var folder = deployFolder is null ? null : session.EnsureSafeFolder(deployFolder, "QClrDeployDir");
         if (folder is not null && Inside(folder, physicalRoot)) throw InsideRoot();
         var deployer = new Deployer(session, physicalRoot, log);
         using (TargetLock.Acquire(session, physicalRoot, log, cancel: cancel))
@@ -140,11 +144,9 @@ public sealed class Runner
         : signal is { Length: > 0 } ? (Signals.Number(signal) is { } n ? 128 + n : 255)
         : status ?? 255;
 
+    /// <summary>Uploads, starts and streams a run. The caller has validated the request (nanoCLR takes no program arguments: QCLR1043 in Program).</summary>
     public async Task<int> RunAsync(string physicalRoot, RunRequest request)
     {
-        if (request.Runtime == "nanoclr" && request.ProgramArguments.Count > 0)
-            throw new ToolException("the posix nanoCLR runner takes no program arguments", "QCLR1043");
-
         Console.CancelKeyPress += OnCancel;
         try
         {
@@ -194,7 +196,7 @@ public sealed class Runner
         lock (stoppers) started = execution = c.ExecuteAsync();
         try
         {
-            stdout = new StreamReader(c.OutputStream);
+            var stdout = new StreamReader(c.OutputStream);
             string? first;
             try { first = await stdout.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30)); }
             catch (TimeoutException) { throw new ToolException($"the program didn't start on {session.Target.Name} within 30 s"); }
@@ -272,6 +274,9 @@ public sealed class Runner
         }
         if (gone && run is not null) Forget(physicalRoot, run);
         var code = ExitCode(presses > 0, c.ExitStatus, c.ExitSignal);
+        if (code == 255 && c.ExitStatus is null && presses == 0)
+            Console.Error.WriteLine($"qclr-run : error : pid {run?.Pid ?? "?"} on {session.Target.Name} ended with " +
+                                    (c.ExitSignal is { Length: > 0 } s ? $"signal {s}, which has no number here" : "no exit status or signal"));
         log($"exit status {c.ExitStatus?.ToString() ?? "-"}, signal {c.ExitSignal ?? "-"}: exit code {code}");
         return code;
     }
@@ -339,8 +344,6 @@ public sealed class Runner
     private readonly List<Task> stoppers = [];
 
     private SshCommand? command;
-
-    private StreamReader? stdout;
 
     // Copying the program's output, started as soon as its PID line arrives
     private Task? pumps;

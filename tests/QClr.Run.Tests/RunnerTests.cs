@@ -202,6 +202,7 @@ public sealed class RunnerTests
             "#!/bin/sh\n" +
             "# Starts App on nanoCLR. Written by qclr-run deploy; a redeploy rewrites it.\n" +
             $"cd '{App}' || exit 1\n" +
+            RecordLine(App, Rt + "/nanoFramework.nanoCLR.test") +
             $"exec env LD_LIBRARY_PATH='{Rt}/lib' NANOCLR_GC_PROFILE='lowlatency' '{Rt}/nanoFramework.nanoCLR.test' " +
             $"'{App}/mscorlib.pe' '{App}/App.pe' '{App}/Lib.pe' '{App}/Other.PE'\n",
             script);
@@ -217,9 +218,100 @@ public sealed class RunnerTests
             "#!/bin/sh\n" +
             "# Starts App on Mono. Written by qclr-run deploy; a redeploy rewrites it.\n" +
             $"cd '{MonoApp}' || exit 1\n" +
+            RecordLine(MonoApp, MonoRt + "/mono-sgen") +
             $"exec env MONO_PATH='{MonoApp}:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoRt}/lib' DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1' " +
             $"DOTNET_SYSTEM_TIMEZONE_INVARIANT='1' '{MonoRt}/mono-sgen' '{MonoApp}/App.dll' \"$@\"\n",
             script);
+    }
+
+    // run.sh records the run before exec (a temp file, then a rename), so tools see a boot-started app
+    private static string RecordLine(string app, string exe) =>
+        "{ printf '%s\\n' \"$$\" '" + exe + "' '" + app + "' > .run.pid.$$ && mv -f .run.pid.$$ run.pid; } 2>/dev/null || rm -f .run.pid.$$\n";
+
+    [Fact]
+    public void StartScript_RecordsTheRunOnItsOwnLine_BeforeExec()
+    {
+        var lines = Runner.StartScript(NanoRequest(), App, Rt).Split('\n');
+
+        Assert.Equal($"cd '{App}' || exit 1", lines[2]);
+        Assert.Equal(RecordLine(App, Rt + "/nanoFramework.nanoCLR.test").TrimEnd('\n'), lines[3]);
+        Assert.StartsWith("exec env ", lines[4]);
+    }
+
+    [Fact]
+    public void StartScript_QuotesTheRecordedPaths()
+    {
+        var script = Runner.StartScript(NanoRequest(), "/tmp/it's", "/tmp/rt");
+
+        Assert.Contains("printf '%s\\n' \"$$\" '/tmp/rt/nanoFramework.nanoCLR.test' '/tmp/it'\\''s' > .run.pid.$$", script);
+    }
+
+    // Runs only run.sh's record line in a temp folder and checks run.pid as AppRun.Read would
+    private static (string Text, string[] Leftovers) RunRecordLine(TempFolder temp, RunRequest request, string app, string runtime)
+    {
+        var line = Runner.StartScript(request, app, runtime).Split('\n')[3];
+        var (code, _, error) = LocalShell.Run($"cd {RemoteShell.Quote(LocalShell.ShellPath(temp.Path))} && {line}");
+        Assert.True(code == 0, error);
+        return (System.IO.File.ReadAllText(temp.Combine("run.pid")), System.IO.Directory.GetFiles(temp.Path, ".run.pid.*"));
+    }
+
+    [Theory]
+    [InlineData("nanoclr")]
+    [InlineData("mono")]
+    public void StartScript_RecordLine_WritesRunPidInTheFormatAppRunReads(string runtime)
+    {
+        LocalShell.RequireShell();
+        using var temp = new TempFolder();
+        var (app, rt) = runtime == "mono" ? (MonoApp, MonoRt) : (App, Rt);
+        var request = runtime == "mono" ? MonoRequest() : NanoRequest();
+
+        var (text, leftovers) = RunRecordLine(temp, request, app, rt);
+
+        Assert.Empty(leftovers);
+        Assert.EndsWith("\n", text);
+        var lines = text.TrimEnd('\n').Split('\n');
+        Assert.Equal(3, lines.Length);
+        // AppRun.Read's checks: a PID of digits, the program under the runtimes folder (an absolute path), the app
+        Assert.Matches("^[0-9]+$", lines[0]);
+        Assert.Equal(RemoteShell.Join(rt, Runner.ProgramOf(runtime)), lines[1]);
+        Assert.StartsWith("/data/var/tmp/qclr/runtimes/", lines[1]);
+        Assert.True(RemoteShell.IsAbsolutePath(lines[1]));
+        Assert.Equal(app, lines[2]);
+    }
+
+    [Fact]
+    public void StartScript_RecordLine_ReplacesAnOldRunPid()
+    {
+        LocalShell.RequireShell();
+        using var temp = new TempFolder();
+        temp.File("run.pid", "1\n/old/exe\n/old/app\n");
+
+        var (text, leftovers) = RunRecordLine(temp, NanoRequest(), App, Rt);
+
+        Assert.Empty(leftovers);
+        Assert.DoesNotContain("/old/", text);
+        Assert.EndsWith($"\n{Rt}/nanoFramework.nanoCLR.test\n{App}\n", text);
+    }
+
+    [Fact]
+    public void StartScript_NanoClr_RecordsThePidThatTheExecdProgramRunsAs()
+    {
+        LocalShell.RequireShell();
+        using var temp = new TempFolder();
+        var app = LocalShell.ShellPath(temp.Combine("app"));
+        var rt = LocalShell.ShellPath(temp.Combine("rt"));
+        // a stand-in runner that prints its own PID; exec keeps the shell's, which run.sh recorded
+        temp.File(System.IO.Path.Combine("rt", Runner.NanoClrRunner), "#!/bin/sh\necho \"pid=$$\"\n");
+        temp.File(System.IO.Path.Combine("app", "mscorlib.pe"), "pe");
+        temp.File(System.IO.Path.Combine("app", "run.sh"), Runner.StartScript(NanoRequest(), app, rt));
+
+        var (code, output, error) = LocalShell.Run($"sh '{app}/run.sh'");
+
+        Assert.True(code == 0, error);
+        var pid = System.IO.File.ReadAllText(temp.Combine("app", "run.pid")).Split('\n');
+        Assert.Equal($"pid={pid[0]}", output.Trim());
+        Assert.Equal([$"{rt}/{Runner.NanoClrRunner}", app, ""], pid[1..]);
+        Assert.Empty(System.IO.Directory.GetFiles(temp.Combine("app"), ".run.pid.*"));
     }
 
     [Fact]

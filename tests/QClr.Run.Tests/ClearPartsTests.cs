@@ -89,23 +89,7 @@ public sealed class ClearPartsTests
         if (!File.ReadAllText(link).EndsWith('!')) Assert.Skip("ln made a copy, not a hard link");
     }
 
-    // A symlink to a folder: ln -s, or on Windows (where symlinks need a privilege) a junction, which Git's sh reports
-    // as a symlink. Skips unless the sh sees a link.
-    private static void FolderLink(string target, string link)
-    {
-        var made = LocalShell.Run($"ln -s {Q(target)} {Q(link)}", new Dictionary<string, string> { ["MSYS"] = "winsymlinks:nativestrict" });
-        if (made.Code != 0 && OperatingSystem.IsWindows())
-        {
-            using var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", ["/c", "mklink", "/J", link, target])
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false
-            })!;
-            mklink.WaitForExit(10_000);
-        }
-        if (LocalShell.Run($"[ -L {Q(link)} ] && [ -d {Q(link)} ]").Code != 0) Assert.Skip("this machine can't make a folder link that sh sees as one");
-    }
+    private static void FolderLink(string target, string link) => LocalShell.FolderLink(target, link);
 
     [Fact]
     public void ClearParts_WhenRun_DeletesOnlyTheToolsOwnPartFiles()

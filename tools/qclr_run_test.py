@@ -1,14 +1,18 @@
 """Integration test of qclr-run and QClr.Sdk's run and deploy (task 0011 step 5) against one QNX target over SSH.
 
 Usage: python -I tools/qclr_run_test.py --host HOST --known-hosts FILE [--identity KEY] [--interpreter DIR]
-                                        [--mono-runtime DIR] [--corelib DIR] [--mdp DIR] [--work DIR]
+                                        [--mono-runtime DIR [--allow-mono-skip]] [--sdp DIR] [--corelib DIR]
+                                        [--mdp DIR] [--work DIR]
 
   --host           the target (logged in as root); --known-hosts pins its host key (never modified: the test copies it)
   --identity       SSH key (default ~/.ssh/qflat_qnx_vm)
   --interpreter    posix nanoCLR build folder, {arch} = the target's (default the repo's
                    ext/nf-interpreter/build/posix-qnx-{arch}-ipc); also the manifest packed into the SDK
   --mono-runtime   a runtime-only Mono stage (mono_qnx_run.py --runtime-only --libs-pack ...; {arch} allowed). Without
-                   it, or when the target's /tmp lacks room for it, the Mono checks are reported as skipped
+                   it the Mono checks are reported as skipped. If it is given and the target's /tmp lacks room for it,
+                   they are skipped too, but the run fails unless --allow-mono-skip is given
+  --sdp            QNX SDP root, for the mkqnx6fs that formats the out-of-space check's RAM disk (the target images
+                   have none); without it that check is reported as skipped
   --corelib        mscorlib.dll/.pe/.pdbx for the test CoreLibrary package (default nf_corelib_build.py's output)
   --mdp            the .NET 10 MetadataProcessor build packed into the SDK (as qclr_sdk_test.py)
   --work           local scratch folder outside the repository (default %TEMP%\\qclr-runtest); emptied first, only if
@@ -23,11 +27,13 @@ ticks 500 ms apart), Sleeper (silent for 60 s), Decoy (silent for 30 min), Multi
 Lib (net10.0); QLib (a netnano1.0 library) is left unbuilt. It writes a targets file of its own (QCLR_TARGETS_FILE),
 and a copy of --known-hosts for target add to append to.
 
-On the target it uses only /tmp/qclr-runtest (the target's root) and /tmp/qclr-runtest-<name> folders beside it;
-both are deleted at the start if a run left them, and at the end (qclr-run clean --all, then rm -rf and sync). Other
-folders, such as /tmp/qclr-vsdbg, /tmp/qclr-mono and /tmp/qclr-check, are never touched. Processes are stopped only
-by the PIDs this test started, or with qnx_procs.kill_from over its own folders. A decoy nanoCLR runner (the
-program name nf_qnx_debug.py runs, from /tmp/qclr-runtest-decoy) runs through the whole test and must survive it.
+On the target it uses only /tmp/qclr-runtest (the target's root) and /tmp/qclr-runtest-<name> folders beside it, and
+for out-of-space a RAM disk (/dev/shmem/qclr-runtest-ramdisk.img through a devb-loopback of its own, mounted at
+/tmp/qclr-runtest-ramdisk). All are removed at the start if a run left them, and at the end (qclr-run clean --all,
+then the RAM disk, rm -rf and sync). Other folders, such as /tmp/qclr-vsdbg, /tmp/qclr-mono and /tmp/qclr-check, are
+never touched. Processes are stopped only by the PIDs this test started, or with qnx_procs.kill_from over its own
+folders. A decoy nanoCLR runner (the program name nf_qnx_debug.py runs, from /tmp/qclr-runtest-decoy) runs through the
+whole test and must survive it.
 
 Checks, one "[RUN] check <section>/<name>: ok|FAIL ...|skipped ..." line each:
   targets/   add-known (a key known_hosts lists), add-unknown (refused, fingerprint printed), add-wrong-key (a
@@ -38,8 +44,8 @@ Checks, one "[RUN] check <section>/<name>: ok|FAIL ...|skipped ..." line each:
              uploaded, runtime already there), live-output (ticks 500 ms apart: the first gap within 50 ms, since
              qclr-run copies output before its start-up bookkeeping, the later ones within 100 ms), ctrl-break (130,
              the program gone within 1 s), replace (a newer run stops the older, started first; the older exits 143),
-             killed-chatty (a killed tool's ticking program dies), killed-silent (a killed tool's
-             silent program is left, and the next run stops it), reused-pid (a sleep whose PID run.pid names survives)
+             killed-chatty (a killed tool's ticking program dies), killed-silent (a killed tool's silent program is
+             left, and the next run stops it), reused-pid (a sleep whose PID run.pid names survives)
   locks/     stale-dead (a dead holder is taken over), stale-recycled (a holder PID that now runs sleep), live-wait (a
              lock held from an open ssh connection makes a run wait about 60 s, then fail naming it), holder-gone (once
              that connection drops the next run takes over at once), contention (two runs both wait on a held lock,
@@ -48,23 +54,30 @@ Checks, one "[RUN] check <section>/<name>: ok|FAIL ...|skipped ..." line each:
   errors/    qclr-run's own: args-nanoclr and env-name (QCLR1043), no-interpreter (QCLR1042), unknown-target (QCLR1044),
              no-target (QCLR1040)
   roots/     symlink, group-writable, other-owner (refused, nothing written), unmarked (a non-empty folder without
-             .qclr-root is refused even by clean, its file untouched), slash ('/')
-  updates/   changed-file (one file uploaded over the old), out-of-space (a filler leaves too little room: the upload
-             fails with the target's df), killed-upload (a tool killed while uploading a 12 MiB runtime; the rerun
-             takes the stale lock over without waiting and ends with that runtime whole; .part files still held open,
-             by a planted sleep and by the killed tool's sftp-server if it outlived its connection, are truncated, so
-             /tmp's free space comes back within 256 KiB), prune-back (back to the real build: the padded runtime is
-             deleted)
+             .qclr-root is refused even by clean, "isn't the tool's folder; choose another --root", its file
+             untouched), slash ("'/' can't be used; choose another --root")
+  updates/   changed-file (one file uploaded over the old), out-of-space (on a 24 MiB qnx6 RAM disk of the test's own,
+             the root of a second target entry, a filler leaves 2 MiB: the upload fails with that disk's df; skipped
+             without --sdp or devb-loopback; the target's own file systems are never filled), killed-upload (a tool
+             killed while uploading a 12 MiB runtime; the rerun takes the stale lock over without waiting and ends
+             with that runtime whole; .part files still held open, by a planted sleep and by the killed tool's
+             sftp-server if it outlived its connection, are truncated, so free space plus the root's du comes back
+             within 256 KiB), prune-back (back to the real build: the padded runtime is deleted)
   sdk/       run (dotnet run -p:QClrTarget), rsp-env (a QClrRunEnvironment value with ';', '$' and quotes, verbatim),
              verbose, deploy (QClrDeploy; run.sh runs the app), run-sh-env, deployed-once (a redeploy keeps one line),
              clean-runtimes (keeps the deployed app's runtime, deletes an unused one), deploy-dir (QClrDeployDir with
              -f), deploy-dir-user-part (in that folder a redeploy clears only qclr-run's own .<name>.<32 hex>.part
              leftovers, at the top and in a data/ subfolder: a user's .mine.part folder and .notes.part file stay
              untouched, a tool-form leftover that is a symlink to a file outside is removed without touching that
-             file, and a symlinked subfolder isn't followed), deploy-dir-inside (refused,
-             nothing created), redeploy-interpreter (run.sh and deployed move to the new runtime, unused ones
-             pruned), run-rewrites-deployed, multi-nano (-f netnano1.0), run-local (QClrRunLocal on net10.0 runs on
-             this PC), changed-source (a one-line change uploads only the files that changed)
+             file, and a symlinked subfolder isn't followed), deploy-dir-inside (refused, nothing created; and a
+             non-empty folder not the tool's is refused with "choose another QClrDeployDir"), redeploy-interpreter
+             (run.sh and deployed move to the new runtime, unused ones pruned), run-rewrites-deployed, multi-nano (-f
+             netnano1.0), run-local (QClrRunLocal on net10.0 runs on this PC), changed-source (a one-line change
+             uploads only the files that changed), run-sh-boot (run.sh, started detached as a boot script would,
+             records run.pid; clean --apps keeps its folder, a redeploy on another runtime keeps the one it runs on,
+             and a qclr-run run of the app stops it), deploy-dir-boot (the same in a QClrDeployDir: its run.pid keeps
+             its runtime through a redeploy on another one; once that run is stopped, clean --runtimes deletes the
+             runtime; with run.pid a symlink to a FIFO outside, clean --runtimes neither follows it nor stalls)
   sdk-errors/ args (QCLR1043), unknown-target (QCLR1044), run-local-nano (QCLR1041), no-run-tool (QCLR1047),
              no-interpreter (QCLR1042), deploy-error (QCLR1044 alone: no MSB3073 or QCLR1045), deploy-dir-multi
              (QCLR1046), env-include (NAME=value, QCLR1043), deploy-library (QCLR1048 before building), no-mono-runtime
@@ -87,7 +100,8 @@ updates/killed-upload-sftp-left (whether the killed tool's sftp-server outlived 
 open; the test ends it after the rerun) and updates/killed-upload-space (free space after the rerun and expected).
 
 Every command's output is saved under --work/logs. Exits 0 only if no check failed and every expected check passed or
-was skipped (the Mono checks only).
+was skipped: the Mono checks without --mono-runtime (or with it and --allow-mono-skip), out-of-space without --sdp or
+devb-loopback.
 """
 import argparse, json, os, re, shlex, shutil, signal, stat, subprocess, sys, tempfile, threading, time, uuid, zipfile
 import xml.etree.ElementTree as ET
@@ -107,18 +121,25 @@ NANO, NET = sdk.NANO, sdk.NET
 RUNNER, MONO = "nanoFramework.nanoCLR.test", "mono-sgen"
 TARGET = "runtest"
 ROOT = "/tmp/qclr-runtest"
-SIBLINGS = ("bin", "decoy", "link", "linked", "gw", "own", "full", "dd", "dd2", "dd3", "victim", "fill")  # /tmp/qclr-runtest-<name>
+SIBLINGS = ("bin", "decoy", "link", "linked", "gw", "own", "full", "dd", "dd2", "dd3", "dd4", "victim",
+            "ramdisk")  # /tmp/qclr-runtest-<name>
 ENV_NAME, ENV_VALUE = "QCLR_GREETING", "semi;colon $HOME 'quoted'"
 PADDING = 12 * 1024 * 1024  # appended to the runner for the out-of-space and killed-upload checks
 NANO_ROOM = 20 * 1024  # KiB the nanoCLR checks need on the target's /tmp (the padded runtime, a 4 MiB held file)
 SPACE_MARGIN = 256  # KiB: free space "back where it was" after the killed upload's rerun
+# The out-of-space check fills a small qnx6 RAM disk of its own (never the target's /tmp): a /dev/shmem image served by
+# a devb-loopback instance of the test's, formatted with the SDP's mkqnx6fs (the target images have none, so --sdp),
+# mounted at RAMDISK's physical path (Context.ramdisk); its root is that of a second target entry, SMALL_TARGET
+RAMDISK, RAMDISK_IMAGE, RAMDISK_DEV, RAMDISK_MB = f"{ROOT}-ramdisk", "/dev/shmem/qclr-runtest-ramdisk.img", "qclrrt", 24
+SMALL_TARGET = TARGET + "-small"
+FILL_LIMIT = 32 * 1024  # KiB: the filler refuses to fill more than this (the RAM disk is RAMDISK_MB)
 FIRST_GAP_TOLERANCE = 50  # ms around 500 for the first tick gap (the later ones get 100)
 # KiB of the test's own beside the Mono runtime while the Mono checks run: one nanoCLR runtime (about 0.9 MiB), the
 # decoy's copy of it, and the app folders
 MONO_MARGIN = 3 * 1024
-SECTIONS = {"targets": 5, "hostkeys": 3, "runs": 9, "locks": 7, "errors": 5, "roots": 5, "updates": 4, "sdk": 15,
+SECTIONS = {"targets": 5, "hostkeys": 3, "runs": 9, "locks": 7, "errors": 5, "roots": 5, "updates": 4, "sdk": 17,
             "sdk-errors": 11, "mono": 12, "hygiene": 4}
-EXPECTED = sum(SECTIONS.values())  # 80
+EXPECTED = sum(SECTIONS.values())  # 82
 STARTED = re.compile(r"started pid (\d+)")
 DF_LINE = re.compile(r"\s\d+\s+\d+\s+\d+\s+\d+%")
 DEPLOYED = re.compile(r"deployed (\S+) to [^:\s]+:(\S+); start it there with (\S+)")
@@ -205,6 +226,10 @@ EXTRA_LIBS = "/data/extra-libs"
 
 def fail(msg):
     sys.exit(f"qclr_run_test: {msg}")
+
+
+class Skip(Exception):
+    """Raised by a check that can't run on this target; reported as skipped, with the reason."""
 
 
 def sh_quote(s):
@@ -519,8 +544,56 @@ case "$(pidin -p {monitor} -F '%n' | tail -1)" in *sshd-session*) kill -TERM {mo
         self.remote.run(qnx_procs.kill_from("KILL", *folders))
 
     def remove_remote(self):
+        self.ramdisk_down()  # first: rm -rf must not meet a mounted file system
         names = " ".join([ROOT] + [f"{ROOT}-{s}" for s in SIBLINGS])
         return self.remote.run(f"rm -rf {names}; sync")
+
+    def ramdisk_pids(self):
+        """PIDs of the devb-loopback serving the test's own image (its fd= argument names it); no other instance."""
+        out = self.remote.out("pidin -p devb-loopback arg 2>/dev/null")
+        return [l.split()[0] for l in out.splitlines() if f"fd={RAMDISK_IMAGE}" in l and l.split()[0].isdigit()]
+
+    def ramdisk_up(self, mkfs):
+        """Makes the out-of-space check's RAM disk and returns its devb-loopback PID; raises Skip if the target can't."""
+        if not self.remote.out("command -v devb-loopback").strip():
+            raise Skip("the target has no devb-loopback for a RAM disk")
+        self.ramdisk_down()  # one an interrupted run left
+        tool, mnt = f"{ROOT}-bin/mkqnx6fs", self.ramdisk  # /dev/shmem can't execute
+        self.remote.put(mkfs, tool)
+        # devb-loopback's output is redirected, or ssh waits for the driver; qnx6 needs sync=ignore on a device
+        # without a hardware sync (as tools/mono_libtests.py)
+        # a /dev/qclrrt0 still there after ramdisk_down isn't the test's to use: exit 9
+        rc, out, err = self.remote.run(
+            f"[ ! -e /dev/{RAMDISK_DEV}0 ] || exit 9; chmod 700 {tool} && truncate -s {RAMDISK_MB}m {RAMDISK_IMAGE} && "
+            f"devb-loopback loopback async,prefix={RAMDISK_DEV},fd={RAMDISK_IMAGE} </dev/null >/dev/null 2>&1 && "
+            f"waitfor /dev/{RAMDISK_DEV}0 10 && {tool} -q /dev/{RAMDISK_DEV}0 && mkdir -m 700 -p {mnt} && "
+            f"mount -t qnx6 -o sync=ignore /dev/{RAMDISK_DEV}0 {mnt} && mkdir -m 700 {mnt}/root && "
+            f"echo [mounted]", timeout=120)
+        if rc == 9:
+            raise RuntimeError(f"/dev/{RAMDISK_DEV}0 exists, served by something other than the test's devb-loopback "
+                               f"(fd={RAMDISK_IMAGE}): refusing to make the RAM disk")
+        pids = self.ramdisk_pids()
+        if "[mounted]" not in out or len(pids) != 1:
+            self.ramdisk_down()
+            raise RuntimeError(f"could not make the RAM disk (devb-loopback {pids}): {(out + err).strip()}")
+        return pids[0]
+
+    def ramdisk_down(self):
+        """Unmounts the RAM disk and stops the test's devb-loopback by its PID, then removes its image."""
+        pids = " ".join(self.ramdisk_pids())
+        alive = f"[ -e /dev/{RAMDISK_DEV}0 ] || pidin -p devb-loopback arg 2>/dev/null | grep -q -F 'fd={RAMDISK_IMAGE}'"
+        wait = f"i=0; while [ $i -lt 10 ] && {{ {alive}; }}; do sleep 1; i=$((i+1)); done"
+        kill = f"kill {pids} 2>/dev/null; {wait}; {{ {alive}; }} && kill -9 {pids} 2>/dev/null; {wait}; " if pids else ""
+        mnt = self.ramdisk
+        # unmounted only when the test's device exists (stopping its devb-loopback removes the mount anyway)
+        self.remote.run(f"[ -e /dev/{RAMDISK_DEV}0 ] && {{ umount {mnt} 2>/dev/null || umount -f {mnt} 2>/dev/null; }}; "
+                        f"{kill}rm -f {RAMDISK_IMAGE}; rmdir {mnt} 2>/dev/null; true", timeout=120)
+
+    @property
+    def ramdisk(self):
+        """The RAM disk's mount point, on the physical path: mounted at /tmp/..., QNX would register that literal path,
+        and qclr-run's parent check would then meet /tmp itself, a symlink (lrwxrwxrwx)."""
+        return f"{self.tmp_phys}/{RAMDISK.rsplit('/', 1)[1]}"
 
     # --- qclr-run command lines ------------------------------------------------------------------------------------
 
@@ -581,7 +654,7 @@ def probe_target(ctx):
         fail(f"unknown processor {lines[0]!r} from uname -p")
     ctx.tmp_phys = lines[1]
     ctx.phys = f"{ctx.tmp_phys}/{ROOT.rsplit('/', 1)[1]}"
-    if ctx.remote.out(f"ls -d {ROOT} {ROOT}-* 2>/dev/null").strip():
+    if ctx.remote.out(f"ls -d {ROOT} {ROOT}-* {RAMDISK_IMAGE} 2>/dev/null").strip() or ctx.ramdisk_pids():
         print(f"removing what an earlier run left on the target: {ROOT}*", flush=True)
         ctx.kill_ours()
         ctx.remove_remote()
@@ -605,10 +678,10 @@ def settled_free_kib(ctx, path, seconds=15):
     return last
 
 
-def parts_kib(ctx):
-    """KiB that .part leftovers in the root's runtimes folder take up (du)."""
-    out = ctx.remote.out(f"du -sk {ctx.phys}/runtimes/.*.part 2>/dev/null")
-    return sum(int(l.split()[0]) for l in out.splitlines() if l.split() and l.split()[0].isdigit())
+def root_kib(ctx):
+    """KiB the root holds (du -sk)."""
+    fields = ctx.remote.out(f"du -sk {ctx.phys} 2>/dev/null").split()
+    return int(fields[0]) if fields and fields[0].isdigit() else 0
 
 
 def pack_sdk(ctx):
@@ -1006,8 +1079,8 @@ def check_roots(ctx):
     results = (refused("symlink", d["link"], "is a symlink") + empty(d["linked"]),
                refused("gw", d["gw"], "writable by group or others") + empty(d["gw"]),
                refused("own", d["own"], "owned by uid 100") + empty(d["own"]),
-               refused("unmarked", d["full"], "isn't a QCLR root", "clean"),
-               refused("slash", "/", "can't be a QCLR root", "clean"))
+               refused("unmarked", d["full"], "isn't the tool's folder; choose another --root", "clean"),
+               refused("slash", "/", "'/' can't be used; choose another --root", "clean"))
     full = ctx.ls(d["full"], hidden=True)
     precious = ctx.remote.out(f"cat {d['full']}/precious").strip()
     if full != {"precious"} or precious != "data":
@@ -1031,19 +1104,45 @@ def check_changed_file(ctx):
 
 
 def check_out_of_space(ctx):
-    """A filler file leaves 2 MiB on the target's /tmp: the padded runtime's upload fails, naming df's figures."""
-    free = free_kib(ctx, ROOT)
-    fill = f"{ROOT}-fill"
-    ctx.remote.run(f"mkdir -m 700 {fill} && dd if=/dev/zero of={fill}/filler bs=1024 count={max(free - 2048, 0)} "
-                   f"2>/dev/null; sync", timeout=300)
-    left = free_kib(ctx, ROOT)
+    """On a RAM disk of the test's own (RAMDISK_MB, the root of SMALL_TARGET), a filler leaves 2 MiB: the padded
+    runtime's upload fails, naming df's figures. The target's own file systems are never filled: the filler refuses
+    more than FILL_LIMIT, and its dd runs under timeout -s KILL."""
+    if not ctx.a.sdp:
+        raise Skip("no --sdp: the RAM disk is formatted with the SDP's mkqnx6fs")
+    mkfs = ctx.a.sdp / "target" / "qnx" / {"x86_64": "x86_64", "aarch64": "aarch64le"}[ctx.arch] / "sbin" / "mkqnx6fs"
+    if not mkfs.is_file():
+        raise Skip(f"no {mkfs}")
     try:
-        r = ctx.qclr("update-out-of-space", *ctx.run_args("ticker", "-v", interpreter=ctx.padded))
+        ctx.ramdisk_up(mkfs)
+        mnt = ctx.ramdisk
+        root = f"{mnt}/root"
+        doc = json.loads(ctx.targets.read_text(encoding="utf-8"))
+        main = next(t for t in doc["targets"] if t["name"] == TARGET)
+        doc["targets"] = [t for t in doc["targets"] if t["name"] != SMALL_TARGET] + \
+            [{**main, "name": SMALL_TARGET, "root": root, "default": False}]
+        ctx.targets.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+        # The filler only ever goes on the RAM disk, in a folder made after the mount: df of the mount point itself also
+        # lists the /data folder under it (QNX unions them), while df of that folder must show the RAM disk alone. It
+        # fills no more than FILL_LIMIT.
+        fill = f"{mnt}/fill"
+        df_lines = ctx.remote.out(f"mkdir -m 700 {fill} && df -k {fill}").splitlines()
+        df_line = df_lines[0].split() if len(df_lines) == 1 else []
+        free = int(df_line[3]) if len(df_line) > 3 and df_line[3].isdigit() else 0
+        if not df_line or df_line[0] != f"/dev/{RAMDISK_DEV}0" or not 0 < free <= FILL_LIMIT:
+            return [f"refusing to fill {fill}: df shows {df_lines!r}, not /dev/{RAMDISK_DEV}0 alone with at most "
+                    f"{FILL_LIMIT} KiB free"]
+        ctx.remote.run(f"timeout -s KILL 60 dd if=/dev/zero of={fill}/filler bs=1024 count={max(free - 2048, 0)} "
+                       f"2>/dev/null; sync", timeout=90)
+        left = free_kib(ctx, root)
+        r = ctx.qclr("update-out-of-space", *ctx.run_args("ticker", "-v", "--target", SMALL_TARGET,
+                                                          interpreter=ctx.padded))
     finally:
-        ctx.remote.run(f"rm -rf {fill}; sync")
+        ctx.ramdisk_down()
     problems = [] if left * 1024 < PADDING else [f"the filler left {left} KiB free"]
     df = [l for l in r.err.splitlines() if DF_LINE.search(l)]
-    return problems + ([] if r.rc == 125 and f"uploading to {TARGET} failed" in r.err and df else [r.brief()])
+    if ctx.ramdisk_pids() or ctx.remote.out(f"[ -e {RAMDISK_IMAGE} ] || [ -e {ctx.ramdisk} ] && echo left").strip():
+        problems.append(f"the RAM disk ({ctx.ramdisk}, {RAMDISK_IMAGE}, devb-loopback) wasn't removed")
+    return problems + ([] if r.rc == 125 and f"uploading to {SMALL_TARGET} failed" in r.err and df else [r.brief()])
 
 
 def check_killed_upload(ctx):
@@ -1056,7 +1155,9 @@ def check_killed_upload(ctx):
     held = f"{runtimes}/.runtest-held.{uuid.uuid4().hex}.part"  # qclr-run's own .<name>.<32 chars>.part form
     holder = ctx.remote.out(f"mkdir -p {held} && dd if=/dev/zero of={held}/file bs=1024 count=4096 2>/dev/null && "
                             f"sync; {ROOT}-bin/sleep 600 >> {held}/file 2>/dev/null </dev/null & echo $!").strip()
-    before = settled_free_kib(ctx, ROOT) + parts_kib(ctx)  # the space with no .part leftovers
+    # free + what the root holds stays the same, whatever is uploaded, pruned or deleted in it, unless something keeps
+    # the blocks of a deleted file: the planted held file, or the killed tool's .part when its sftp-server lingers
+    before = settled_free_kib(ctx, ROOT) + root_kib(ctx)
     # The runtime's .part folder holds the runner at its top (the padded 12 MiB file, uploaded first): the kill comes
     # as soon as it has bytes on the target, so even a fast link can't finish the upload first
     watcher = ctx.held("update-upload-watcher", f"""old=$(ls -d {runtimes}/.*.part 2>/dev/null); echo ready
@@ -1093,8 +1194,7 @@ sleep 0.05; i=$((i+1)); done; echo timeout""")
         m = re.search(r"uploaded runtime (nanoclr-\S+)", r.err)
         ctx.padded_name = m[1] if m else None
         now = ctx.runtimes(hidden=True)
-        padded = Path(ctx.padded.replace("{arch}", ctx.arch))
-        runner = padded / "bin" / RUNNER
+        runner = Path(ctx.padded.replace("{arch}", ctx.arch)) / "bin" / RUNNER
         size = ctx.remote.out(f"ls -ln {runtimes}/{ctx.padded_name}/{RUNNER}").split() if m else []
         if not (r.rc == 0 and "ticker done" in r.lines and "taking over a stale lock" in r.err and m
                 and "waiting for the lock" not in r.err):
@@ -1103,17 +1203,17 @@ sleep 0.05; i=$((i+1)); done; echo timeout""")
             problems.append(f"runtimes {sorted(now)}, expected only {ctx.padded_name}")
         if m and (len(size) < 5 or size[4] != str(runner.stat().st_size)):
             problems.append(f"the runner on the target is {size[4:5]} bytes, not {runner.stat().st_size}")
-        # with the held files' blocks freed, the space is what it was less the rerun's runtime (qnx6 frees lazily)
-        expected = before - sum(-(-f.stat().st_size // 4096) * 4 for f in padded.rglob("*") if f.is_file())
+        # with the held files' blocks freed, free + the root's du is what it was (qnx6 frees lazily)
         deadline = time.monotonic() + 10
-        while abs((after := free_kib(ctx, ROOT)) - expected) > SPACE_MARGIN and time.monotonic() < deadline:
+        while abs((after := free_kib(ctx, ROOT) + root_kib(ctx)) - before) > SPACE_MARGIN and \
+                time.monotonic() < deadline:
             ctx.remote.run("sync")
             time.sleep(1)
-        print(f"[RUN] measure updates/killed-upload-space: {after} KiB free after the rerun, {expected} expected "
-              f"({before} before the killed upload, less the rerun's runtime)", flush=True)
-        if abs(after - expected) > SPACE_MARGIN:
-            problems.append(f"{after} KiB free after the rerun, expected {expected} +- {SPACE_MARGIN}: a held .part "
-                            f"file's blocks weren't freed")
+        print(f"[RUN] measure updates/killed-upload-space: free + the root's du {after} KiB after the rerun, {before} "
+              f"before the killed upload", flush=True)
+        if abs(after - before) > SPACE_MARGIN:
+            problems.append(f"free + the root's du is {after} KiB after the rerun, {before} before (+- {SPACE_MARGIN}):"
+                            f" a held .part file's blocks weren't freed")
         if ctx.remote.out(f"[ -e {held} ] && echo exists").strip():
             problems.append(f"the planted {held} is still there")
     finally:
@@ -1193,6 +1293,14 @@ def check_deploy_dir(ctx):
     r = ctx.dotnet("sdk-deploy-dir-inside", "build", "Ticker", "-t:QClrDeploy", f"-p:QClrDeployDir={inside}", "-nologo")
     made = ctx.remote.out(f"[ -e {inside} ] && echo exists").strip()
     inside_ = [] if r.rc != 0 and "inside the target's QCLR root" in r.out and not made else [r.brief(), f"made={made}"]
+    # a non-empty folder that isn't the tool's: refused, with the advice naming QClrDeployDir, and left as it was
+    full = f"{ROOT}-full"
+    ctx.remote.run(f"mkdir -m 700 -p {full} && echo data > {full}/precious")
+    r = ctx.dotnet("sdk-deploy-dir-unmarked", "build", "Ticker", "-t:QClrDeploy", f"-p:QClrDeployDir={full}", "-nologo")
+    listed = ctx.ls(full, hidden=True)
+    if not (r.rc != 0 and "isn't the tool's folder; choose another QClrDeployDir" in r.out and listed == {"precious"}):
+        inside_ += [f"{full} now holds {sorted(listed)}", r.brief()]
+    ctx.remote.run(f"rm -rf {full}; sync")
     return deploy_dir, inside_
 
 
@@ -1275,6 +1383,93 @@ def check_changed_source(ctx):
     print(f"  the one-line change altered {changed} of {[Path(f).name for f in deploy]}", flush=True)
     return [] if r.rc == 0 and "Ticker.pe" in changed and m and int(m[1]) == len(changed) and \
         int(m[2]) == len(deploy) and "ticker done" in r.out else [f"changed locally {changed}", r.brief()]
+
+
+def check_run_sh_boot(ctx):
+    """run.sh started detached, as a boot script would, records run.pid; that keeps the app folder from clean --apps
+    and its runtime from a redeploy's pruning, and a qclr-run run of the app replaces it. The first deploy uses the
+    one-byte-changed interpreter, so the boot copy's runtime is its alone. Runs after the Mono checks: clean --apps
+    deletes every other app folder."""
+    r = ctx.dotnet("sdk-boot-deploy", "build", "LongTicker", "-t:QClrDeploy",
+                   f"-p:QClrInterpreterBuild={ctx.fake}{os.sep}", "-nologo")
+    folder, script = deploy_folder(r)
+    line = deployed_line(ctx, folder) if folder else []
+    if r.rc or not script or len(line) != 1 or line[0][0] == ctx.real:
+        return [f"deployed lines {line}", r.brief()]
+    own = line[0][0]
+    pid = ctx.remote.out(f"{script} </dev/null >/dev/null 2>&1 & echo $!").strip()
+    time.sleep(2)
+    recorded = ctx.remote.out(f"cat {folder}/run.pid").splitlines()
+    problems = [] if pid.isdigit() and ctx.remote.alive(pid) and \
+        recorded == [pid, f"{ctx.phys}/runtimes/{own}/{RUNNER}", folder] else \
+        [f"run.sh's pid {pid!r}, run.pid {recorded}"]
+    name = folder.rsplit("/", 1)[1]
+    c = ctx.qclr("sdk-boot-clean-apps", "clean", TARGET, "--apps")
+    if c.rc or f"deleted app {name}" in c.out or not ctx.remote.out(f"[ -d {folder} ] && echo yes").strip():
+        problems += [f"clean --apps deleted the running {name}", c.brief()]
+    r = ctx.dotnet("sdk-boot-redeploy", "build", "LongTicker", "-t:QClrDeploy", "-nologo")  # the real interpreter
+    line = deployed_line(ctx, folder)
+    if r.rc or line != [(ctx.real, folder)] or own not in ctx.runtimes() or not ctx.remote.alive(pid):
+        problems += [f"after the redeploy: deployed {line}, runtimes {sorted(ctx.runtimes())}, the boot copy "
+                     f"{'alive' if ctx.remote.alive(pid) else 'gone'}", r.brief()]
+    p = ctx.dotnet_live("sdk-boot-run", "run", "--project", "LongTicker", "-p:QClrRunVerbose=true")
+    stopped = p.wait_for(rf"stopping the previous run of LongTicker on {TARGET} \(pid {pid}\)", "err", 120)
+    started = p.wait_for(STARTED.pattern, "err", 60)
+    p.brk()
+    rc = p.finish(60)
+    if not (stopped and started and rc == 130) or ctx.remote.alive(pid):
+        problems += [f"the boot copy (pid {pid}) is {'alive' if ctx.remote.alive(pid) else 'gone'}", p.brief()]
+    if pid.isdigit() and ctx.remote.alive(pid):  # never left running, whatever happened above
+        ctx.remote.run(f"case \"$(tr -d '\\000' < /proc/{pid}/exefile)\" in {ctx.phys}/runtimes/*) kill -KILL {pid};; esac")
+    return problems + ctx.leftovers()
+
+
+def check_deploy_dir_boot(ctx):
+    """The deployed-folder branch of LiveRuns: a QClrDeployDir app's run.sh, started detached, records run.pid there,
+    and that keeps its runtime from a redeploy's pruning while it runs; once it is stopped, clean --runtimes deletes the
+    runtime, so it was the live run that kept it. Then that run.pid is a symlink to a FIFO outside: clean --runtimes
+    must neither follow it (opening a FIFO with no writer would block) nor take long."""
+    dd, victim = f"{ROOT}-dd4", f"{ROOT}-victim"
+    deploy = ["build", "Decoy", "-t:QClrDeploy", f"-p:QClrDeployDir={dd}", "-nologo"]  # Decoy: silent for 30 min
+    r = ctx.dotnet("sdk-dd-boot-deploy", *deploy, f"-p:QClrInterpreterBuild={ctx.fake}{os.sep}")
+    folder, script = deploy_folder(r)
+    line = deployed_line(ctx, folder) if folder else []
+    if r.rc or not script or len(line) != 1 or line[0][0] == ctx.real:
+        return [f"deployed lines {line}", r.brief()]
+    own, pid = line[0][0], None
+    try:
+        pid = ctx.remote.out(f"{script} </dev/null >/dev/null 2>&1 & echo $!").strip()
+        time.sleep(2)
+        recorded = ctx.remote.out(f"cat {folder}/run.pid").splitlines()
+        problems = [] if pid.isdigit() and ctx.remote.alive(pid) and \
+            recorded == [pid, f"{ctx.phys}/runtimes/{own}/{RUNNER}", folder] else \
+            [f"run.sh's pid {pid!r}, run.pid {recorded}"]
+        r = ctx.dotnet("sdk-dd-boot-redeploy", *deploy)  # the real interpreter: prunes, own unreferenced but live
+        line = deployed_line(ctx, folder)
+        if r.rc or line != [(ctx.real, folder)] or own not in ctx.runtimes() or not ctx.remote.alive(pid):
+            problems += [f"after the redeploy: deployed {line}, runtimes {sorted(ctx.runtimes())}, the boot copy "
+                         f"{'alive' if ctx.remote.alive(pid) else 'gone'} (the live run should keep {own})", r.brief()]
+    finally:
+        if pid and pid.isdigit():  # by PID, only while it is still this test's runner
+            ctx.remote.run(f"case \"$(tr -d '\\000' < /proc/{pid}/exefile 2>/dev/null)\" in "
+                           f"{ctx.phys}/runtimes/*/{RUNNER}) kill -KILL {pid};; esac")
+    if ctx.remote.alive(pid):
+        problems.append(f"the boot copy (pid {pid}) didn't stop")
+    c = ctx.qclr("sdk-dd-boot-clean", "clean", TARGET, "--runtimes")
+    if c.rc or f"deleted runtime {own}" not in c.out or own in ctx.runtimes() or ctx.real not in ctx.runtimes():
+        problems += [f"once the boot copy stopped, clean --runtimes left {sorted(ctx.runtimes())}", c.brief()]
+    # run.pid as a symlink to a FIFO outside the folder: skipped, not opened
+    ctx.remote.run(f"mkdir -m 700 -p {victim} && mkfifo {victim}/fifo && rm -f {folder}/run.pid && "
+                   f"ln -s {victim}/fifo {folder}/run.pid")
+    c = ctx.qclr("sdk-dd-boot-fifo", "clean", TARGET, "--runtimes", timeout=60)
+    kept = ctx.remote.out(f"[ -p {victim}/fifo ] && [ -L {folder}/run.pid ] && echo kept").strip()
+    if c.rc != 0 or c.seconds > 20 or kept != "kept":
+        problems += [f"clean --runtimes with run.pid a symlink to a FIFO: {c.seconds:.1f}s, link and FIFO "
+                     f"{kept or 'changed'}", c.brief()]
+        # a reader that did follow the link is blocked in open(): a writer releases it
+        ctx.remote.run(f"[ -p {victim}/fifo ] && timeout -s KILL 5 sh -c 'echo x > {victim}/fifo'; true")
+    ctx.remote.run(f"rm -rf {dd} {victim}; sync")  # its deployed line goes with the folder (deploy-dir-gone)
+    return problems + ctx.leftovers()
 
 
 def check_sdk_errors(ctx):
@@ -1462,6 +1657,8 @@ def main():
     ap.add_argument("--identity", type=Path, default=DEFAULT_IDENTITY)
     ap.add_argument("--interpreter", default=str(DEFAULT_INTERPRETER))
     ap.add_argument("--mono-runtime")
+    ap.add_argument("--allow-mono-skip", action="store_true")
+    ap.add_argument("--sdp", type=Path)
     ap.add_argument("--corelib", type=Path, default=sdk.DEFAULT_CORELIB)
     ap.add_argument("--mdp", type=Path, default=sdk.DEFAULT_MDP)
     ap.add_argument("--work", type=Path, default=DEFAULT_WORK)
@@ -1471,6 +1668,7 @@ def main():
     a.corelib, a.mdp, a.known_hosts, a.identity = (a.corelib.resolve(), a.mdp.resolve(), a.known_hosts.resolve(),
                                                    a.identity.expanduser().resolve())
     a.interpreter = str(Path(a.interpreter).resolve())
+    a.sdp = a.sdp.resolve() if a.sdp else None
     for f in [*(a.corelib / f"mscorlib.{e}" for e in ("dll", "pe", "pdbx")), a.mdp / sdk.MDP_DLL, a.known_hosts,
               a.identity, sdk.SDK_PROJ]:
         if not f.is_file():
@@ -1502,7 +1700,9 @@ def main():
         if free < need:
             ctx.mono_skip = f"the target's /tmp has {free} KiB free and the Mono checks need about {need}"
     if ctx.mono_skip:
-        print(f"the Mono checks are skipped: {ctx.mono_skip}", flush=True)
+        print(f"the Mono checks are skipped: {ctx.mono_skip}"
+              + (" (a failure: --mono-runtime was given, without --allow-mono-skip)"
+                 if a.mono_runtime and not a.allow_mono_skip else ""), flush=True)
 
     check = Checks()
     section_times = {}
@@ -1514,6 +1714,9 @@ def main():
             results = func(*args)
             for name, problems in zip(names, (results,) if len(names) == 1 else results):
                 check(name, problems)
+        except Skip as e:
+            for name in names:
+                check.skip(name, str(e))
         except Exception as e:  # a crashed check fails; the others still run
             for name in names:
                 check(name, [f"crashed: {e!r}"])
@@ -1570,6 +1773,8 @@ def main():
                     check.skip(name, ctx.mono_skip)
             else:
                 run(names, func, ctx)
+        run("sdk/run-sh-boot", check_run_sh_boot, ctx)  # after the Mono checks: its clean --apps empties apps/
+        run("sdk/deploy-dir-boot", check_deploy_dir_boot, ctx)  # its clean --runtimes prunes the Mono runtime too
         run(("hygiene/decoy", "hygiene/nothing-left", "hygiene/deploy-dir-gone", "hygiene/clean-all"),
             check_hygiene, ctx)
     finally:
@@ -1581,8 +1786,13 @@ def main():
     passed, failed, skipped = check.count("ok"), check.count("fail"), check.count("skip")
     print(f"[RUN] summary pass={passed} fail={failed} skip={skipped} expected={EXPECTED} "
           f"time={time.monotonic() - started:.0f}s")
+    # Mono checks skipped although --mono-runtime was given (no room on the target) fail the run unless allowed
+    mono_skip_fails = bool(a.mono_runtime and ctx.mono_skip and not a.allow_mono_skip)
+    if mono_skip_fails:
+        print(f"[RUN] the Mono checks were skipped although --mono-runtime was given ({ctx.mono_skip}): exit 1 "
+              f"(--allow-mono-skip accepts that)")
     print(f"output: {work}")
-    sys.exit(0 if failed == 0 and passed + skipped == len(check.results) == EXPECTED else 1)
+    sys.exit(0 if failed == 0 and passed + skipped == len(check.results) == EXPECTED and not mono_skip_fails else 1)
 
 
 if __name__ == "__main__":

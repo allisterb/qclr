@@ -10,7 +10,7 @@ public class ToolException : Exception
     #endregion
 
     #region Properties
-    /// <summary>The QCLR error code (task 0011's QCLR1040–1046), or null for an uncoded error.</summary>
+    /// <summary>The QCLR error code (task 0011's QCLR10xx; the tool raises 1040 and 1042–1044), or null for an uncoded error.</summary>
     public string? Code { get; }
 
     /// <summary>The line printed for this error, e.g. <c>qclr-run : error QCLR1040: no QNX target …</c>.</summary>

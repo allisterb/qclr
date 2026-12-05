@@ -51,10 +51,11 @@ public static partial class RemoteShell
     public static string Join(string root, params string[] parts) =>
         parts.Aggregate(root.TrimEnd('/'), (path, part) => path + "/" + part.Trim('/'));
 
-    [GeneratedRegex("^[A-Za-z0-9._-]+$")]
+    // \z, not $: .NET's $ also matches before a final \n
+    [GeneratedRegex(@"^[A-Za-z0-9._-]+\z")]
     private static partial Regex NamePattern();
 
-    [GeneratedRegex("^[A-Z_][A-Z0-9_]*$")]
+    [GeneratedRegex(@"^[A-Z_][A-Z0-9_]*\z")]
     private static partial Regex EnvNamePattern();
     #endregion
 }

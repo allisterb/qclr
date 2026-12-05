@@ -116,6 +116,30 @@ public static class LocalShell
     /// <summary>Converts a local path to one the shell accepts (forward slashes; Git's sh reads C:/x).</summary>
     public static string ShellPath(string local) => local.Replace('\\', '/');
 
+    /// <summary>Single-quotes a local path for the shell.</summary>
+    public static string Quoted(string local) => RemoteShell.Quote(ShellPath(local));
+
+    /// <summary>
+    /// Makes <paramref name="link"/> a symlink to the folder <paramref name="target"/>: <c>ln -s</c>, or on Windows (where
+    /// symlinks need a privilege) a junction, which Git's sh reports as a symlink. Skips the test unless sh sees a link.
+    /// Delete the link (<c>Directory.Delete(link)</c>) before deleting either folder recursively.
+    /// </summary>
+    public static void FolderLink(string target, string link)
+    {
+        var made = Run($"ln -s {Quoted(target)} {Quoted(link)}", new Dictionary<string, string> { ["MSYS"] = "winsymlinks:nativestrict" });
+        if (made.Code != 0 && OperatingSystem.IsWindows())
+        {
+            using var mklink = Process.Start(new ProcessStartInfo("cmd.exe", ["/c", "mklink", "/J", link, target])
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            })!;
+            mklink.WaitForExit(10_000);
+        }
+        if (Run($"[ -L {Quoted(link)} ] && [ -d {Quoted(link)} ]").Code != 0) Assert.Skip("this machine can't make a folder link that sh sees as one");
+    }
+
     /// <summary>Runs <paramref name="script"/> (fed on stdin) and returns its exit code, stdout and stderr.</summary>
     public static (int Code, string Output, string Error) Run(string script, IReadOnlyDictionary<string, string>? environment = null)
     {

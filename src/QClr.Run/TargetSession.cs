@@ -115,12 +115,13 @@ public sealed class TargetSession : IDisposable
     /// not be a symlink, must be a directory the user owns that no one else can write, and every parent on the
     /// physical path must be owned by root or the user and not writable by others unless sticky (OpenSSH StrictModes).
     /// It must also be the tool's own: it holds a <c>.qclr-root</c> marker, written when the folder is new or empty, so
-    /// <c>clean</c> never deletes from a folder like <c>/data</c> that someone pointed a target at.
+    /// <c>clean</c> never deletes from a folder like <c>/data</c> that someone pointed a target at. <paramref name="setting"/>
+    /// names what chose the folder, for the messages.
     /// </summary>
-    public string EnsureSafeFolder(string root)
+    public string EnsureSafeFolder(string root, string setting = "--root")
     {
         RemoteShell.AbsolutePath(root, "remote folder");
-        if (root == "/") throw new ToolException($"target '{Target.Name}': '/' can't be a QCLR root");
+        if (root == "/") throw new ToolException($"target '{Target.Name}': '/' can't be used; choose another {setting}");
         var q = RemoteShell.Quote(root);
         var r = Run($"""
             if [ ! -e {q} ] && [ ! -L {q} ]; then mkdir -m 700 {q} 2>/dev/null || [ -d {q} ] || exit 3; fi
@@ -135,6 +136,8 @@ public sealed class TargetSession : IDisposable
         if (r.Status != 0) throw new ToolException($"cannot create or enter {root} on {Target.Name}: {(r.Error + r.Output).Trim()}");
         var lines = r.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         var physical = lines[0]["physical ".Length..].Trim();
+        if (FolderChecks.PhysicalPathProblem(physical, lines.Length - 1) is { } pathProblem)
+            throw new ToolException($"{root} on {Target.Name}: {pathProblem}; choose another {setting} ({(r.Error + r.Output).Trim()})");
         var problem = FolderChecks.Problem(lines.Skip(1).ToList(), Uid);
         if (problem is not null) throw new ToolException($"{root} on {Target.Name} (physically {physical}) is unsafe: {problem}");
         var p = RemoteShell.Quote(physical);
@@ -145,7 +148,7 @@ public sealed class TargetSession : IDisposable
             exit 5
             """);
         return marked.Status == 0 ? physical
-             : throw new ToolException($"{root} on {Target.Name} isn't empty and has no {RootMarker}, so it isn't a QCLR root; choose another --root (an empty or new folder)");
+             : throw new ToolException($"{root} on {Target.Name} isn't empty and has no {RootMarker}, so it isn't the tool's folder; choose another {setting} (an empty or new folder)");
     }
 
     /// <summary>Whether the process exists.</summary>
@@ -220,6 +223,16 @@ public sealed class TargetSession : IDisposable
 public static class FolderChecks
 {
     #region Methods
+    /// <summary>
+    /// What is wrong with a folder's physical path (<c>pwd -P</c>) given how many <c>ls -ldn</c> lines came back for it
+    /// and its parents, or null. The tool handles only <c>[A-Za-z0-9._-]</c> names (a symlinked parent could resolve
+    /// to any name), and every folder from it up to <c>/</c> must have been listed.
+    /// </summary>
+    public static string? PhysicalPathProblem(string physical, int lsLineCount) =>
+        !RemoteShell.IsAbsolutePath(physical) ? $"its physical path '{physical}' isn't an absolute path of [A-Za-z0-9._-] names"
+        : lsLineCount != physical.Split('/', StringSplitOptions.RemoveEmptyEntries).Length + 1 ? $"not every parent of {physical} could be listed"
+        : null;
+
     /// <summary>
     /// <paramref name="lsLines"/> is <c>ls -ldn</c> of the folder, then each parent up to <c>/</c>. Returns what is wrong,
     /// or null if the folder is safe for <paramref name="uid"/>.

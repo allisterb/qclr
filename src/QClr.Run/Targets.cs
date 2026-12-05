@@ -125,8 +125,17 @@ public sealed class TargetStore
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(Path))!);
         var temp = $"{Path}.{Guid.NewGuid():N}.tmp";
-        File.WriteAllText(temp, document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        File.Move(temp, Path, overwrite: true);
+        try
+        {
+            File.WriteAllText(temp, document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(temp, Path, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(temp); }
+            catch (Exception) { }
+            throw;
+        }
     }
 
     /// <summary>One target as indented JSON, unknown properties included.</summary>

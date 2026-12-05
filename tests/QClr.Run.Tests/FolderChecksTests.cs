@@ -102,6 +102,36 @@ public sealed class FolderChecksTests
         Assert.Equal("parent /home/other is owned by uid 1001", problem);
     }
 
+    [Theory]
+    [InlineData("/data/var/tmp/x", 5)]
+    [InlineData("/x", 2)]
+    [InlineData("/", 1)]
+    [InlineData("/data/var/tmp/qclr-1.0_x", 5)]
+    public void PhysicalPathProblem_NamePathWithALineForEveryFolder_IsNull(string physical, int lines) =>
+        Assert.Null(FolderChecks.PhysicalPathProblem(physical, lines));
+
+    [Theory]
+    [InlineData("/data/var/tmp/x", 4)]
+    [InlineData("/data/var/tmp/x", 6)]
+    [InlineData("/data/var/tmp/x", 0)]
+    [InlineData("/x", 1)]
+    [InlineData("/", 0)]
+    public void PhysicalPathProblem_MissingOrExtraParentLines_IsRefused(string physical, int lines) =>
+        Assert.Equal($"not every parent of {physical} could be listed", FolderChecks.PhysicalPathProblem(physical, lines));
+
+    [Theory]
+    [InlineData("/data/my dir/x", 4)]
+    [InlineData("/data/my dir/x", 5)]
+    [InlineData("/data/ünï/x", 4)]
+    [InlineData("/data/$x", 3)]
+    [InlineData("/data/-x", 3)]
+    [InlineData("/data/../x", 4)]
+    [InlineData("/data/", 2)]
+    [InlineData("data/x", 3)]
+    [InlineData("", 1)]
+    public void PhysicalPathProblem_PathOutsideTheNameRules_IsRefused(string physical, int lines) =>
+        Assert.Equal($"its physical path '{physical}' isn't an absolute path of [A-Za-z0-9._-] names", FolderChecks.PhysicalPathProblem(physical, lines));
+
     [Fact]
     public void Problem_NoLines_IsRefused() => Assert.Equal("no ls output", FolderChecks.Problem([], Uid));
 

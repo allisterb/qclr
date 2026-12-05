@@ -69,6 +69,11 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    netnano1.0 rsp has --interpreter and no --mono-runtime; with net10.0 the rsp says mono, has
                    --mono-runtime <value> verbatim after --arch and no --interpreter, and lists the Mono set; with
                    net10.0 and QClrRunLocal=true RunArguments doesn't name qclr-run
+  run-arguments-unicode  run-arguments for an App in a folder named "Prüf Ordner" (a space and a non-ASCII letter)
+  deploy-unicode   -t:QClrDeploy of that App with the packed qclr-run: _QClrDeployOne's Exec passes the rsp's path, and
+                   qclr-run finds every deploy file it names, stopping at a local target whose known_hosts file is
+                   empty ("has no key in"; nothing connects), with no "doesn't exist", QCLR1045 or MSB3073
+  clean-response-files  dotnet clean of that App deletes obj/Debug/netnano1.0/qclr-run.rsp and qclr-deploy.rsp
   projectref       App -> Lib ProjectReference: Lib's .pe/.pdbx in App's output; QClrGetDeployFiles returns exactly
                    mscorlib.pe, SpikeLib.pe and SpikeApp.pe there
   release          the same in Release, with Debug.WriteLine kept (DEBUG defined by the App)
@@ -117,6 +122,7 @@ MONO_ONLY = "'$(QClrRuntime)' == 'mono'"
 # a QClrRunEnvironment value that MSBuild or a shell would mangle: ';' (item separator), '$', both quotes, '\'
 ENV_NAME, ENV_VALUE = "QCLR_SDKTEST_ENV", "semi;colon $HOME 'single' \"double\" back\\slash"
 RUN_TARGET = "sdktest-target"
+UNICODE_FOLDER = "Prüf Ordner"  # a space and a non-ASCII letter, for the rsp writer, RunArguments and Exec
 MONO_REFERENCE_RELATED = ("MonoLib.pdb", "de/MonoLib.resources.dll")  # the ProjectReference's related files
 LICENSE = "MIT AND Unlicense"
 REFUSED_TEXT = "lacks QClr.Qnx or QClr.Device"
@@ -124,9 +130,9 @@ REFUSED_TEXT = "lacks QClr.Qnx or QClr.Device"
 PE_MARKER, PE_HASH, PE_STRINGS = 0, 0x14, 0x22
 WARNING = re.compile(r":\s*warning\s*([A-Za-z]*[0-9]*)\s*:")
 ERROR_CODE = re.compile(r":\s*error\s*([A-Za-z]*[0-9]*)\s*:")
-EXPECTED = 44  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
-#                deployfiles-mono-references, 3 run-arguments, projectref, release, publish,
-#                deployfiles-outer-projectref, incremental, clean
+EXPECTED = 47  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
+#                deployfiles-mono-references, 4 run-arguments, deploy-unicode, clean-response-files, projectref,
+#                release, publish, deployfiles-outer-projectref, incremental, clean
 
 MAIN_CS = """namespace QClr.SdkTest
 {
@@ -1383,6 +1389,63 @@ def check_run_arguments_multi(ctx, proj):
     return problems
 
 
+def unicode_project(ctx):
+    """A netnano1.0 App in a folder whose name has a space and a non-ASCII letter (UNICODE_FOLDER)."""
+    return write_project(ctx.plain / UNICODE_FOLDER / "RunUnicode", "RunUnicode",
+                         dict(OutputType="Exe", TargetFramework=NANO), [(None, [pkg(META_PKG), env_item()])],
+                         {"Program.cs": MAIN_CS})
+
+
+def check_run_arguments_unicode(ctx, proj):
+    """The response-file writer and RunArguments' quoting for a project under UNICODE_FOLDER: the rsp path in
+    RunArguments, and each deploy file's path in the rsp (UTF-8), are the real ones."""
+    tool = ctx.packages / "qclr.sdk" / ctx.version.lower() / "Sdk" / "tools" / "QClr.Run" / RUN_DLL
+    options, lines = run_options(ctx)
+    header = ["run", "--runtime", "nanoclr", "--app-name", "RunUnicode", "--target", RUN_TARGET, *lines,
+              "--env", f"{ENV_NAME}={ENV_VALUE}"]
+    out = proj.parent / "bin" / "Debug" / NANO
+    return run_hook_problems(ctx, "run-arguments-unicode", proj, NANO, tool, header,
+                             [(norm(out / n), n) for n in ("mscorlib.pe", "RunUnicode.pe")], *options)
+
+
+def check_deploy_unicode(ctx, proj):
+    """-t:QClrDeploy of the UNICODE_FOLDER App with the packed qclr-run: _QClrDeployOne's Exec (cmd.exe) passes the
+    rsp's path, and qclr-run then finds every deploy file the rsp names, as far as a target whose known_hosts file is
+    empty, where it stops before any network use ("has no key in"). A path mangled by a code page would end at "response
+    file ... doesn't exist" or "deploy file ... doesn't exist" instead."""
+    interpreter = ctx.work / "unicode-interpreter" / "posix-qnx-x86_64-ipc"  # only checked to exist
+    for f in ("bin/nanoFramework.nanoCLR.test", "lib/nanoFramework.nanoCLR.so"):
+        (interpreter / f).parent.mkdir(parents=True, exist_ok=True)
+        (interpreter / f).write_bytes(b"not a runner\n")
+    known, targets = ctx.work / "unicode-known_hosts", ctx.work / "unicode-targets.json"
+    known.write_text("", encoding="utf-8")
+    targets.write_text(json.dumps({"version": 1, "targets": [dict(
+        name="local", host="127.0.0.1", port=22, user="root", identity=str(ctx.work / "no-key"),
+        knownHosts=str(known), arch="x86_64", root="/tmp/qclr-sdktest-none", default=True)]}, indent=2),
+        encoding="utf-8")
+    r = ctx.build("deploy-unicode", proj, "-t:QClrDeploy", "-p:QClrTarget=local", f"-p:QClrTargetsFile={targets}",
+                  f"-p:QClrInterpreterBuild={ctx.work / 'unicode-interpreter' / 'posix-qnx-{arch}-ipc'}{os.sep}")
+    rsp = proj.parent / "obj" / "Debug" / NANO / "qclr-deploy.rsp"
+    problems = [] if rsp.is_file() else [f"no {rsp}"]
+    if r.rc == 0 or "has no key in" not in r.out:
+        problems.append(f"the deploy didn't stop at the empty known_hosts (exit {r.rc}, log {r.log})")
+    if bad := [t for t in ("doesn't exist", "QCLR1045", "MSB3073") if t in r.out]:
+        problems.append(f"the deploy output has {bad} (log {r.log})")
+    return problems
+
+
+def check_clean_response_files(ctx, proj):
+    """dotnet clean deletes obj/.../qclr-run.rsp and qclr-deploy.rsp (_QClrCleanResponseFiles)."""
+    rsps = [proj.parent / "obj" / "Debug" / NANO / n for n in ("qclr-run.rsp", "qclr-deploy.rsp")]
+    if missing := [f.name for f in rsps if not f.is_file()]:
+        return [f"nothing to clean: {missing} missing (the two checks before make them)"]
+    r = ctx.run("clean-response-files", ["dotnet", "clean", str(proj), "-nologo", "-tl:off", "-nodeReuse:false",
+                                         "-v:m"], proj.parent)
+    if r.rc:
+        return [f"dotnet clean failed (exit {r.rc}, log {r.log})"]
+    return [f"dotnet clean left {f}" for f in rsps if f.exists()]
+
+
 def main():
     started = time.monotonic()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1441,6 +1504,10 @@ def main():
     run("run-arguments", check_run_arguments, ctx)
     run("run-arguments-artifacts", check_run_arguments_artifacts, ctx)
     run("run-arguments-multi", check_run_arguments_multi, ctx, multi)  # uses deployfiles-mono-set's set
+    unicode = unicode_project(ctx)
+    run("run-arguments-unicode", check_run_arguments_unicode, ctx, unicode)
+    run("deploy-unicode", check_deploy_unicode, ctx, unicode)
+    run("clean-response-files", check_clean_response_files, ctx, unicode)  # the two checks above made them
     lib, app = app_projects(ctx)
     run("projectref", check_projectref, ctx, lib, app)
     run("release", check_release, ctx, lib, app)

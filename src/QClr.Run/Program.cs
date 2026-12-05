@@ -55,6 +55,8 @@ public static class Program
     private static async Task<int> RunAsync(string[] args)
     {
         var (a, target, request) = Request(args);
+        if (request.Runtime == "nanoclr" && request.ProgramArguments.Count > 0)
+            throw new ToolException("the posix nanoCLR runner takes no program arguments", "QCLR1043");
         var log = Logger(a.Flag("-v"));
         using var session = TargetSession.Connect(target, log);
         var root = session.EnsureSafeFolder(target.Root);
@@ -96,7 +98,7 @@ public static class Program
         var arch = a.Option("--arch") is { Length: > 0 } given ? given : target.Arch;
         if (!QClr.Run.Target.Architectures.Contains(arch)) throw new ToolException($"--arch must be one of {string.Join(", ", QClr.Run.Target.Architectures)}");
         var request = new RunRequest(runtime, RemoteShell.Name(a.Required("--app-name"), "--app-name"), arch,
-                                     a.Positional.Select(AppFile).ToList(),
+                                     DeploySet(a.Positional.Select(AppFile)),
                                      runtime == "nanoclr" ? InterpreterFiles(a.Option("--interpreter"), arch) : MonoRuntimeFiles(a.Option("--mono-runtime"), arch),
                                      a.All("--env").Select(RemoteShell.EnvironmentVariable).ToList(), a.Program, a.Flag("-v"));
         if (request.AppFiles.Count == 0) throw new ToolException("no files to deploy");
@@ -106,6 +108,21 @@ public static class Program
         if (runtime == "mono" && request.AppFiles.Any(f => f.Relative.Equals("System.Private.CoreLib.dll", StringComparison.OrdinalIgnoreCase)))
             throw new ToolException("the deploy set has its own System.Private.CoreLib.dll, which would replace Mono's: build framework-dependent (no SelfContained or RuntimeIdentifier)");
         return (a, target, request);
+    }
+
+    /// <summary>
+    /// The app's files, one per path: the same content listed twice is kept once (the first), different content at one
+    /// path is refused, and so are the names the tool writes into the app folder itself.
+    /// </summary>
+    public static IReadOnlyList<DeployFile> DeploySet(IEnumerable<DeployFile> files)
+    {
+        string[] reserved = ["run.sh", "run.pid", Deployer.ManifestName, TargetSession.RootMarker];
+        var set = files.GroupBy(f => f.Relative, StringComparer.Ordinal).Select(g =>
+            g.Select(f => f.Sha256).Distinct().Count() == 1 ? g.First()
+            : throw new ToolException($"the deploy set has different files at {g.Key}: {string.Join(", ", g.Select(f => f.Local))}")).ToList();
+        return set.FirstOrDefault(f => reserved.Contains(f.Relative, StringComparer.OrdinalIgnoreCase)) is { } clash
+            ? throw new ToolException($"the deploy set has {clash.Relative} ({clash.Local}), a name qclr-run keeps for its own file in the app folder")
+            : set;
     }
 
     // A runtime-only Mono stage (mono_qnx_run.py --runtime-only): mono-sgen and lib/ with CoreLib, the class libraries
@@ -152,6 +169,7 @@ public static class Program
     private static int Target(string[] args)
     {
         var a = Arguments.Parse(args, "--default", "-v");
+        if (a.Positional.ElementAtOrDefault(0) != "add") a.Only("--targets-file");
         var store = TargetStore.Load(a.Option("--targets-file"));
         var name = a.Positional.ElementAtOrDefault(1);
         switch (a.Positional.ElementAtOrDefault(0))
@@ -191,6 +209,7 @@ public static class Program
                                 a.Option("--arch") ?? "x86_64", a.Option("--root") ?? TargetStore.DefaultRoot,
                                 a.Flag("--default") || store.Targets.Count == 0 || store.Find(name)?.IsDefault == true).Validated();
         var knownHosts = KnownHosts.Load(target.KnownHostsFile);
+        foreach (var w in knownHosts.Warnings) log($"warning: {target.KnownHostsFile} {w}");
         var algorithms = knownHosts.AlgorithmsFor(target.Host, target.Port);
         byte[]? offered = null;
         var verdict = HostKeyVerdict.UnknownHost;
@@ -220,6 +239,9 @@ public static class Program
         {
             throw new ToolException($"cannot connect to {target.User}@{target.Host}:{target.Port}: {e.Message}");
         }
+        Console.WriteLine($"host key {KnownHosts.KeyTypeOf(offered!)} {KnownHosts.Fingerprint(offered!)}");
+        if (pinned is not null && verdict == HostKeyVerdict.Trusted && pinned != KnownHosts.Fingerprint(offered!))
+            log($"warning: --host-key {pinned} ignored: {target.KnownHostsFile} already trusts the key {target.Host} offered");
         if (verdict == HostKeyVerdict.UnknownHost && offered is not null)
         {
             var file = target.KnownHostsFile;
@@ -235,6 +257,9 @@ public static class Program
             target = target with { Arch = processor.StartsWith("aarch64") ? "aarch64" : processor.StartsWith("x86_64") ? "x86_64" : throw new ToolException($"unknown processor '{processor}' from uname -p; pass --arch") };
         }
         log($"connected: {ssh.ConnectionInfo.ServerVersion}");
+        // reloaded: the file may have changed (VS shares it) while this connected, the default included
+        store = TargetStore.Load(store.Path);
+        target = target with { IsDefault = a.Flag("--default") || store.Targets.Count == 0 || store.Find(name)?.IsDefault == true };
         store.Put(target);
         store.Save();
         Console.WriteLine($"target {target.Name}: {target.User}@{target.Host}:{target.Port}, {target.Arch}, root {target.Root}{(target.IsDefault ? ", default" : "")} ({store.Path})");
@@ -267,7 +292,7 @@ public static class Program
         return 0;
     }
 
-    // Warnings and notes always reach stderr; the rest only with -v
+    // Warnings always reach stderr; the rest only with -v
     private static Action<string> Logger(bool verbose) =>
         s => { if (verbose || s.StartsWith("warning:")) Console.Error.WriteLine($"[qclr-run] {s}"); };
     #endregion
@@ -279,7 +304,7 @@ public static class Program
     /// <summary>The file mono_qnx_run.py --runtime-only writes into a runtime-only stage.</summary>
     public const string MonoRuntimeMarker = ".qclr-mono-runtime";
 
-    const string Usage = """
+    private const string Usage = """
         qclr-run: deploy, run and stop QCLR apps on QNX targets over SSH (task 0011).
 
           qclr-run run     [@rsp] --runtime nanoclr|mono --app-name NAME (--interpreter DIR | --mono-runtime DIR)

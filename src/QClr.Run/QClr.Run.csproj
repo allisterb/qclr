@@ -17,7 +17,7 @@
   </PropertyGroup>
 
   <!-- Package added by the user (CLAUDE.md "Adding a NuGet package", step 2), vetted 2026-12-04 with its three
-       dependencies (docs/internal/agent/spikes/0002-sshnet-deploy):-->
+       dependencies (docs/internal/agent/spikes/0002-sshnet-deploy) -->
   <ItemGroup>
     <PackageReference Include="SSH.NET" Version="2026.0.1" />
   </ItemGroup>

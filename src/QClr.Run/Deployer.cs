@@ -151,10 +151,53 @@ public sealed class Deployer
     /// <summary>Deletes runtimes that no deployed app and no live run refers to. Returns the deleted names.</summary>
     public IReadOnlyList<string> CleanRuntimes() => Prune(keep: null, prefix: "", replacing: null);
 
-    /// <summary>The live runs recorded in <c>apps/*/run.pid</c> whose process is still the one recorded.</summary>
-    public IReadOnlyList<AppRun> LiveRuns() =>
-        List(AppsFolder).Select(a => ReadRun(RemoteShell.Join(AppsFolder, a)))
-                        .OfType<AppRun>().Where(r => r.IsLive(session)).ToList();
+    /// <summary>
+    /// The live runs recorded in the <c>run.pid</c> of <c>apps/*</c> and of the deployed folders (which run.sh writes)
+    /// whose process is still the one recorded.
+    /// </summary>
+    public IReadOnlyList<AppRun> LiveRuns()
+    {
+        var apps = List(AppsFolder).Select(a => RemoteShell.Join(AppsFolder, a)).ToList();
+        var deployed = Deployed().Select(d => d.Folder).Where(RemoteShell.IsAbsolutePath).Except(apps, StringComparer.Ordinal).ToList();
+        return apps.Select(ReadRun).Concat(DeployedRuns(deployed)).OfType<AppRun>().Where(r => r.IsLive(session)).ToList();
+    }
+
+    /// <summary>
+    /// Shell text that prints, for each folder that is a real directory the user owns, a <c>&lt;marker&gt; folder</c> line
+    /// and the first 4 KiB of its <c>run.pid</c> if that is a regular file. A deployed folder lies outside the checked
+    /// root and may have been replaced since its deploy, so its run.pid is never read through a symlink, a FIFO or a
+    /// device. The caller passes a fresh random <paramref name="marker"/>, so a file's content can't fake a header.
+    /// </summary>
+    public static string ReadRunsCommand(IEnumerable<string> folders, string marker = "@@") =>
+        $"for d in {RemoteShell.QuoteAll(folders)}; do [ -d \"$d\" ] && [ ! -L \"$d\" ] && [ -O \"$d\" ] && " +
+        $"[ -f \"$d/run.pid\" ] && [ ! -L \"$d/run.pid\" ] && {{ echo {RemoteShell.Quote(marker)}\" $d\"; head -c 4096 \"$d/run.pid\"; echo; }}; done; true";
+
+    /// <summary>Parses <see cref="ReadRunsCommand"/>'s output (made with the same <paramref name="marker"/>) into the runs it names.</summary>
+    public static IReadOnlyList<AppRun> ParseRuns(string output, string runtimesFolder, string marker = "@@")
+    {
+        var runs = new List<AppRun>();
+        string? folder = null;
+        var text = new System.Text.StringBuilder();
+        void Flush()
+        {
+            if (folder is not null && AppRun.Parse(text.ToString(), folder, runtimesFolder) is { } run) runs.Add(run);
+            text.Clear();
+        }
+        foreach (var line in output.Split('\n'))
+        {
+            if (line.StartsWith(marker + " ", StringComparison.Ordinal)) { Flush(); folder = line[(marker.Length + 1)..].TrimEnd('\r'); }
+            else text.Append(line).Append('\n');
+        }
+        Flush();
+        return runs;
+    }
+
+    private IEnumerable<AppRun> DeployedRuns(IReadOnlyList<string> folders)
+    {
+        if (folders.Count == 0) return [];
+        var marker = "@@" + Guid.NewGuid().ToString("N");
+        return ParseRuns(session.Checked(ReadRunsCommand(folders, marker), "reading the deployed runs"), RuntimesFolder, marker);
+    }
 
     /// <summary>The <c>deployed</c> file: one <c>runtime-name folder</c> line per deployed folder.</summary>
     public IReadOnlyList<(string Runtime, string Folder)> Deployed() => ParseDeployed(session.ReadText(DeployedFile));
@@ -290,9 +333,13 @@ public sealed record AppRun(string Pid, string Exe, string App)
     /// Reads <paramref name="app"/>'s <c>run.pid</c>. It is ignored unless it names <paramref name="app"/> itself and a
     /// program under <paramref name="runtimesFolder"/>, so a malformed file can't match an unrelated process.
     /// </summary>
-    public static AppRun? Read(TargetSession session, string app, string runtimesFolder)
+    public static AppRun? Read(TargetSession session, string app, string runtimesFolder) =>
+        Parse(session.ReadText(PathIn(app)), app, runtimesFolder);
+
+    /// <summary>A <c>run.pid</c>'s text as a run of <paramref name="app"/>, or null unless it names that folder and a program under <paramref name="runtimesFolder"/>.</summary>
+    public static AppRun? Parse(string? text, string app, string runtimesFolder)
     {
-        var lines = (session.ReadText(PathIn(app)) ?? "").Split('\n', StringSplitOptions.TrimEntries);
+        var lines = (text ?? "").Split('\n', StringSplitOptions.TrimEntries);
         return lines.Length >= 3 && lines[0].Length > 0 && lines[0].All(char.IsAsciiDigit) && lines[2] == app
                && lines[1].StartsWith(runtimesFolder + "/", StringComparison.Ordinal) && RemoteShell.IsAbsolutePath(lines[1])
             ? new(lines[0], lines[1], lines[2]) : null;

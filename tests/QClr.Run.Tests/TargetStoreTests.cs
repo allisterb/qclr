@@ -295,6 +295,20 @@ public sealed class TargetStoreTests : IDisposable
     }
 
     [Fact]
+    public void Save_WhenTheRenameFails_DeletesItsTempFile()
+    {
+        // a folder where the file should be: the temp file is written, then the rename over it fails
+        Directory.CreateDirectory(FilePath);
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi());
+
+        Assert.ThrowsAny<Exception>(store.Save);
+
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(FilePath)!, "*.tmp"));
+        Assert.True(Directory.Exists(FilePath));
+    }
+
+    [Fact]
     public void Save_ReplacesAnExistingFile()
     {
         temp.File(FilePath, """{ "targets": [] }""");

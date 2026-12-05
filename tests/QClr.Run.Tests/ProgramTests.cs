@@ -256,6 +256,98 @@ public sealed class ProgramTests : IDisposable
     }
 
     [Fact]
+    public async Task Run_NanoClrWithProgramArguments_IsQclr1043BeforeConnecting()
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (code, _, error) = await RunTool("run", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), AppFile(), "--", "arg");
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1043: the posix nanoCLR runner takes no program arguments", error);
+        Assert.DoesNotContain("has no key", error);
+    }
+
+    [Fact]
+    public async Task Run_NanoClrWithAnEmptyArgumentList_IsAccepted()
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (_, _, error) = await RunTool("run", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), AppFile(), "--");
+
+        Assert.Contains("has no key in", error);
+    }
+
+    // The deploy set's refusals, end to end (DeploySetTests calls Program.DeploySet directly): they come before connecting
+
+    private async Task<string> RunWithFiles(params string[] files)
+    {
+        AddTarget("pi", isDefault: true);
+        var (code, _, error) = await RunTool(["run", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), .. files]);
+        Assert.Equal(125, code);
+        return error;
+    }
+
+    [Fact]
+    public async Task DeploySet_DifferentFilesAtOnePath_IsRefusedNamingBoth()
+    {
+        var one = temp.File(Path.Combine("a", "App.pe"), "one");
+        var two = temp.File(Path.Combine("b", "Other.pe"), "two");
+
+        var error = await RunWithFiles(one, two + "|App.pe");
+
+        Assert.StartsWith("qclr-run : error: the deploy set has different files at App.pe: ", error);
+        Assert.Contains(one, error);
+        Assert.Contains(two, error);
+    }
+
+    [Theory]
+    [InlineData("run.sh")]
+    [InlineData("RUN.SH")]
+    [InlineData("run.pid")]
+    [InlineData("Run.Pid")]
+    [InlineData(".qclr-manifest")]
+    [InlineData(".qclr-root")]
+    [InlineData(".QCLR-Root")]
+    public async Task DeploySet_ReservedTopLevelName_IsRefused(string name)
+    {
+        var error = await RunWithFiles(AppFile(), temp.File("x", "content") + "|" + name);
+
+        Assert.StartsWith($"qclr-run : error: the deploy set has {name} (", error);
+        Assert.Contains("a name qclr-run keeps for its own file", error);
+    }
+
+    [Fact]
+    public async Task Deploy_ReservedName_IsRefusedToo()
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (_, _, error) = await RunTool("deploy", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), AppFile(), temp.File("x", "") + "|run.sh");
+
+        Assert.Contains("a name qclr-run keeps for its own file", error);
+    }
+
+    [Theory]
+    [InlineData("list")]
+    [InlineData("remove", "pi")]
+    [InlineData("default", "qemu")]
+    [InlineData("resolve")]
+    [InlineData("resolve", "pi")]
+    public async Task TargetSubcommand_UnknownOption_IsRefusedAndTheFileIsUnchanged(params string[] command)
+    {
+        AddTarget("pi", isDefault: true);
+        AddTarget("qemu", isDefault: false);
+        var before = File.ReadAllBytes(targetsFile);
+
+        var (code, output, error) = await RunTool(["target", .. command, "--target-file", temp.Combine("other.json")]);
+
+        Assert.Equal(125, code);
+        Assert.Equal("qclr-run : error: unknown option --target-file", error.Trim());
+        Assert.Equal("", output);
+        Assert.Equal(before, File.ReadAllBytes(targetsFile));
+        Assert.False(File.Exists(temp.Combine("other.json")));
+    }
+
+    [Fact]
     public async Task TargetList_EmptyFile_SaysSo()
     {
         var (code, output, _) = await RunTool("target", "list");
