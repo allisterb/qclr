@@ -10,9 +10,9 @@
 
   <Commands package="guidQClrPackage">
     <Buttons>
-      <!-- beside Start Debugging and Start Without Debugging -->
-      <Button guid="guidQClrCommandSet" id="cmdidDebugOnQnx" priority="0x0200" type="Button">
-        <Parent guid="guidVSDebugGroup" id="IDG_EXECUTION" />
+      <!-- under Debug > Other Debug Targets (F5 already debugs a QClr.Sdk startup project on QNX) -->
+      <Button guid="guidQClrCommandSet" id="cmdidDebugOnQnx" priority="0x0900" type="Button">
+        <Parent guid="guidVSDebugGroup" id="IDG_OTHER_DEBUG_TARGETS_SUBMENU" />
         <Icon guid="ImageCatalogGuid" id="Run" />
         <CommandFlag>IconIsMoniker</CommandFlag>
         <Strings>
