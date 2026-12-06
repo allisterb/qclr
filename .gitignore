@@ -420,6 +420,8 @@ FodyWeavers.xsd
 
 # Built Visual Studio Code Extensions
 *.vsix
+# the extension's project folder (Git on Windows ignores case, so *.vsix matches "QClr.Vsix")
+!/src/QClr.Vsix/
 
 # Windows Installer files from build outputs
 *.cab
