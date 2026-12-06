@@ -116,6 +116,8 @@ public sealed class FakeDebugger(Action<string> record) : IDebugger
 
     public event Action? AssemblyLoaded;
 
+    public event Action<string, IReadOnlyList<(int Line, string? Condition)>, IReadOnlyList<DebugBreakpoint>>? BreakpointsChanged;
+
     /// <summary>What <see cref="Connect"/> does after recording the call (throw to fail it).</summary>
     public Action<IPAddress, int, TimeSpan>? OnConnect { get; set; }
 
@@ -176,6 +178,7 @@ public sealed class FakeDebugger(Action<string> record) : IDebugger
     public IReadOnlyList<DebugBreakpoint> SetBreakpoints(string path, IReadOnlyList<(int Line, string? Condition)> lines)
     {
         record($"SetBreakpoints({path}: {string.Join(", ", lines.Select(l => $"{l.Line}/{l.Condition ?? "-"}"))})");
+        lock (linesByPath) linesByPath[path] = lines;
         return Breakpoints;
     }
 
@@ -267,6 +270,21 @@ public sealed class FakeDebugger(Action<string> record) : IDebugger
 
     public void RaiseExited() => Exited?.Invoke();
 
+    /// <summary>Raises BreakpointsChanged for the lines last given for <paramref name="path"/> (none: an empty list), or for <paramref name="lines"/>.</summary>
+    public void RaiseBreakpointsChanged(string path, IReadOnlyList<DebugBreakpoint> results, IReadOnlyList<(int Line, string? Condition)>? lines = null)
+    {
+        if (lines is null) lock (linesByPath) lines = linesByPath.GetValueOrDefault(path, []);
+        BreakpointsChanged?.Invoke(path, lines, results);
+    }
+
+    /// <summary>The lines object last given to <see cref="SetBreakpoints"/> for <paramref name="path"/>, or null.</summary>
+    public IReadOnlyList<(int Line, string? Condition)>? LinesFor(string path)
+    {
+        lock (linesByPath) return linesByPath.GetValueOrDefault(path);
+    }
+
+    private readonly Dictionary<string, IReadOnlyList<(int Line, string? Condition)>> linesByPath = new(StringComparer.OrdinalIgnoreCase);
+
     private readonly SemaphoreSlim connects = new(0);
 
     private string? entryAssemblyName;
@@ -281,7 +299,12 @@ public sealed class FakeDebugger(Action<string> record) : IDebugger
 /// </summary>
 public sealed class SessionHarness : IDisposable
 {
-    public SessionHarness(Func<IReadOnlyList<string>, string, ChildRun>? startChild = null)
+    /// <param name="deferred">
+    /// The session creates its debugger once the runtime is known (task 0014's constructor): the factory records
+    /// <c>Create(runtime)</c> and the <see cref="DebugTarget"/>, and hands out <see cref="Debugger"/> (or throws
+    /// <see cref="CreateFailure"/>).
+    /// </param>
+    public SessionHarness(Func<IReadOnlyList<string>, string, ChildRun>? startChild = null, bool deferred = false)
     {
         Debugger = new FakeDebugger(Record);
         Sink = new FrameSink(m => Record(m["type"]?.ToString() switch
@@ -290,8 +313,22 @@ public sealed class SessionHarness : IDisposable
             "event" => $"event {m["event"]}",
             var t => $"{t}"
         }));
-        Session = new DebugSession(new DapStream(Stream.Null, Sink), Debugger, startChild);
+        var dap = new DapStream(Stream.Null, Sink);
+        Session = deferred
+            ? new DebugSession(dap, target =>
+            {
+                Record($"Create({target.Runtime})");
+                Targets.Enqueue(target);
+                return CreateFailure is { } e ? throw e : Debugger;
+            }, startChild)
+            : new DebugSession(dap, Debugger, startChild);
     }
+
+    /// <summary>The targets the deferred session's factory was given.</summary>
+    public ConcurrentQueue<DebugTarget> Targets { get; } = new();
+
+    /// <summary>Thrown by the deferred session's factory when set.</summary>
+    public Exception? CreateFailure { get; set; }
 
     public FakeDebugger Debugger { get; }
 

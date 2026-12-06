@@ -53,6 +53,9 @@ public sealed class NanoSymbols
     #region Properties
     /// <summary>The loaded assemblies' names.</summary>
     public IEnumerable<string> Assemblies => assemblies.Keys;
+
+    /// <summary>The assembly whose <c>.dll</c> has an entry point (the app), or null (none, or more than one).</summary>
+    public string? EntryAssembly => assemblies.Values.Where(a => a.HasEntryPoint).Select(a => a.Name).ToList() is [var only] ? only : null;
     #endregion
 
     #region Methods
@@ -85,6 +88,9 @@ public sealed class NanoSymbols
     /// <summary>The method at <paramref name="row"/> of <paramref name="assembly"/>, or null.</summary>
     public MethodSymbols? Method(string assembly, int row) =>
         assemblies.TryGetValue(assembly, out var a) && a.Methods.TryGetValue(row, out var m) ? m : null;
+
+    /// <summary>Whether <paramref name="assembly"/> has source lines (its own <c>.pdb</c>).</summary>
+    public bool HasLines(string assembly) => assemblies.TryGetValue(assembly, out var a) && a.Methods.Values.Any(m => m.Points.Count > 0);
 
     /// <summary>The type at <paramref name="row"/> of <paramref name="assembly"/>, or null.</summary>
     public TypeSymbols? Type(string assembly, int row) =>
@@ -184,7 +190,8 @@ public sealed class NanoSymbols
 
     #region Types
     // One assembly's symbols
-    private sealed record AssemblySymbols(string Name, IReadOnlyDictionary<int, MethodSymbols> Methods, IReadOnlyDictionary<int, TypeSymbols> Types)
+    private sealed record AssemblySymbols(string Name, bool HasEntryPoint, IReadOnlyDictionary<int, MethodSymbols> Methods,
+                                          IReadOnlyDictionary<int, TypeSymbols> Types)
     {
         #region Methods
         public static AssemblySymbols Read(string pdbxPath, Action<string>? warn)
@@ -194,7 +201,9 @@ public sealed class NanoSymbols
             var fileName = assembly.GetProperty("FileName").GetString() ?? throw new FormatException("no FileName");
             var name = System.IO.Path.GetFileNameWithoutExtension(fileName);
             var stem = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(pdbxPath)!, System.IO.Path.GetFileNameWithoutExtension(pdbxPath));
-            using var meta = File.Exists(stem + ".dll") ? new Meta(stem + ".dll", File.Exists(stem + ".pdb") ? stem + ".pdb" : null, warn) : null;
+            // the SDK names an app's assembly .exe (netnano1.0), a library's .dll
+            var image = new[] { ".dll", ".exe" }.Select(e => stem + e).FirstOrDefault(File.Exists);
+            using var meta = image is null ? null : new Meta(image, File.Exists(stem + ".pdb") ? stem + ".pdb" : null, warn);
 
             var methods = new Dictionary<int, MethodSymbols>();
             var types = new Dictionary<int, TypeSymbols>();
@@ -216,7 +225,7 @@ public sealed class NanoSymbols
                     methods[row] = new(name, row, m.GetProperty("Name").GetString() ?? "", clsName, isStatic, parameters, locals, points);
                 }
             }
-            return new(name, methods, types);
+            return new(name, meta?.HasEntryPoint ?? false, methods, types);
         }
 
         private static IEnumerable<JsonElement> Items(JsonElement e, string property) =>
@@ -255,6 +264,10 @@ public sealed class NanoSymbols
                 throw;
             }
         }
+        #endregion
+
+        #region Properties
+        public bool HasEntryPoint => pe.PEHeaders.CorHeader is { EntryPointTokenOrRelativeVirtualAddress: not 0 };
         #endregion
 
         #region Methods

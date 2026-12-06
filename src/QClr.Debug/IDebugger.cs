@@ -20,12 +20,30 @@ public sealed record DebugBreakpoint(int Id, bool Verified, int Line, string? Me
 public sealed record DebugException(string Id, string Description, string? TypeName, string? StackTrace);
 
 /// <summary>
-/// What the adapter needs from a debugger backend (task 0013): Mono's soft debugger through debugger-libs, or a fake in
-/// tests. Ids in results are the backend's small counters, never the runtime's own.
+/// Which backend a session needs (task 0014): <see cref="Runtime"/> "mono" or "nanoclr", from qclr-run's ready line or
+/// an attach's <c>runtime</c>; nanoCLR's also take the debugger token and the folders of the app's symbols.
+/// <see cref="ProgramOutput"/>: the debugger relays the program's own text (an attach, where no qclr-run does).
+/// </summary>
+public sealed record DebugTarget(string Runtime, byte[]? Token, IReadOnlyList<string> SymbolFolders, bool ProgramOutput = false)
+{
+    public const string Mono = "mono", NanoClr = "nanoclr";
+}
+
+/// <summary>
+/// What the adapter needs from a debugger backend (task 0013): Mono's soft debugger through debugger-libs, nanoCLR's
+/// wire protocol (task 0014), or a fake in tests. Ids in results are the backend's small counters, never the runtime's
+/// own; breakpoint ids are replaced by the session's.
 /// </summary>
 public interface IDebugger : IDisposable
 {
     #region Events
+    /// <summary>
+    /// A file's breakpoints have changed (bound once the program has loaded): the path, the lines list given to the
+    /// <see cref="SetBreakpoints"/> they are for (the same object, so a listener can tell a stale change), and the whole
+    /// list of results in the same order.
+    /// </summary>
+    event Action<string, IReadOnlyList<(int Line, string? Condition)>, IReadOnlyList<DebugBreakpoint>>? BreakpointsChanged;
+
     /// <summary>
     /// The program has connected and is suspended before it runs; the handler returns when it may run (the session holds
     /// it here until the client's configurationDone). Raised once, on a background thread.

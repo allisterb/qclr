@@ -58,11 +58,14 @@ public sealed partial record LaunchConfig(string Project, string? Target, string
 
     /// <summary>
     /// <c>dotnet</c>'s arguments: <c>run</c> with qclr-run's debugger agent on a free port (<c>QClrDebugPort=0</c>) and its
-    /// stdin as the stop channel (<c>QClrStopOnStdin</c>); <c>-f</c> only when a framework is given.
+    /// stdin as the stop channel (<c>QClrStopOnStdin</c>); <c>-f</c> only when a framework is given. A
+    /// <paramref name="tokenFile"/> is nanoCLR's debugger token (<c>QClrDebugTokenFile</c>, which the SDK passes on the
+    /// nanoCLR leg only).
     /// </summary>
-    public IReadOnlyList<string> DotnetArguments() =>
+    public IReadOnlyList<string> DotnetArguments(string? tokenFile = null) =>
     [
         "run", "--project", Project, "-c", Configuration, "-p:QClrDebugPort=0", "-p:QClrStopOnStdin=true",
+        .. tokenFile is null ? Array.Empty<string>() : [$"-p:QClrDebugTokenFile={tokenFile}"],
         .. Framework is null ? Array.Empty<string>() : ["-f", Framework],
         .. Target is null ? Array.Empty<string>() : [$"-p:QClrTarget={Target}"],
         .. NoBuild ? ["--no-build"] : Array.Empty<string>(),

@@ -345,6 +345,23 @@ public sealed class LaunchConfigTests : IDisposable
                          """).DotnetArguments().Skip(7));
 
     [Fact]
+    public void DotnetArguments_TokenFile_ComesRightAfterTheStopChannel() =>
+        Assert.Equal(["run", "--project", temp.Project, "-c", "Release", "-p:QClrDebugPort=0", "-p:QClrStopOnStdin=true",
+                      @"-p:QClrDebugTokenFile=C:\Temp\qclr-debug-1\token", "-f", "netnano1.0", "-p:QClrTarget=pi4", "--no-build", "--", "a"],
+                     Parse("""
+                         "target":"pi4","framework":"netnano1.0","configuration":"Release","args":["a"],"noBuild":true
+                         """).DotnetArguments(@"C:\Temp\qclr-debug-1\token"));
+
+    [Fact]
+    public void DotnetArguments_TokenFileWithSpaces_IsOneArgument() =>
+        Assert.Equal(@"-p:QClrDebugTokenFile=C:\Users\A B\AppData\Local\Temp\qclr-debug-2\token",
+                     Assert.Single(Parse().DotnetArguments(@"C:\Users\A B\AppData\Local\Temp\qclr-debug-2\token").Skip(7)));
+
+    [Fact]
+    public void DotnetArguments_NoTokenFile_IsAsBefore() =>
+        Assert.Equal(Parse().DotnetArguments(), Parse().DotnetArguments(null));
+
+    [Fact]
     public void DotnetArguments_DoNotNeedTheProjectToExistAnyMore()
     {
         var config = new LaunchConfig("C:/nowhere/App.csproj", null, null, "Debug", [], false, "App");

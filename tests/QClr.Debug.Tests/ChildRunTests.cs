@@ -58,6 +58,88 @@ public sealed class ChildRunTests
     public void ReadyPort_OtherLines_AreNull(string line) =>
         Assert.Null(ChildRun.ReadyPort(line));
 
+    // --- the runtime word and the symbols lines (task 0014)
+
+    [Theory]
+    [InlineData("[qclr-run] debugger: 127.0.0.1:5555", 5555, DebugTarget.Mono)]
+    [InlineData("[qclr-run] debugger: 127.0.0.1:5555 nanoclr", 5555, DebugTarget.NanoClr)]
+    [InlineData("[qclr-run] debugger: 127.0.0.1:1 nanoclr", 1, DebugTarget.NanoClr)]
+    public void ReadyLine_IsThePortAndTheRuntime(string line, int port, string runtime) =>
+        Assert.Equal((port, runtime), ChildRun.ReadyLine(line));
+
+    [Fact]
+    public void ReadyPort_NanoClrReadyLine_IsItsPort() =>
+        Assert.Equal(5555, ChildRun.ReadyPort("[qclr-run] debugger: 127.0.0.1:5555 nanoclr"));
+
+    [Theory]
+    [InlineData("[qclr-run] debugger: 127.0.0.1:5555 nanoclr ")]
+    [InlineData("[qclr-run] debugger: 127.0.0.1:5555  nanoclr")]
+    [InlineData("[qclr-run] debugger: 127.0.0.1:5555 NANOCLR")]
+    [InlineData("[qclr-run] debugger: 127.0.0.1:5555 mono")]
+    [InlineData("[qclr-run] debugger: 127.0.0.1:5555nanoclr")]
+    [InlineData("[qclr-run] debugger: 127.0.0.1:5555 nanoclr nanoclr")]
+    [InlineData("[qclr-run] debugger: 127.0.0.1:0 nanoclr")]
+    [InlineData("[qclr-run] debugger: 127.0.0.1: nanoclr")]
+    public void ReadyLine_OtherRuntimeWords_AreNotTheReadyLine(string line)
+    {
+        Assert.Null(ChildRun.ReadyLine(line));
+        Assert.Null(ChildRun.ReadyPort(line));
+    }
+
+    [Theory]
+    [InlineData(@"[qclr-run] symbols: C:\app\bin\Debug\netnano1.0", @"C:\app\bin\Debug\netnano1.0")]
+    [InlineData(@"[qclr-run] symbols: D:\with spaces\x", @"D:\with spaces\x")]
+    [InlineData("[qclr-run] symbols: /home/u/app", "/home/u/app")]
+    [InlineData("[qclr-run] symbols:  x", " x")]
+    public void SymbolsFolder_IsTheRestOfTheLine(string line, string folder) => Assert.Equal(folder, ChildRun.SymbolsFolder(line));
+
+    [Theory]
+    [InlineData("[qclr-run] symbols: ")]
+    [InlineData("[qclr-run] symbols:")]
+    [InlineData("[qclr-run] symbols:C:\\x")]
+    [InlineData(" [qclr-run] symbols: C:\\x")]
+    [InlineData("[QCLR-RUN] symbols: C:\\x")]
+    [InlineData("App: [qclr-run] symbols: C:\\x")]
+    [InlineData("")]
+    public void SymbolsFolder_OtherLines_AreNull(string line) => Assert.Null(ChildRun.SymbolsFolder(line));
+
+    [Fact]
+    public async Task Begin_NanoClrReadyLine_SetsTheRuntimeAndTheSymbolsLinesOnStderrBeforeIt()
+    {
+        using var child = Cmd.Start(@"1>&2 echo [qclr-run] symbols: C:\a& echo [qclr-run] symbols: C:\stdout& " +
+                                    @"1>&2 echo [qclr-run] symbols: D:\b c& 1>&2 echo [qclr-run] debugger: 127.0.0.1:6000 nanoclr& " +
+                                    @"1>&2 echo [qclr-run] symbols: E:\late& exit 0");
+        var atReady = new TaskCompletionSource<(int Port, string Runtime, string[] Folders)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        child.Ready += port => atReady.TrySetResult((port, child.Runtime, [.. child.SymbolFolders]));
+        var lines = new ConcurrentQueue<string>();
+        child.Output += (_, text) => lines.Enqueue(text);
+
+        Assert.Equal(DebugTarget.Mono, child.Runtime);
+        child.Begin();
+        var ready = await atReady.Task.WaitAsync(Waits.Long, TestContext.Current.CancellationToken);
+        await child.Exited.WaitAsync(Waits.Long, TestContext.Current.CancellationToken);
+
+        Assert.Equal((6000, DebugTarget.NanoClr), (ready.Port, ready.Runtime));
+        Assert.Equal([@"C:\a", @"D:\b c"], ready.Folders);
+        Assert.Equal([@"C:\a", @"D:\b c"], child.SymbolFolders);
+        // still relayed as output
+        Assert.Contains(@"[qclr-run] symbols: C:\a", lines);
+        Assert.Contains(@"[qclr-run] symbols: E:\late", lines);
+    }
+
+    [Fact]
+    public async Task Begin_MonoReadyLine_KeepsTheMonoRuntime()
+    {
+        using var child = Cmd.Start("1>&2 echo " + Cmd.ReadyLine + "& 1>&2 echo [qclr-run] debugger: 127.0.0.1:6000 nanoclr& exit 0");
+
+        child.Begin();
+        await child.Exited.WaitAsync(Waits.Long, TestContext.Current.CancellationToken);
+
+        Assert.True(child.IsReady);
+        Assert.Equal(DebugTarget.Mono, child.Runtime);
+        Assert.Empty(child.SymbolFolders);
+    }
+
     [Fact]
     public async Task Begin_RelaysStdoutAndStderrLinesWithTheirCategories_ThenTheExitCode()
     {

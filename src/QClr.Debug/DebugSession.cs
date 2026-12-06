@@ -5,6 +5,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,24 +19,26 @@ using System.Threading.Tasks;
 /// launch and then waits (up to <see cref="ConfigurationWait"/>) for <c>configurationDone</c> before the program runs.</para>
 /// <para>A launched program always ends with the session: <c>dotnet run</c>'s stdin, qclr-run's stop channel, closes
 /// when the adapter exits, so a <c>disconnect</c> without <c>terminateDebuggee</c> stops it too.</para>
+/// <para>The backend (task 0014): a launch learns the runtime from qclr-run's ready line, so the debugger is created
+/// then; breakpoints and the exception filter set before that are kept here, answered as verified on their own lines, and
+/// given to it when it is created. The session owns the breakpoint ids the client sees.</para>
 /// </summary>
 public sealed class DebugSession
 {
     #region Constructors
+    /// <summary>A session with one debugger from the start (Mono only: a nanoCLR launch needs <see cref="DebugTarget"/>'s token).</summary>
     /// <param name="startChild">Starts <c>dotnet</c> with the given arguments in a folder (tests pass a fake).</param>
     public DebugSession(DapStream dap, IDebugger debugger, Func<IReadOnlyList<string>, string, ChildRun>? startChild = null)
+        : this(dap, startChild) => Use(debugger);
+
+    /// <summary>A session that creates its debugger once the runtime is known (qclr-run's ready line, or the attach's <c>runtime</c>).</summary>
+    public DebugSession(DapStream dap, Func<DebugTarget, IDebugger> createDebugger, Func<IReadOnlyList<string>, string, ChildRun>? startChild = null)
+        : this(dap, startChild) => this.createDebugger = createDebugger;
+
+    private DebugSession(DapStream dap, Func<IReadOnlyList<string>, string, ChildRun>? startChild)
     {
         this.dap = dap;
-        this.debugger = debugger;
         this.startChild = startChild ?? ((args, folder) => ChildRun.Start("dotnet", args, folder));
-        debugger.Ready += OnReady;
-        debugger.Stopped += (thread, reason) =>
-            Event("stopped", new JsonObject { ["reason"] = reason, ["threadId"] = thread, ["allThreadsStopped"] = true });
-        debugger.ThreadChanged += (thread, started) =>
-            Event("thread", new JsonObject { ["reason"] = started ? "started" : "exited", ["threadId"] = thread });
-        debugger.Message += text => Output("console", text + "\n");
-        debugger.Exited += () => Task.Run(OnProgramGone);
-        debugger.AssemblyLoaded += OnAssemblyLoaded;
     }
     #endregion
 
@@ -44,6 +48,8 @@ public sealed class DebugSession
     /// and the program was stopped or detached and the debugger disposed.
     /// </summary>
     public Task Finished => finished.Task;
+
+    private IDebugger Debugger => debugger ?? throw new InvalidOperationException("the program hasn't started yet");
     #endregion
 
     #region Methods
@@ -100,27 +106,30 @@ public sealed class DebugSession
                     var path = (string?)args["source"]?["path"] ?? throw new ArgumentException("setBreakpoints needs source.path");
                     var lines = (args["breakpoints"] as JsonArray ?? []).Select(n =>
                         n is JsonObject o ? (Int(o, "line"), Text(o, "condition")) : throw new ArgumentException("a breakpoint must be an object with \"line\"")).ToList();
-                    Respond(request, new JsonObject
-                    {
-                        ["breakpoints"] = new JsonArray([.. debugger.SetBreakpoints(path, lines).Select(bp => (JsonNode)new JsonObject
+                    // answered under the lock: a breakpoint event (Changed) must not name ids the client hasn't seen
+                    lock (configGate)
+                        Respond(request, new JsonObject
                         {
-                            ["id"] = bp.Id, ["verified"] = bp.Verified, ["line"] = bp.Line,
-                            ["message"] = bp.Verified ? null : bp.Message ?? "not loaded yet"
-                        })])
-                    });
+                            ["breakpoints"] = new JsonArray([.. SetBreakpoints(path, lines).Select(bp => (JsonNode)Breakpoint(bp))])
+                        });
                     break;
                 case "setExceptionBreakpoints":
-                    debugger.BreakOnAllExceptions((args["filters"] as JsonArray ?? []).Any(f => f is JsonValue v && v.TryGetValue<string>(out var s) && s == "all"));
+                    var all = (args["filters"] as JsonArray ?? []).Any(f => f is JsonValue v && v.TryGetValue<string>(out var s) && s == "all");
+                    lock (configGate)
+                    {
+                        allExceptions = all;
+                        debugger?.BreakOnAllExceptions(all);
+                    }
                     Respond(request);
                     break;
                 case "threads":
                     Respond(request, new JsonObject
                     {
-                        ["threads"] = new JsonArray([.. debugger.Threads().Select(t => (JsonNode)new JsonObject { ["id"] = t.Id, ["name"] = t.Name })])
+                        ["threads"] = new JsonArray([.. (debugger?.Threads() ?? []).Select(t => (JsonNode)new JsonObject { ["id"] = t.Id, ["name"] = t.Name })])
                     });
                     break;
                 case "stackTrace":
-                    var frames = debugger.StackTrace(Int(args, "threadId"), Int(args, "startFrame", 0), Int(args, "levels", 0), out var total);
+                    var frames = Debugger.StackTrace(Int(args, "threadId"), Int(args, "startFrame", 0), Int(args, "levels", 0), out var total);
                     Respond(request, new JsonObject
                     {
                         ["stackFrames"] = new JsonArray([.. frames.Select(f => (JsonNode)new JsonObject
@@ -134,7 +143,7 @@ public sealed class DebugSession
                 case "scopes":
                     Respond(request, new JsonObject
                     {
-                        ["scopes"] = new JsonArray([.. debugger.Scopes(Int(args, "frameId")).Select(s => (JsonNode)new JsonObject
+                        ["scopes"] = new JsonArray([.. Debugger.Scopes(Int(args, "frameId")).Select(s => (JsonNode)new JsonObject
                         {
                             ["name"] = s.Name, ["variablesReference"] = s.Reference, ["expensive"] = false
                         })])
@@ -143,14 +152,14 @@ public sealed class DebugSession
                 case "variables":
                     Respond(request, new JsonObject
                     {
-                        ["variables"] = new JsonArray([.. debugger.Variables(Int(args, "variablesReference"), Timeout(args)).Select(v => (JsonNode)Value(v, "value"))])
+                        ["variables"] = new JsonArray([.. Debugger.Variables(Int(args, "variablesReference"), Timeout(args)).Select(v => (JsonNode)Value(v, "value"))])
                     });
                     break;
                 case "evaluate":
                     Respond(request, Value(Evaluate(args), "result"));
                     break;
                 case "exceptionInfo":
-                    var info = debugger.ExceptionInfo(Int(args, "threadId")) ?? throw new InvalidOperationException("the thread isn't stopped on an exception");
+                    var info = Debugger.ExceptionInfo(Int(args, "threadId")) ?? throw new InvalidOperationException("the thread isn't stopped on an exception");
                     Respond(request, new JsonObject
                     {
                         ["exceptionId"] = info.Id, ["description"] = info.Description, ["breakMode"] = "always",
@@ -158,23 +167,23 @@ public sealed class DebugSession
                     });
                     break;
                 case "continue":
-                    debugger.Continue();
+                    Debugger.Continue();
                     Respond(request, new JsonObject { ["allThreadsContinued"] = true });
                     break;
                 case "next":
-                    debugger.Next(Int(args, "threadId"));
+                    Debugger.Next(Int(args, "threadId"));
                     Respond(request);
                     break;
                 case "stepIn":
-                    debugger.StepIn(Int(args, "threadId"));
+                    Debugger.StepIn(Int(args, "threadId"));
                     Respond(request);
                     break;
                 case "stepOut":
-                    debugger.StepOut(Int(args, "threadId"));
+                    Debugger.StepOut(Int(args, "threadId"));
                     Respond(request);
                     break;
                 case "pause":
-                    debugger.Pause();
+                    Debugger.Pause();
                     Respond(request);
                     break;
                 case "disconnect":
@@ -210,7 +219,7 @@ public sealed class DebugSession
     {
         var expression = Text(args, "expression") ?? "";
         var noSideEffects = Text(args, "context") == "hover" || (args["noSideEffects"] is JsonValue ns && ns.TryGetValue<bool>(out var n) && n);
-        try { return debugger.Evaluate(expression, Int(args, "frameId", 0), noSideEffects, Timeout(args)); }
+        try { return Debugger.Evaluate(expression, Int(args, "frameId", 0), noSideEffects, Timeout(args)); }
         catch (Exception e) when (e is not OutOfMemoryException) { return new(expression, e.Message, null, 0, null); }
     }
 
@@ -221,7 +230,14 @@ public sealed class DebugSession
         expected = config.AssemblyName;
         Progress("start", $"Starting {config.AssemblyName} on QNX");
         ChildRun c;
-        try { c = child = startChild(config.DotnetArguments(), Path.GetDirectoryName(config.Project)!); }
+        byte[]? token = null;
+        try
+        {
+            // nanoCLR's debugger token, on every launch that may need it: the runtime is known only from the ready line
+            string? tokenFile = null;
+            if (createDebugger is not null) (tokenFile, token) = CreateToken();
+            c = child = startChild(config.DotnetArguments(tokenFile), Path.GetDirectoryName(config.Project)!);
+        }
         catch
         {
             // answered by Handle's catch
@@ -234,6 +250,20 @@ public sealed class DebugSession
         {
             connectFailure = $"couldn't attach to the program through 127.0.0.1:{port}; if the target refuses SSH port forwarding, " +
                              "allow AllowTcpForwarding in its sshd configuration";
+            if (debugger is null)
+            {
+                try { Use(createDebugger!(new DebugTarget(c.Runtime, token, c.SymbolFolders))); }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    FailLaunch($"couldn't start the {c.Runtime} debugger: {e.Message}");
+                    return;
+                }
+                finally
+                {
+                    // qclr-run has uploaded it, and the debugger holds its bytes
+                    DeleteToken();
+                }
+            }
             Task.Run(() => Connect(() => IPAddress.Loopback, port, config.JustMyCode));
         };
         childReported = c.Exited.ContinueWith(t => OnChildExit(t.Result));
@@ -245,6 +275,7 @@ public sealed class DebugSession
         var host = Text(args, "address") ?? "127.0.0.1";
         var port = Int(args, "port");
         var justMyCode = LaunchConfig.Flag(args, "justMyCode", true);
+        if (debugger is null) Use(createDebugger!(AttachTarget(args)));
         connectFailure = $"couldn't attach to {host}:{port}";
         attached = true;
         pending = request;
@@ -252,10 +283,114 @@ public sealed class DebugSession
         Task.Run(() => Connect(() => IPAddress.TryParse(host, out var ip) ? ip : Dns.GetHostAddresses(host).First(), port, justMyCode));
     }
 
+    /// <summary>
+    /// An attach's backend: <c>runtime</c> "mono" (the default) or "nanoclr", which needs <c>tokenFile</c> (the runner's
+    /// <c>--debug-token-file</c>, 1 to 64 bytes) and takes <c>symbols</c>, the folders of the app's <c>.pdbx</c> files.
+    /// </summary>
+    public static DebugTarget AttachTarget(JsonObject args)
+    {
+        var runtime = args["runtime"] switch
+        {
+            null => DebugTarget.Mono,
+            JsonValue v when v.TryGetValue<string>(out var s) && s is DebugTarget.Mono or DebugTarget.NanoClr => s,
+            _ => throw new ArgumentException("\"runtime\" must be \"mono\" or \"nanoclr\"")
+        };
+        var symbols = args["symbols"] switch
+        {
+            null => [],
+            JsonArray a => a.Select(n => n is JsonValue v && v.TryGetValue<string>(out var s) ? s
+                                         : throw new ArgumentException("\"symbols\" must be an array of folders")).ToList(),
+            _ => throw new ArgumentException("\"symbols\" must be an array of folders")
+        };
+        if (runtime == DebugTarget.Mono) return new(runtime, null, symbols, ProgramOutput: true);
+        var tokenFile = Text(args, "tokenFile") ?? throw new ArgumentException("attaching to nanoCLR needs \"tokenFile\": the runner's --debug-token-file");
+        byte[] token;
+        try { token = new FileInfo(tokenFile).Length <= MaxTokenBytes + 2 ? File.ReadAllBytes(tokenFile) : []; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            throw new ArgumentException($"\"tokenFile\" {tokenFile}: {e.Message}");
+        }
+        // a trailing line end isn't part of the token (the runner's rule)
+        var length = token.Length - (token is [.., (byte)'\r', (byte)'\n'] ? 2 : token is [.., (byte)'\n'] ? 1 : 0);
+        return length is >= 1 and <= MaxTokenBytes ? new(runtime, token[..length], symbols, ProgramOutput: true)
+             : throw new ArgumentException($"\"tokenFile\" {tokenFile}: the token must be 1 to {MaxTokenBytes} bytes");
+    }
+
+    // Takes the backend: its events, then what the client set before it existed
+    private void Use(IDebugger d)
+    {
+        d.Ready += OnReady;
+        d.Stopped += (thread, reason) =>
+            Event("stopped", new JsonObject { ["reason"] = reason, ["threadId"] = thread, ["allThreadsStopped"] = true });
+        d.ThreadChanged += (thread, started) =>
+            Event("thread", new JsonObject { ["reason"] = started ? "started" : "exited", ["threadId"] = thread });
+        d.Message += text => Output("console", text + "\n");
+        d.Exited += () => Task.Run(OnProgramGone);
+        d.AssemblyLoaded += OnAssemblyLoaded;
+        d.BreakpointsChanged += (path, lines, results) =>
+        {
+            lock (configGate) Changed(path, lines, results);
+        };
+        lock (configGate)
+        {
+            debugger = d;
+            foreach (var (path, file) in breakpointFiles.ToList()) Changed(path, file.Lines, d.SetBreakpoints(path, file.Lines));
+            if (allExceptions is { } all) d.BreakOnAllExceptions(all);
+        }
+    }
+
+    // The breakpoints answered with the session's ids; before the debugger exists, each as verified on its own line
+    private IReadOnlyList<DebugBreakpoint> SetBreakpoints(string path, IReadOnlyList<(int Line, string? Condition)> lines)
+    {
+        lock (configGate)
+        {
+            var ids = lines.Select(_ => ++breakpointIds).ToList();
+            var results = debugger?.SetBreakpoints(path, lines) ?? [.. lines.Select(l => new DebugBreakpoint(0, true, l.Line, null))];
+            var answered = results.Zip(ids, (b, id) => b with { Id = id }).ToList();
+            breakpointFiles[path] = (lines, ids, answered);
+            return answered;
+        }
+    }
+
+    // A file's breakpoints as the debugger now has them: a breakpoint event for each that differs from what the client was
+    // told; results for lines the client has since replaced are stale
+    private void Changed(string path, IReadOnlyList<(int Line, string? Condition)> lines, IReadOnlyList<DebugBreakpoint> results)
+    {
+        if (!breakpointFiles.TryGetValue(path, out var file) || !ReferenceEquals(file.Lines, lines)) return;
+        for (var i = 0; i < Math.Min(results.Count, file.Answered.Count); i++)
+        {
+            var now = results[i] with { Id = file.Answered[i].Id };
+            if (now == file.Answered[i]) continue;
+            file.Answered[i] = now;
+            Event("breakpoint", new JsonObject { ["reason"] = "changed", ["breakpoint"] = Breakpoint(now) });
+        }
+    }
+
+    private static JsonObject Breakpoint(DebugBreakpoint bp) => new()
+    {
+        ["id"] = bp.Id, ["verified"] = bp.Verified, ["line"] = bp.Line, ["message"] = bp.Verified ? null : bp.Message ?? "not loaded yet"
+    };
+
+    // 32 random bytes as 64 hex characters (the runner's limit), in a folder and file only the user can open (the temp
+    // folder's own ACL on Windows); deleted when the session ends
+    private (string Path, byte[] Token) CreateToken()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "qclr-debug-" + Guid.NewGuid().ToString("N"));
+        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(folder);
+        else Directory.CreateDirectory(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        tokenFolder = folder;
+        var token = Encoding.ASCII.GetBytes(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)));
+        var path = Path.Combine(folder, "token");
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        using (var f = new FileStream(path, options)) f.Write(token);
+        return (path, token);
+    }
+
     // Connection failures normally arrive as the debugger's Exited (OnProgramGone); a throw here is the rest
     private void Connect(Func<IPAddress> address, int port, bool justMyCode)
     {
-        try { debugger.Connect(address(), port, ConnectRetry, justMyCode); }
+        try { Debugger.Connect(address(), port, ConnectRetry, justMyCode); }
         catch (Exception e) when (e is not OutOfMemoryException) { FailLaunch($"{connectFailure} ({e.Message})"); }
     }
 
@@ -266,7 +401,7 @@ public sealed class DebugSession
         {
             // another program holding the agent's port on the target (task 0013, "A remote port collision"); a program that
             // hasn't started has no entry assembly yet, and is checked when the runtime opens it (OnAssemblyLoaded)
-            if (debugger.EntryAssemblyName is not { } entry) Interlocked.Exchange(ref entryUnchecked, 1);
+            if (Debugger.EntryAssemblyName is not { } entry) Interlocked.Exchange(ref entryUnchecked, 1);
             else if (!entry.Equals(expected, StringComparison.OrdinalIgnoreCase))
             {
                 WrongProgram(entry);
@@ -285,7 +420,7 @@ public sealed class DebugSession
 
     private void OnAssemblyLoaded()
     {
-        if (Volatile.Read(ref entryUnchecked) == 0 || debugger.EntryAssemblyName is not { } entry || Interlocked.Exchange(ref entryUnchecked, 0) == 0)
+        if (Volatile.Read(ref entryUnchecked) == 0 || Debugger.EntryAssemblyName is not { } entry || Interlocked.Exchange(ref entryUnchecked, 0) == 0)
             return;
         // not on the debugger's event thread, which a detach waits for
         if (!entry.Equals(expected, StringComparison.OrdinalIgnoreCase)) Task.Run(() => WrongProgram(entry));
@@ -295,7 +430,7 @@ public sealed class DebugSession
     {
         FailLaunch($"the debugger reached {entry}, not {expected}: another program on the target is using the debugger port. " +
                    "Stop it, or set \"assemblyName\" if the app's assembly name differs from its project's");
-        debugger.Detach();
+        Debugger.Detach();
     }
 
     // The program's connection ended: report its exit code (qclr-run's, which may still be releasing the target's lock);
@@ -365,8 +500,8 @@ public sealed class DebugSession
                 // the exit (or the failed launch) is written before End lets the adapter exit
                 if (c.Exited.IsCompleted && childReported is { } reported) await reported;
             }
-            else if (attached && terminate) debugger.Terminate();
-            else if (attached) debugger.Detach();
+            else if (attached && terminate) debugger?.Terminate();
+            else if (attached) debugger?.Detach();
         }
         catch (Exception e) when (e is not OutOfMemoryException) { Output("stderr", $"stopping: {e.Message}\n"); }
         finally { End(); }
@@ -382,11 +517,19 @@ public sealed class DebugSession
     private void End()
     {
         if (Interlocked.Exchange(ref ended, 1) != 0) return;
-        try { debugger.Dispose(); }
+        try { debugger?.Dispose(); }
         catch (Exception e) when (e is not OutOfMemoryException) { }
+        DeleteToken();
         child?.Dispose();
         closed.Set();
         finished.TrySetResult();
+    }
+
+    private void DeleteToken()
+    {
+        if (Interlocked.Exchange(ref tokenFolder, null) is not { } folder) return;
+        try { Directory.Delete(folder, recursive: true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     private void Respond(JsonObject request, JsonObject? body = null) =>
@@ -455,7 +598,27 @@ public sealed class DebugSession
 
     private readonly DapStream dap;
 
-    private readonly IDebugger debugger;
+    // The token's longest (the runner's limit, as qclr-run's DebugOptions.MaxTokenBytes)
+    private const int MaxTokenBytes = 64;
+
+    // Set once (Use); null until a launch's ready line or an attach chooses the backend
+    private volatile IDebugger? debugger;
+
+    private readonly Func<DebugTarget, IDebugger>? createDebugger;
+
+    // Guards the breakpoints and exception filter the client set, and their handover to the debugger
+    private readonly object configGate = new();
+
+    // Per file: the lines last set, the ids answered, and what the client was told
+    private readonly Dictionary<string, (IReadOnlyList<(int Line, string? Condition)> Lines, List<int> Ids, List<DebugBreakpoint> Answered)> breakpointFiles =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private bool? allExceptions;
+
+    private int breakpointIds;
+
+    // The launch's token folder, deleted at the end
+    private string? tokenFolder;
 
     private readonly Func<IReadOnlyList<string>, string, ChildRun> startChild;
 

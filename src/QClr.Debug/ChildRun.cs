@@ -36,6 +36,12 @@ public sealed partial class ChildRun : IDisposable
 
     /// <summary>Whether the ready line has come.</summary>
     public bool IsReady { get; private set; }
+
+    /// <summary>The runtime the ready line names (task 0014): <see cref="DebugTarget.NanoClr"/>, or <see cref="DebugTarget.Mono"/> without one.</summary>
+    public string Runtime { get; private set; } = DebugTarget.Mono;
+
+    /// <summary>The folders of qclr-run's symbols lines before the ready line (<c>[qclr-run] symbols: DIR</c>, nanoCLR runs).</summary>
+    public IReadOnlyList<string> SymbolFolders => symbolFolders;
     #endregion
 
     #region Methods
@@ -81,10 +87,17 @@ public sealed partial class ChildRun : IDisposable
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
     }
 
-    /// <summary>The port in qclr-run's ready line (<c>[qclr-run] debugger: 127.0.0.1:N</c>), or null.</summary>
-    public static int? ReadyPort(string line) =>
+    /// <summary>The port in qclr-run's ready line (<c>[qclr-run] debugger: 127.0.0.1:N</c>, then <c> nanoclr</c> for nanoCLR), or null.</summary>
+    public static int? ReadyPort(string line) => ReadyLine(line)?.Port;
+
+    /// <summary>The port and runtime of qclr-run's ready line, or null.</summary>
+    public static (int Port, string Runtime)? ReadyLine(string line) =>
         ReadyPattern().Match(line) is { Success: true } m && int.TryParse(m.Groups[1].Value, out var port) && port is > 0 and <= 65535
-            ? port : null;
+            ? (port, m.Groups[2].Success ? DebugTarget.NanoClr : DebugTarget.Mono) : null;
+
+    /// <summary>The folder of a symbols line (<c>[qclr-run] symbols: DIR</c>), or null.</summary>
+    public static string? SymbolsFolder(string line) =>
+        line.StartsWith(SymbolsPrefix, StringComparison.Ordinal) && line.Length > SymbolsPrefix.Length ? line[SymbolsPrefix.Length..] : null;
 
     public void Dispose() => process.Dispose();
 
@@ -97,17 +110,20 @@ public sealed partial class ChildRun : IDisposable
             try { Output?.Invoke(category, line); }
             catch (Exception e) when (e is not OutOfMemoryException) { }
             // after the line is relayed, so it comes before whatever the attach reports
-            if (category == "stderr" && !IsReady && ReadyPort(line) is { } port)
+            if (category != "stderr" || IsReady) continue;
+            if (SymbolsFolder(line) is { } folder) symbolFolders.Add(folder);
+            else if (ReadyLine(line) is { } ready)
             {
+                Runtime = ready.Runtime;
                 IsReady = true;
-                Ready?.Invoke(port);
+                Ready?.Invoke(ready.Port);
             }
         }
     });
 
     // qclr-run's line (QClr.Run's Runner.ReadyPrefix, not referenced: it would bring SSH.NET). The program can't print
     // one first: the agent holds Main until the debugger attaches, and only the first line counts
-    [GeneratedRegex(@"^\[qclr-run\] debugger: 127\.0\.0\.1:(\d+)\z")]
+    [GeneratedRegex(@"^\[qclr-run\] debugger: 127\.0\.0\.1:(\d+)( nanoclr)?\z")]
     private static partial Regex ReadyPattern();
 
     [GeneratedRegex(@"(^|\s|:)error( [A-Z]+[0-9]+)?\s*:", RegexOptions.IgnoreCase)]
@@ -115,8 +131,14 @@ public sealed partial class ChildRun : IDisposable
     #endregion
 
     #region Fields
+    // qclr-run's Runner.SymbolsPrefix
+    private const string SymbolsPrefix = "[qclr-run] symbols: ";
+
     private readonly Process process;
 
     private readonly TaskCompletionSource<int> exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // filled by the stderr pump before IsReady, read after Ready
+    private readonly List<string> symbolFolders = [];
     #endregion
 }

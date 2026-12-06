@@ -36,8 +36,11 @@ public static class Program
         Mono.Debugging.Client.DebuggerLoggingService.CustomLogger = new Logger(log);
 
         var dap = new DapStream(Console.OpenStandardInput(), dapOut, log);
-        // the session disposes the debugger, once the program is stopped or detached
-        var session = new DebugSession(dap, new SoftDebugger(log));
+        // the session creates the debugger once the runtime is known, and disposes it once the program is stopped or detached
+        var session = new DebugSession(dap, target => target.Runtime == DebugTarget.NanoClr
+            ? new NanoClr.NanoDebugger(log, target.Token ?? throw new InvalidOperationException("no debugger token for nanoCLR"), target.SymbolFolders,
+                                       programOutput: target.ProgramOutput)
+            : new SoftDebugger(log));
         var reader = new Thread(() =>
         {
             try { session.Run(); }
@@ -74,12 +77,13 @@ public static class Program
     private static readonly TimeSpan ReaderGrace = TimeSpan.FromSeconds(3);
 
     private const string Usage = """
-        qclr-debug [--log FILE]: a Debug Adapter Protocol adapter for QCLR's Mono apps on QNX targets (task 0013).
-        VS Code and Visual Studio start it and speak DAP on its stdin/stdout. A launch configuration names the app's
-        "project" (absolute .csproj) and optionally "target", "framework", "configuration", "args", "noBuild" and
-        "assemblyName"; the app runs through dotnet run -p:QClrDebugPort=0 -p:QClrStopOnStdin=true. An attach
-        configuration gives "address" and "port" of a running agent. --log writes the DAP traffic and the debugger's
-        log to FILE.
+        qclr-debug [--log FILE]: a Debug Adapter Protocol adapter for QCLR's Mono and nanoCLR apps on QNX targets
+        (tasks 0013, 0014). VS Code and Visual Studio start it and speak DAP on its stdin/stdout. A launch configuration
+        names the app's "project" (absolute .csproj) and optionally "target", "framework", "configuration", "args",
+        "noBuild" and "assemblyName"; the app runs through dotnet run -p:QClrDebugPort=0 -p:QClrStopOnStdin=true
+        -p:QClrDebugTokenFile=..., and qclr-run's ready line names the runtime. An attach configuration gives "address"
+        and "port" of a running agent, and for nanoCLR "runtime": "nanoclr", "tokenFile" and "symbols" (folders).
+        --log writes the DAP traffic and the debugger's log to FILE.
         """;
     #endregion
 }

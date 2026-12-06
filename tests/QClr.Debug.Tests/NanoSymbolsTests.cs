@@ -204,6 +204,109 @@ public sealed class NanoSymbolsTests
         Assert.Null(fixtureFirst.FindType(PairType + "Other"));
     }
 
+    // --- EntryAssembly, HasLines and the image's name
+
+    [Fact]
+    public void EntryAssembly_Fixture_IsItsAssembly() => Assert.Equal(Assembly, Symbols.EntryAssembly);
+
+    [Fact]
+    public void EntryAssembly_NoAssemblies_IsNull() => Assert.Null(NanoSymbols.Load([]).EntryAssembly);
+
+    [Fact]
+    public void EntryAssembly_TwoWithEntryPoints_IsNull()
+    {
+        using var other = new TempFolder();
+        File.Copy(Path.Combine(FixtureFolder, "nfdebug.dll"), Path.Combine(other.Path, "nfdebug2.dll"));
+        File.WriteAllText(Path.Combine(other.Path, "nfdebug2.pdbx"),
+                          File.ReadAllText(Path.Combine(FixtureFolder, "nfdebug.pdbx")).Replace("\"nfdebug.dll\"", "\"nfdebug2.dll\""));
+
+        var symbols = NanoSymbols.Load([FixtureFolder, other.Path]);
+
+        Assert.Equal(2, symbols.Assemblies.Count());
+        Assert.Null(symbols.EntryAssembly);
+    }
+
+    [Fact]
+    public void EntryAssembly_OtherAssemblyWithoutItsImage_IsTheOneWithAnEntryPoint()
+    {
+        // a library (or mscorlib) known only from its pdbx has no entry point
+        using var other = new TempFolder();
+        File.WriteAllText(Path.Combine(other.Path, "lib.pdbx"),
+                          File.ReadAllText(Path.Combine(FixtureFolder, "nfdebug.pdbx")).Replace("\"nfdebug.dll\"", "\"lib.dll\""));
+
+        Assert.Equal(Assembly, NanoSymbols.Load([FixtureFolder, other.Path]).EntryAssembly);
+    }
+
+    [Fact]
+    public void EntryAssembly_PdbxOnly_IsNull()
+    {
+        using var folder = new TempFolder();
+        File.Copy(Path.Combine(FixtureFolder, "nfdebug.pdbx"), Path.Combine(folder.Path, "nfdebug.pdbx"));
+
+        Assert.Null(NanoSymbols.Load([folder.Path]).EntryAssembly);
+    }
+
+    [Fact]
+    public void HasLines_AssemblyWithItsPdb_IsTrue() => Assert.True(Symbols.HasLines(Assembly));
+
+    [Theory]
+    [InlineData("nope")]
+    [InlineData("")]
+    public void HasLines_UnknownAssembly_IsFalse(string assembly) => Assert.False(Symbols.HasLines(assembly));
+
+    [Fact]
+    public void HasLines_PdbxOnlyOrPdbOfAnotherBuild_IsFalse()
+    {
+        using var pdbxOnly = new TempFolder();
+        File.Copy(Path.Combine(FixtureFolder, "nfdebug.pdbx"), Path.Combine(pdbxOnly.Path, "nfdebug.pdbx"));
+        using var otherBuild = CopyFixture();
+        var pdbPath = Path.Combine(otherBuild.Path, "nfdebug.pdb");
+        var pdb = File.ReadAllBytes(pdbPath);
+        byte[] id;
+        using (var provider = MetadataReaderProvider.FromPortablePdbImage([.. pdb]))
+            id = [.. provider.GetMetadataReader().DebugMetadataHeader!.Id];
+        pdb[pdb.AsSpan().IndexOf(id)] ^= 0xFF;
+        File.WriteAllBytes(pdbPath, pdb);
+
+        Assert.False(NanoSymbols.Load([pdbxOnly.Path]).HasLines(Assembly));
+        Assert.False(NanoSymbols.Load([otherBuild.Path]).HasLines(Assembly));
+    }
+
+    [Fact]
+    public void HasLines_AssemblyNameIsCaseInsensitive() => Assert.True(Symbols.HasLines("NFDEBUG"));
+
+    [Fact]
+    public void Load_ImageNamedExe_IsReadAsTheDll()
+    {
+        // the SDK names a netnano1.0 app's assembly .exe
+        using var folder = new TempFolder();
+        File.Copy(Path.Combine(FixtureFolder, "nfdebug.pdbx"), Path.Combine(folder.Path, "nfdebug.pdbx"));
+        File.Copy(Path.Combine(FixtureFolder, "nfdebug.pdb"), Path.Combine(folder.Path, "nfdebug.pdb"));
+        File.Copy(Path.Combine(FixtureFolder, "nfdebug.dll"), Path.Combine(folder.Path, "nfdebug.exe"));
+        var warnings = new List<string>();
+
+        var symbols = NanoSymbols.Load([folder.Path], warnings.Add);
+
+        Assert.Empty(warnings);
+        Assert.Equal(Assembly, symbols.EntryAssembly);
+        Assert.True(symbols.HasLines(Assembly));
+        Assert.Equal(At(Marker("break")), symbols.Breakpoint(Source, Marker("break")));
+        Assert.Equal(["total"], symbols.Method(Assembly, Row(symbols, "Compute"))!.Parameters);
+    }
+
+    [Fact]
+    public void Load_DllAndExe_TheDllIsRead()
+    {
+        using var folder = CopyFixture();
+        File.WriteAllText(Path.Combine(folder.Path, "nfdebug.exe"), "not an image");
+        var warnings = new List<string>();
+
+        var symbols = NanoSymbols.Load([folder.Path], warnings.Add);
+
+        Assert.Empty(warnings);
+        Assert.True(symbols.HasLines(Assembly));
+    }
+
     // --- Breakpoint
 
     [Theory]

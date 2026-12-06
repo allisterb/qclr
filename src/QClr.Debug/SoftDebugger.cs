@@ -58,6 +58,9 @@ public sealed class SoftDebugger : IDebugger
     public event Action? Exited;
 
     public event Action? AssemblyLoaded;
+
+    // Mono.Debugging binds breakpoints as types load, and they are reported verified from the start
+    public event Action<string, IReadOnlyList<(int Line, string? Condition)>, IReadOnlyList<DebugBreakpoint>>? BreakpointsChanged { add { } remove { } }
     #endregion
 
     #region Properties
