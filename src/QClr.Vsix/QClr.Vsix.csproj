@@ -47,6 +47,23 @@
   <ItemGroup>
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="QClrPackage.cs" />
+    <Compile Include="DebugOnQnxCommand.cs" />
+    <Compile Include="LaunchConfiguration.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <VSCTCompile Include="QClrPackage.vsct">
+      <ResourceName>Menus.ctmenu</ResourceName>
+    </VSCTCompile>
+    <!-- the menu table goes into VSPackage.resources, where VS looks for the package's Menus.ctmenu; without a
+         MergeWithCTO resx, the SDK merges it into an "_EmptyResource" that the menu didn't load from -->
+    <EmbeddedResource Include="VSPackage.resx">
+      <MergeWithCTO>true</MergeWithCTO>
+      <ManifestResourceName>VSPackage</ManifestResourceName>
+    </EmbeddedResource>
+    <!-- registers qclr-debug with the Debug Adapter Host (named in source.extension.vsixmanifest) -->
+    <Content Include="QClrDebugAdapter.pkgdef">
+      <IncludeInVSIX>true</IncludeInVSIX>
+    </Content>
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.lock.json" />
@@ -56,6 +73,8 @@
   </ItemGroup>
   <ItemGroup>
     <Reference Include="System" />
+    <!-- OleMenuCommandService derives from System.ComponentModel.Design.MenuCommandService -->
+    <Reference Include="System.Design" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.0.32112.339" ExcludeAssets="runtime" NoWarn="NU1604" />
@@ -84,6 +103,21 @@
     <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-qhrr-8q5h-9q3h" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <!-- qclr-debug in the .vsix's adapter\ folder (task 0015): src/QClr.Debug published framework-dependent (it runs on
+       the user's .NET 10, with its Windows app host qclr-debug.exe, which the pkgdef's "Adapter" names); English
+       resources only, no .pdb or .xml. -->
+  <PropertyGroup>
+    <QClrAdapterDir>$(MSBuildProjectDirectory)\obj\$(Configuration)\adapter\</QClrAdapterDir>
+  </PropertyGroup>
+  <Target Name="QClrPublishAdapter" AfterTargets="GetVsixSourceItems">
+    <Exec Command="dotnet publish &quot;$(MSBuildProjectDirectory)\..\QClr.Debug\QClr.Debug.csproj&quot; -c Release -o &quot;$(QClrAdapterDir.TrimEnd('\'))&quot; -nologo -p:RestoreLockedMode=true -p:SatelliteResourceLanguages=en" />
+    <ItemGroup>
+      <_QClrAdapterFile Include="$(QClrAdapterDir)**\*" Exclude="$(QClrAdapterDir)**\*.pdb;$(QClrAdapterDir)**\*.xml" />
+      <VSIXSourceItem Include="@(_QClrAdapterFile)">
+        <VSIXSubPath>adapter\%(RecursiveDir)</VSIXSubPath>
+      </VSIXSourceItem>
+    </ItemGroup>
+  </Target>
   <Import Project="$(VSToolsPath)\VSSDK\Microsoft.VsSDK.targets" Condition="'$(VSToolsPath)' != ''" />
   <!-- To modify your build process, add your task inside one of the targets below and uncomment it.
        Other similar extension points exist, see Microsoft.Common.targets.

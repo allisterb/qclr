@@ -1,0 +1,33 @@
+; Registers qclr-debug with Visual Studio's Debug Adapter Host (task 0015), after VSDebugAdapterHost's sample
+; AdapterRegistration.pkgdef. The engine GUID is the one QClr.Vsix launches with (DebugOnQnxCommand.EngineGuid).
+[$RootKey$\AD7Metrics\Engine\{581843A5-46D0-45CB-BB46-9BEDC65B9372}]
+; the Debug Adapter Host
+"CLSID"="{DAB324E9-7B35-454C-ACA8-F6BB0D5C8673}"
+"AlwaysLoadLocal"=dword:00000001
+"AddressBP"=dword:00000000
+"CallStackBP"=dword:00000000
+; no Attach to Process (an IAdapterLauncher would be needed)
+"Attach"=dword:00000000
+"Exceptions"=dword:00000001
+"ExceptionConditions"=dword:00000000
+"Name"="QCLR (QNX)"
+"Language"="C#"
+"Adapter"="$PackageFolder$\adapter\qclr-debug.exe"
+"LocalsScopeName"="Locals"
+; the adapter's exception filters, shown in the Exception Settings window
+"ExceptionBreakpointCategory"="{6156AC1F-0F03-4E2D-8B27-BADAA218487A}"
+
+; Exception Settings' entry -> the adapter's exceptionBreakpointFilters id
+[$RootKey$\AD7Metrics\Engine\{581843A5-46D0-45CB-BB46-9BEDC65B9372}\ExceptionBreakpointMappings]
+"All exceptions"="all"
+
+; State flags: 0x1 first chance, 0x2 second chance (always), 0x10000 a category of adapter filters
+[$RootKey$\AD7Metrics\Exception\{6156AC1F-0F03-4E2D-8B27-BADAA218487A}]
+"State"=dword:00010002
+
+[$RootKey$\AD7Metrics\Exception\{6156AC1F-0F03-4E2D-8B27-BADAA218487A}\QCLR (QNX)]
+"State"=dword:00010002
+
+; off by default, as in VS Code: unhandled exceptions stop anyway
+[$RootKey$\AD7Metrics\Exception\{6156AC1F-0F03-4E2D-8B27-BADAA218487A}\QCLR (QNX)\All exceptions]
+"State"=dword:00000002

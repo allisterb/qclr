@@ -2,8 +2,8 @@
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
     <Identity Id="QClr.Vsix.5db99546-7dd3-43f3-85c7-90b9d3dc3c59" Version="1.0" Language="en-US" Publisher="Allister Beharry" />
-    <DisplayName>QClr.Vsix</DisplayName>
-    <Description>Empty VSIX Project.</Description>
+    <DisplayName>QCLR Debugger (QNX)</DisplayName>
+    <Description>Debug C# apps running on Mono or nanoCLR on a QNX target: builds, deploys and starts the app with dotnet run, then debugs it over SSH.</Description>
   </Metadata>
   <Installation>
     <InstallationTarget Id="Microsoft.VisualStudio.Community" Version="[17.0, 18.0)">
@@ -18,5 +18,6 @@
   </Prerequisites>
   <Assets>
     <Asset Type="Microsoft.VisualStudio.VsPackage" d:Source="Project" d:ProjectName="%CurrentProject%" Path="|%CurrentProject%;PkgdefProjectOutputGroup|" />
+    <Asset Type="Microsoft.VisualStudio.VsPackage" d:Source="File" Path="QClrDebugAdapter.pkgdef" />
   </Assets>
 </PackageManifest>

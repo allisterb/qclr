@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- QClr.Vsix's commands (task 0015): "Debug on QNX" in the Debug menu, Ctrl+Alt+F5 -->
+<CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <Extern href="stdidcmd.h" />
+  <Extern href="vsshlids.h" />
+  <!-- the Debug menu VS shows is the debugger's (guidVSDebugGroup:IDM_DEBUG_MENU), not vsshlids.h's IDM_VS_MENU_DEBUG -->
+  <Extern href="VSDbgCmd.h" />
+  <Extern href="VsDebugGuids.h" />
+  <Include href="KnownImageIds.vsct" />
+
+  <Commands package="guidQClrPackage">
+    <Buttons>
+      <!-- beside Start Debugging and Start Without Debugging -->
+      <Button guid="guidQClrCommandSet" id="cmdidDebugOnQnx" priority="0x0200" type="Button">
+        <Parent guid="guidVSDebugGroup" id="IDG_EXECUTION" />
+        <Icon guid="ImageCatalogGuid" id="Run" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Debug on QNX</ButtonText>
+        </Strings>
+      </Button>
+    </Buttons>
+  </Commands>
+
+  <KeyBindings>
+    <KeyBinding guid="guidQClrCommandSet" id="cmdidDebugOnQnx" editor="guidVSStd97" key1="VK_F5" mod1="Control Alt" />
+  </KeyBindings>
+
+  <Symbols>
+    <GuidSymbol name="guidQClrPackage" value="{08edf43f-092f-4825-a0b9-e7c3f5fa3a3f}" />
+    <GuidSymbol name="guidQClrCommandSet" value="{D6690335-A677-44F3-B40F-5F87DDAEFAF1}">
+      <IDSymbol name="cmdidDebugOnQnx" value="0x0100" />
+    </GuidSymbol>
+  </Symbols>
+</CommandTable>
