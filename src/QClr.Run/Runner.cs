@@ -230,17 +230,31 @@ public sealed partial class Runner
             var deployer = new Deployer(session, physicalRoot, log);
             using (TargetLock.Acquire(session, physicalRoot, log, cancel: cancel.Token))
             {
-                var folder = deployer.AppFolder($"{request.AppName}-{request.Runtime}");
-                // A QClrDeploy'ed app in the same folder: its run.sh must start what was just uploaded. Not for a nanoCLR
-                // debug run, which may run on a debugger build (task 0014): run.sh keeps its runtime, which its deployed
-                // line keeps from being pruned.
-                var deployed = deployer.Deployed().Any(d => d.Folder == folder) && !(request.Runtime == "nanoclr" && request.Debug is not null);
-                var runtime = deployer.EnsureRuntime(request.Runtime, request.Arch, request.RuntimeFiles, forFolder: deployed ? folder : null, cancel: cancel.Token);
+                var name = $"{request.AppName}-{request.Runtime}";
+                var normal = deployer.AppFolder(name);
+                // A QClrDeploy'ed app in the same folder: its run.sh must start what was just uploaded. A nanoCLR debug
+                // run (task 0014) runs on a debugger build, perhaps of another build of the app: it uses a folder of its
+                // own and leaves the deployed one (its files, its run.sh and the runtime that names) as it was.
+                var deployedHere = deployer.Deployed().Any(d => d.Folder == normal);
+                var separate = deployedHere && request.Runtime == "nanoclr" && request.Debug is not null;
+                if (separate) name += DebugFolderSuffix;
+                var deployed = deployedHere && !separate;
+                var runtime = deployer.EnsureRuntime(request.Runtime, request.Arch, request.RuntimeFiles, forFolder: deployed ? normal : null, cancel: cancel.Token);
                 cancel.Token.ThrowIfCancellationRequested();
-                var app = deployer.UploadApp($"{request.AppName}-{request.Runtime}", request.AppFiles);
+                var app = deployer.UploadApp(name, request.AppFiles);
                 if (deployed) WriteStartScript(deployer, request, app, runtime);
                 log($"uploaded {deployer.UploadedBytes / 1024} KiB");
                 cancel.Token.ThrowIfCancellationRequested();
+                // the deployed app may be running (its boot run.sh): stopped as a previous run in the same folder would be;
+                // and the other way round, a debug run of it still running from its own folder
+                var other = separate ? normal
+                    : request.Runtime == "nanoclr" ? deployer.AppFolder($"{request.AppName}-{request.Runtime}{DebugFolderSuffix}") : null;
+                if (other is not null && deployer.ReadRun(other) is { } sibling && sibling.IsLive(session))
+                {
+                    var what = separate ? $"the deployed {request.AppName}" : $"the debug run of {request.AppName}";
+                    Console.Error.WriteLine($"[qclr-run] stopping {what} on {session.Target.Name} (pid {sibling.Pid})");
+                    if (!sibling.Stop(session)) throw new ToolException($"{what} (pid {sibling.Pid}) on {session.Target.Name} won't stop");
+                }
                 if (deployer.ReadRun(app) is { } previous && previous.IsLive(session))
                 {
                     Console.Error.WriteLine($"[qclr-run] stopping the previous run of {request.AppName} on {session.Target.Name} (pid {previous.Pid})");
@@ -424,7 +438,12 @@ public sealed partial class Runner
                     onListening();
                 }
             }
-            foreach (var l in filter?.End() ?? []) Console.Out.WriteLine(l);
+            // what the filter held back is the runner's own startup output (or its Done./Exiting.): shown for a runner
+            // that ended on its own before the program printed, not for a run the user stopped (task 0014: a debug
+            // session stopped at a breakpoint before any output)
+            bool stoppedByUser;
+            lock (stoppers) stoppedByUser = presses > 0;
+            foreach (var l in filter?.End() ?? []) if (!stoppedByUser) Console.Out.WriteLine(l);
         });
         var errTask = Task.Run(async () =>
         {
@@ -559,6 +578,9 @@ public sealed partial class Runner
 
     /// <summary>The app folder's folder for a nanoCLR debug run's token (task 0014); app files may not use it.</summary>
     public const string DebugFolder = ".qclr-debug";
+
+    /// <summary>Added to a QClrDeploy'ed app's folder name for a nanoCLR debug run (task 0014), which leaves the deployed one alone.</summary>
+    public const string DebugFolderSuffix = "-debug";
 
     /// <summary>The start of a run's token file name in <see cref="DebugFolder"/>, followed by the run's own id.</summary>
     public const string TokenPrefix = "token-";

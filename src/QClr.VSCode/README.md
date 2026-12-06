@@ -67,7 +67,9 @@ loopback behind a token that the adapter makes for each launch and passes as `-p
     describes them.
   - Its `native_assemblies.json` must match `QClrInterpreterBuild`'s, or qclr-run stops with QCLR1053, as it does for a
     build without the debugger.
-  - A debug run doesn't change a deployed app's `run.sh`, which keeps the build without the debugger.
+  - A debug run of an app you deployed (`QClrDeploy`) runs from a folder of its own, `apps/<name>-nanoclr-debug`, and
+    leaves the deployed one (its files, its `run.sh` and the build without the debugger) as it was. If the deployed app
+    is running, the debug run stops it first; it stays stopped until you start it again or the target reboots.
 - **What differs from Mono:**
   - Evaluate (watch, hover, Debug Console) takes names only: a local, an argument, `this`, fields (an auto-property by
     its name) and array elements, as in `point.X` or `items[2].Name`, and `Length` of a string or an array.

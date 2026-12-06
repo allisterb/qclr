@@ -94,7 +94,8 @@ public sealed partial class NanoDebugger : IDebugger
         {
             case Wire.AuthOk: break;
             case null: throw new IOException("the program didn't answer the debugger's authentication");
-            default: throw new InvalidOperationException("the program refused the debugger's token: is another program using the debugger port?");
+            default: throw new InvalidOperationException("the program refused the debugger's token: a wrong token file, a runner started " +
+                                                         "without --debug-token-file, or another program on the debugger port");
         }
         symbols = NanoSymbols.Load(symbolFolders, w => Message?.Invoke(w));
         if (!symbols.Assemblies.Any()) Message?.Invoke("no nanoCLR symbols (.pdbx) found: frames will have names but no source");
@@ -915,7 +916,8 @@ public sealed partial class NanoDebugger : IDebugger
     private void OnProgramText(string text)
     {
         log("program (wire): " + text.TrimEnd());
-        if (!programOutput) return;
+        // before Ready it is the runner's own ("Debugger found. Resuming boot sequence."), not the program's
+        if (!programOutput || !Volatile.Read(ref ready)) return;
         var lines = new List<string>();
         lock (programText)
         {

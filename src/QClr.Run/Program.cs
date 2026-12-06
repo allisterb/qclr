@@ -169,7 +169,7 @@ public static class Program
             throw new ToolException("--debug-token-file and --debug-interpreter are for nanoCLR apps: Mono's debugger agent takes neither", "QCLR1043");
         if (runtime != "nanoclr" || debug is null) return debug;
         return token is null
-            ? throw new ToolException("--debug on nanoCLR needs --debug-token-file: its debugger takes only a client with that token", "QCLR1043")
+            ? throw new ToolException("--debug on nanoCLR needs --debug-token-file (QClrDebugTokenFile with dotnet run): its debugger takes only a client with that token", "QCLR1043")
             : debug.WithTokenFile(token);
     }
 
@@ -411,12 +411,14 @@ public static class Program
         to <app>/.qclr-debug/token-<id> for the run): "[qclr-run] symbols: DIR" lines name the local folders of the .pe
         files (their .pdbx and .pdb), then "[qclr-run] debugger: 127.0.0.1:PORT nanoclr" says the runner listens.
         --debug-interpreter DIR is the posix nanoCLR build with the debugger (NANO_POSIX_ENABLE_DEBUGGER); its
-        native_assemblies.json must match --interpreter's (QCLR1053). --stop-on-stdin: a "stop" line, or the end of
+        native_assemblies.json must match --interpreter's (QCLR1053). A nanoCLR debug run of a deployed app runs from
+        apps/<name>-nanoclr-debug (kept until clean --apps) and leaves the deployed folder alone; each kind of run
+        stops the other's live program first. --stop-on-stdin: a "stop" line, or the end of
         redirected stdin without one, stops the run as Ctrl+C does.
 
         Exit codes: the program's status; 128+n if it ended on QNX signal n; 130 if you stopped it (Ctrl+C);
-        255 if the connection was lost; 125 for qclr-run's own errors. The posix nanoCLR runner always exits 0,
-        even after an unhandled exception.
+        255 if the connection was lost; 125 for qclr-run's own errors. The posix nanoCLR runner exits 0, even after an unhandled
+        exception; 1 if it can't start its debugger or no debugger attaches within --debug-attach-timeout.
         """;
     #endregion
 }

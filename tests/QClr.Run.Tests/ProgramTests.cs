@@ -83,7 +83,7 @@ public sealed class ProgramTests : IDisposable
         var (code, output, _) = await RunTool("--help");
 
         Assert.Equal(0, code);
-        Assert.Contains("always exits 0", output);
+        Assert.Contains("The posix nanoCLR runner exits 0", output);
     }
 
     [Fact]
@@ -524,7 +524,7 @@ public sealed class ProgramTests : IDisposable
         var (code, error) = await RunNanoClr("--interpreter", Interpreter(), "--debug", "0");
 
         Assert.Equal(125, code);
-        Assert.Equal("qclr-run : error QCLR1043: --debug on nanoCLR needs --debug-token-file: its debugger takes only a client with that token", error.Trim());
+        Assert.Equal("qclr-run : error QCLR1043: --debug on nanoCLR needs --debug-token-file (QClrDebugTokenFile with dotnet run): its debugger takes only a client with that token", error.Trim());
     }
 
     [Fact]
@@ -769,7 +769,7 @@ public sealed class ProgramTests : IDisposable
 
     private const string NanoClrOnly = "--debug-token-file and --debug-interpreter are for nanoCLR apps: Mono's debugger agent takes neither";
 
-    private const string NeedsToken = "--debug on nanoCLR needs --debug-token-file: its debugger takes only a client with that token";
+    private const string NeedsToken = "--debug on nanoCLR needs --debug-token-file (QClrDebugTokenFile with dotnet run): its debugger takes only a client with that token";
 
     [Theory]
     [InlineData("mono")]

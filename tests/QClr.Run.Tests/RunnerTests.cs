@@ -574,6 +574,11 @@ public sealed class RunnerTests
     public void ReadyPrefix_IsTheLineAdaptersWaitFor() =>
         Assert.Equal("[qclr-run] debugger: ", Runner.ReadyPrefix);
 
+    // A nanoCLR debug run of a QClrDeploy'ed app (apps/<name>-nanoclr) uses apps/<name>-nanoclr-debug (task 0014). The
+    // folder choice itself is inside RunAsync, under the target lock, so it is checked on a device (tools/qclr_run_test.py).
+    [Fact]
+    public void DebugFolderSuffix_IsDashDebug() => Assert.Equal("-debug", Runner.DebugFolderSuffix);
+
     [Theory]
     [InlineData("mono", "mono-sgen")]
     [InlineData("nanoclr", "nanoFramework.nanoCLR.test")]

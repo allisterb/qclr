@@ -204,6 +204,32 @@ public sealed class DebugSessionDeferredTests : IDisposable
     }
 
     [Fact]
+    public void Attach_MonoConnectFails_SuggestsTheNanoClrSettings()
+    {
+        // a nanoCLR runner doesn't answer Mono's handshake
+        h.Debugger.OnConnect = (_, _, _) => throw new IOException("connection refused");
+        var request = h.Send("attach", """{"port":5555}""");
+
+        var response = h.Until(m => SessionHarness.IsResponse(m, "attach"))[^1];
+
+        SessionHarness.AssertResponse(response, request, success: false);
+        Assert.Equal("couldn't attach to 127.0.0.1:5555 (for a nanoCLR app, set \"runtime\": \"nanoclr\" and \"tokenFile\") (connection refused)",
+                     (string?)response["message"]);
+    }
+
+    [Fact]
+    public void Attach_NanoClrConnectFails_HasNoRuntimeHint()
+    {
+        h.Debugger.OnConnect = (_, _, _) => throw new IOException("connection refused");
+        var request = h.Send("attach", $$"""{"port":5555,"runtime":"nanoclr","tokenFile":{{Json(TokenFile("t"))}}}""");
+
+        var response = h.Until(m => SessionHarness.IsResponse(m, "attach"))[^1];
+
+        SessionHarness.AssertResponse(response, request, success: false);
+        Assert.Equal("couldn't attach to 127.0.0.1:5555 (connection refused)", (string?)response["message"]);
+    }
+
+    [Fact]
     public void Attach_FactoryThatThrows_FailsTheAttachWithItsMessage()
     {
         h.CreateFailure = new InvalidOperationException("no token for nanoCLR");
@@ -461,11 +487,11 @@ public sealed class AttachTargetTests : IDisposable
         Assert.Equal("\"symbols\" must be an array of folders", Rejected($$"""{"symbols":{{symbols}}}""").Message);
 
     [Fact]
-    public void ProgramOutput_IsOnForAnAttachOfEitherRuntime()
+    public void ProgramOutput_IsOnForANanoClrAttachOnly()
     {
-        // no qclr-run relays an attached program's output
-        Assert.True(Target("{}").ProgramOutput);
-        Assert.True(Target("""{"runtime":"mono"}""").ProgramOutput);
+        // no qclr-run relays an attached program's output; only nanoCLR's debugger carries it (Mono's agent doesn't)
+        Assert.False(Target("{}").ProgramOutput);
+        Assert.False(Target("""{"runtime":"mono"}""").ProgramOutput);
         Assert.True(Target(NanoClr("t"u8.ToArray())).ProgramOutput);
     }
 
@@ -621,6 +647,25 @@ public sealed class DebugSessionBackendLaunchTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Disconnect_DuringTheBuild_DeletesTheTokenFolderBeforeTheChildHasStopped()
+    {
+        // no ready line yet, and a child that ignores its stop channel: the folder goes as the shutdown starts
+        script = "ping -n 30 127.0.0.1 >nul& exit 42";
+        h.Send("launch", LaunchArguments());
+        Assert.NotNull(tokenAtStart);
+        var folder = Path.GetDirectoryName(TokenPath())!;
+        Assert.True(Directory.Exists(folder));
+
+        h.Exchange("disconnect");
+
+        Assert.False(Directory.Exists(folder), "the token's folder outlived the start of the shutdown");
+        Assert.False(child!.Exited.IsCompleted, "the child had already stopped");
+        Assert.False(h.Session.Finished.IsCompleted);
+        child.Kill();
+        await h.Session.Finished.WaitAsync(Waits.Long, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
     public async Task Launch_ChildEndingBeforeTheReadyLine_TokenFolderIsDeletedWhenTheSessionEnds()
     {
         // never reaching the ready line: the session's end deletes it
@@ -759,5 +804,127 @@ public sealed class DebugSessionNanoClrAttachTests : IDisposable
 
         Assert.Empty(device.Installed);
         Assert.True(device.Target.ClientGone.Wait(Waits.Long, TestContext.Current.CancellationToken));
+    }
+}
+
+/// <summary>
+/// The sweep of token folders that killed adapters left behind (task 0014 step 7): a launch first deletes
+/// <c>%TEMP%/qclr-debug-*</c> folders last written over a day ago. The folders here are real, in the real temp folder,
+/// with their times set back.
+/// </summary>
+public sealed class DebugSessionTokenSweepTests : IDisposable
+{
+    public DebugSessionTokenSweepTests() =>
+        // the launch fails at once after its token is made: no child is needed
+        h = new SessionHarness((_, _) => throw new InvalidOperationException("no dotnet here"), deferred: true);
+
+    public void Dispose()
+    {
+        h.Dispose();
+        foreach (var f in folders)
+        {
+            try { if (Directory.Exists(f)) Directory.Delete(f, recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        temp.Dispose();
+    }
+
+    private readonly SessionHarness h;
+
+    private readonly TempProject temp = new();
+
+    private readonly List<string> folders = [];
+
+    // A token folder named as DebugSession names them (32 hex digits), holding a token, last written `age` ago; first
+    // sets its first digit, to sort it among the others
+    private string TokenFolder(TimeSpan age, char? first = null)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var folder = Path.Combine(Path.GetTempPath(), $"qclr-debug-{(first is { } c ? c + id[1..] : id)}");
+        Directory.CreateDirectory(folder);
+        folders.Add(folder);
+        File.WriteAllText(Path.Combine(folder, "token"), "old");
+        Directory.SetLastWriteTimeUtc(folder, DateTime.UtcNow - age);
+        return folder;
+    }
+
+    private void Launch()
+    {
+        var request = h.Send("launch", $$"""{"project":{{JsonValue.Create(temp.Project).ToJsonString()}}}""");
+        var response = h.Next();
+        SessionHarness.AssertResponse(response, request, success: false);
+        Assert.Equal("no dotnet here", (string?)response["message"]);
+    }
+
+    [Fact]
+    public void Launch_DeletesTokenFoldersOverADayOld_AndKeepsNewerOnes()
+    {
+        var old = TokenFolder(TimeSpan.FromDays(2));
+        var recent = TokenFolder(TimeSpan.FromHours(23));
+        var fresh = TokenFolder(TimeSpan.Zero);
+
+        Launch();
+
+        Assert.False(Directory.Exists(old), "the day-old folder is still there");
+        Assert.True(Directory.Exists(recent));
+        Assert.True(Directory.Exists(fresh));
+    }
+
+    // Old folders whose names aren't exactly a token folder's: a near miss, and this suite's own work folders
+    [Theory]
+    [InlineData("qclr-debugX-{0}")]
+    [InlineData("qclr-debug-tests-{0}")]
+    [InlineData("qclr-debug-{0}-x")]
+    public void Launch_OtherOldFoldersInTemp_AreLeftAlone(string pattern)
+    {
+        var other = Path.Combine(Path.GetTempPath(), string.Format(pattern, Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(other);
+        folders.Add(other);
+        File.WriteAllText(Path.Combine(other, "token"), "not ours");
+        Directory.SetLastWriteTimeUtc(other, DateTime.UtcNow - TimeSpan.FromDays(5));
+
+        Launch();
+
+        Assert.True(Directory.Exists(other));
+    }
+
+    [Fact]
+    public void Launch_OldTokenFolderHoldingMoreThanItsToken_IsLeftAlone()
+    {
+        var folder = TokenFolder(TimeSpan.FromDays(2));
+        File.WriteAllText(Path.Combine(folder, "notes.txt"), "someone's");
+        Directory.SetLastWriteTimeUtc(folder, DateTime.UtcNow - TimeSpan.FromDays(2));
+
+        Launch();
+
+        Assert.True(Directory.Exists(folder));
+    }
+
+    [Fact]
+    public void Launch_OldFolderThatCannotBeDeleted_DoesNotStopTheLaunch()
+    {
+        var locked = TokenFolder(TimeSpan.FromDays(2));
+        using var open = new FileStream(Path.Combine(locked, "token"), FileMode.Open, FileAccess.Read, FileShare.None);
+        Directory.SetLastWriteTimeUtc(locked, DateTime.UtcNow - TimeSpan.FromDays(2));
+
+        Launch();
+
+        Assert.True(Directory.Exists(locked));
+    }
+
+    [Fact]
+    public void Launch_OldFolderThatCannotBeDeleted_DoesNotStopTheSweepOfTheOthers()
+    {
+        // '0' sorts before the other folder's 'f', so the failure comes first
+        var locked = TokenFolder(TimeSpan.FromDays(2), first: '0');
+        var old = TokenFolder(TimeSpan.FromDays(2), first: 'f');
+        using var open = new FileStream(Path.Combine(locked, "token"), FileMode.Open, FileAccess.Read, FileShare.None);
+        Directory.SetLastWriteTimeUtc(locked, DateTime.UtcNow - TimeSpan.FromDays(2));
+
+        Launch();
+
+        Assert.True(Directory.Exists(locked));
+        Assert.False(Directory.Exists(old), "a failed deletion stopped the sweep");
     }
 }

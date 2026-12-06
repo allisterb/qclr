@@ -8,6 +8,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -23,7 +24,7 @@ using System.Threading.Tasks;
 /// then; breakpoints and the exception filter set before that are kept here, answered as verified on their own lines, and
 /// given to it when it is created. The session owns the breakpoint ids the client sees.</para>
 /// </summary>
-public sealed class DebugSession
+public sealed partial class DebugSession
 {
     #region Constructors
     /// <summary>A session with one debugger from the start (Mono only: a nanoCLR launch needs <see cref="DebugTarget"/>'s token).</summary>
@@ -275,8 +276,11 @@ public sealed class DebugSession
         var host = Text(args, "address") ?? "127.0.0.1";
         var port = Int(args, "port");
         var justMyCode = LaunchConfig.Flag(args, "justMyCode", true);
-        if (debugger is null) Use(createDebugger!(AttachTarget(args)));
-        connectFailure = $"couldn't attach to {host}:{port}";
+        var target = AttachTarget(args);
+        if (debugger is null) Use(createDebugger!(target));
+        // a nanoCLR runner doesn't answer Mono's handshake: the likely mistake when a Mono attach fails
+        connectFailure = $"couldn't attach to {host}:{port}" +
+                         (target.Runtime == DebugTarget.Mono ? " (for a nanoCLR app, set \"runtime\": \"nanoclr\" and \"tokenFile\")" : "");
         attached = true;
         pending = request;
         // a host name is looked up here, off the reader's thread
@@ -302,7 +306,8 @@ public sealed class DebugSession
                                          : throw new ArgumentException("\"symbols\" must be an array of folders")).ToList(),
             _ => throw new ArgumentException("\"symbols\" must be an array of folders")
         };
-        if (runtime == DebugTarget.Mono) return new(runtime, null, symbols, ProgramOutput: true);
+        // Mono's agent sends no program text (the soft debugger only debugs); nanoCLR's relays it
+        if (runtime == DebugTarget.Mono) return new(runtime, null, symbols);
         var tokenFile = Text(args, "tokenFile") ?? throw new ArgumentException("attaching to nanoCLR needs \"tokenFile\": the runner's --debug-token-file");
         byte[] token;
         try { token = new FileInfo(tokenFile).Length <= MaxTokenBytes + 2 ? File.ReadAllBytes(tokenFile) : []; }
@@ -375,12 +380,13 @@ public sealed class DebugSession
     // folder's own ACL on Windows); deleted when the session ends
     private (string Path, byte[] Token) CreateToken()
     {
-        var folder = Path.Combine(Path.GetTempPath(), "qclr-debug-" + Guid.NewGuid().ToString("N"));
+        SweepTokens();
+        var folder = Path.Combine(Path.GetTempPath(), TokenFolderPrefix + Guid.NewGuid().ToString("N"));
         if (OperatingSystem.IsWindows()) Directory.CreateDirectory(folder);
         else Directory.CreateDirectory(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         tokenFolder = folder;
         var token = Encoding.ASCII.GetBytes(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)));
-        var path = Path.Combine(folder, "token");
+        var path = Path.Combine(folder, TokenFileName);
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
         if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         using (var f = new FileStream(path, options)) f.Write(token);
@@ -453,7 +459,9 @@ public sealed class DebugSession
 
     private void OnChildExit(int code)
     {
-        if (Volatile.Read(ref pending) is not null) FailLaunch(child?.LastError ?? $"dotnet run ended with exit code {code} before the program started");
+        // stopped by the client before the ready line: dotnet run's own error (perhaps the token it no longer finds) isn't the reason
+        if (Volatile.Read(ref pending) is not null)
+            FailLaunch(ending.IsSet ? "the launch was stopped" : child?.LastError ?? $"dotnet run ended with exit code {code} before the program started");
         else if (!exitReported) Exit(code);
     }
 
@@ -492,6 +500,8 @@ public sealed class DebugSession
     {
         terminating = terminate;
         ending.Set();
+        // the run is being stopped, so nothing will read it; and VS Code may kill the adapter before End
+        DeleteToken();
         try
         {
             if (child is { } c)
@@ -524,6 +534,29 @@ public sealed class DebugSession
         closed.Set();
         finished.TrySetResult();
     }
+
+    // Token folders an adapter killed mid-launch left behind (a day old: never a running session's, whose token goes at
+    // its ready line): only folders named as CreateToken names them, holding nothing but the token
+    private static void SweepTokens()
+    {
+        string[] folders;
+        try { folders = Directory.GetDirectories(Path.GetTempPath(), TokenFolderPrefix + "*"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
+        foreach (var folder in folders.Where(f => TokenFolderName().IsMatch(Path.GetFileName(f))))
+        {
+            // one that can't go (a file in it held open) doesn't keep the others
+            try
+            {
+                if (Directory.GetLastWriteTimeUtc(folder) < DateTime.UtcNow - StaleToken &&
+                    Directory.EnumerateFileSystemEntries(folder).All(e => Path.GetFileName(e) == TokenFileName))
+                    Directory.Delete(folder, recursive: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    [GeneratedRegex(@"^qclr-debug-[0-9a-f]{32}\z")]
+    private static partial Regex TokenFolderName();
 
     private void DeleteToken()
     {
@@ -600,6 +633,12 @@ public sealed class DebugSession
 
     // The token's longest (the runner's limit, as qclr-run's DebugOptions.MaxTokenBytes)
     private const int MaxTokenBytes = 64;
+
+    private const string TokenFolderPrefix = "qclr-debug-";
+
+    private const string TokenFileName = "token";
+
+    private static readonly TimeSpan StaleToken = TimeSpan.FromDays(1);
 
     // Set once (Use); null until a launch's ready line or an attach chooses the backend
     private volatile IDebugger? debugger;

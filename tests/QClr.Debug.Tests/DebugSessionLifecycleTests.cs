@@ -222,7 +222,7 @@ public sealed class DebugSessionLifecycleTests : IDisposable
         var terminated = h.Next();
 
         SessionHarness.AssertResponse(response, request, success: false);
-        Assert.Equal("couldn't attach to 127.0.0.1:5555 (connection refused)", (string?)response["message"]);
+        Assert.Equal("couldn't attach to 127.0.0.1:5555 (for a nanoCLR app, set \"runtime\": \"nanoclr\" and \"tokenFile\") (connection refused)", (string?)response["message"]);
         SessionHarness.AssertEvent(terminated, "terminated");
         h.AssertQuiet();
     }
@@ -238,7 +238,7 @@ public sealed class DebugSessionLifecycleTests : IDisposable
         var terminated = h.Next();
 
         SessionHarness.AssertResponse(response, request, success: false);
-        Assert.Equal("couldn't attach to 192.168.8.202:6000", (string?)response["message"]);
+        Assert.Equal("couldn't attach to 192.168.8.202:6000 (for a nanoCLR app, set \"runtime\": \"nanoclr\" and \"tokenFile\")", (string?)response["message"]);
         SessionHarness.AssertEvent(terminated, "terminated");
         h.AssertQuiet();
     }

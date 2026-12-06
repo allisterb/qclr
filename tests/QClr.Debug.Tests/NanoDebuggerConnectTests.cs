@@ -121,7 +121,9 @@ public sealed class NanoDebuggerConnectTests : IDisposable
         var e = await rig.ConnectFails();
 
         Assert.IsType<InvalidOperationException>(e);
-        Assert.Contains("token", e.Message);
+        Assert.Contains("refused the debugger's token", e.Message);
+        // the likely causes, for the launch's or attach's error
+        Assert.Contains("a wrong token file, a runner started without --debug-token-file, or another program on the debugger port", e.Message);
         Assert.Empty(rig.Device.ConditionChanges);
         rig.AssertQuiet();
     }

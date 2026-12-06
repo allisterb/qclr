@@ -76,6 +76,30 @@ public sealed class NanoDebuggerOutputTests
     }
 
     [Fact]
+    public async Task ProgramOutput_TextBeforeReady_IsTheRunnersAndOnlyLogged()
+    {
+        // a held program: the runner prints its own line as the debugger lets it run to its assemblies' load
+        using var rig = new NanoRig(programOutput: true);
+        rig.Device.Held = true;
+        var once = 0;
+        rig.Device.OnResume = () =>
+        {
+            if (System.Threading.Interlocked.Exchange(ref once, 1) != 0) return null;
+            Text(rig, "Debugger found. Resuming boot sequence.\r\n");
+            return [new BreakpointDef(0x7F02, BreakpointDef.FlagAssembliesLoaded, (int)NanoRig.MainPid, 0, 0, 0, 0, 0, 0, 0)];
+        };
+
+        await rig.Connect();
+
+        Assert.Equal(["Ready", "Thread 1 started"], rig.Until("Thread "));
+        rig.AssertQuiet();
+        Assert.Contains(rig.Log, l => l.Contains("Debugger found. Resuming boot sequence.", StringComparison.Ordinal));
+        // the program's own text after Ready is relayed
+        Text(rig, "[DBGT] main started\r\n");
+        Assert.Equal("Message [DBGT] main started", rig.Next());
+    }
+
+    [Fact]
     public async Task ProgramOutput_Default_RelaysNothingButLogsIt()
     {
         using var rig = await Running(programOutput: false);

@@ -83,7 +83,8 @@ It refuses to start with under 8 MB free in the target's /tmp, naming any such c
   nstep/     over-throw (Just My Code: Next from a breakpoint on a throw caught in Main, the thread's outermost frame,
              lands on the catch; it crashed the runner before task 0014's fork fix), into-framework (stepIn on the
              catch's Debug.WriteLine goes over it; then exited 0)
-  nstop/     as stop/, on DebugAppSleep: while-stopped, pause, while-running, terminate, config-wait
+  nstop/     as stop/, on DebugAppSleep: while-stopped, pause, while-running, terminate, config-wait (and none
+             shows the runner's startup output, which qclr-run holds back until the program prints)
   nattach/   an attach ("runtime": "nanoclr", "tokenFile", "symbols") to DebugAppSleep held by its own dotnet run: attach,
              output (the program's text relayed as console output), pause (Main's frame on its Thread.Sleep line), detach
              (the program runs on; closing that run's stdin then stops it)
@@ -730,6 +731,11 @@ def stop_session(ctx, label, breakpoints, when, stop):
         # VS Code kills the adapter's process tree once disconnect is answered: the program must be gone by then
         if stop == "disconnect" and r and terminated and d.index(terminated) > d.index(r):
             problems.append("disconnect was answered before terminated (VS Code would kill qclr-run mid-stop)")
+        # a stopped run doesn't dump the nanoCLR runner's startup output, held back while the program printed nothing
+        # (task 0014 step 7)
+        startup = re.compile(r"(Loading Assemblies|Debugger listening on|Created EE)")
+        if dumped := [l for l in d.output("stdout").splitlines() if startup.match(l)]:
+            problems.append(f"the runner's startup output was shown after the stop: {dumped[:3]}")
     except Exception as e:  # reported as this check's failure
         rc = d.close()
         problems = [f"{type(e).__name__}: {e}"] + ([] if rc == 0 else [f"adapter exit {rc} after a disconnect"])

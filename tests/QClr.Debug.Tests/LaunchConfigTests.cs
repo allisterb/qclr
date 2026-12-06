@@ -357,6 +357,25 @@ public sealed class LaunchConfigTests : IDisposable
         Assert.Equal(@"-p:QClrDebugTokenFile=C:\Users\A B\AppData\Local\Temp\qclr-debug-2\token",
                      Assert.Single(Parse().DotnetArguments(@"C:\Users\A B\AppData\Local\Temp\qclr-debug-2\token").Skip(7)));
 
+    [Theory]
+    [InlineData(@"C:\a\b", @"C:\a\b")]
+    [InlineData("a;b", "a%3Bb")]
+    [InlineData("a,b", "a%2Cb")]
+    [InlineData("100%", "100%25")]
+    [InlineData("a;b,c%d", "a%3Bb%2Cc%25d")]
+    [InlineData("x%3By", "x%253By")] // '%' first: a literal %3B stays literal
+    [InlineData("%%", "%25%25")]
+    [InlineData(";;,,", "%3B%3B%2C%2C")]
+    [InlineData("", "")]
+    [InlineData("a=b \"c\" $(d) @(e)", "a=b \"c\" $(d) @(e)")]
+    public void MsBuildEscape_EscapesPercentThenSemicolonAndComma(string value, string escaped) =>
+        Assert.Equal(escaped, LaunchConfig.MsBuildEscape(value));
+
+    [Fact]
+    public void DotnetArguments_TokenFile_IsMsBuildEscaped() =>
+        Assert.Equal(@"-p:QClrDebugTokenFile=C:\Users\a%3Bb%2Cc%25\qclr-debug-3\token",
+                     Assert.Single(Parse().DotnetArguments(@"C:\Users\a;b,c%\qclr-debug-3\token").Skip(7)));
+
     [Fact]
     public void DotnetArguments_NoTokenFile_IsAsBefore() =>
         Assert.Equal(Parse().DotnetArguments(), Parse().DotnetArguments(null));

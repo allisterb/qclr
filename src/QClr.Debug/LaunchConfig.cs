@@ -65,12 +65,18 @@ public sealed partial record LaunchConfig(string Project, string? Target, string
     public IReadOnlyList<string> DotnetArguments(string? tokenFile = null) =>
     [
         "run", "--project", Project, "-c", Configuration, "-p:QClrDebugPort=0", "-p:QClrStopOnStdin=true",
-        .. tokenFile is null ? Array.Empty<string>() : [$"-p:QClrDebugTokenFile={tokenFile}"],
+        .. tokenFile is null ? Array.Empty<string>() : [$"-p:QClrDebugTokenFile={MsBuildEscape(tokenFile)}"],
         .. Framework is null ? Array.Empty<string>() : ["-f", Framework],
         .. Target is null ? Array.Empty<string>() : [$"-p:QClrTarget={Target}"],
         .. NoBuild ? ["--no-build"] : Array.Empty<string>(),
         .. Args.Count > 0 ? ["--", .. Args] : Array.Empty<string>()
     ];
+
+    /// <summary>
+    /// A path as a <c>-p:</c> value: MSBuild splits a value at ';' and ',' (MSB1006) and unescapes <c>%XX</c>, so those and
+    /// '%' are escaped (measured 2026-12-06: <c>-p:P=a%3Bb%2Cc%25d</c> gives <c>a;b,c%d</c>).
+    /// </summary>
+    public static string MsBuildEscape(string value) => value.Replace("%", "%25").Replace(";", "%3B").Replace(",", "%2C");
 
     // Names that reach MSBuild's -p: and -f/-c unquoted: no ';', '=', spaces or quotes, and no leading '-' (an option)
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._+-]*\z")]

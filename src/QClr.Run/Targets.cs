@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 
 /// <summary>A QNX target reached over SSH (task 0011, "Targets").</summary>
 public sealed record Target(string Name, string Host, int Port, string User, string Identity, string? KnownHosts, string Arch,
@@ -120,7 +121,10 @@ public sealed class TargetStore
             node["default"] = string.Equals((string?)node["name"], name, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Writes the file atomically: a temp file beside it, then a rename.</summary>
+    /// <summary>
+    /// Writes the file atomically: a temp file beside it, then a rename, retried for a moment: on Windows a scanner or
+    /// the indexer briefly holding the file refuses the replace ("access denied").
+    /// </summary>
     public void Save()
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(Path))!);
@@ -128,7 +132,18 @@ public sealed class TargetStore
         try
         {
             File.WriteAllText(temp, document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(temp, Path, overwrite: true);
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    File.Move(temp, Path, overwrite: true);
+                    break;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException && attempt < SaveAttempts)
+                {
+                    Thread.Sleep(SaveRetryMs * attempt);
+                }
+            }
         }
         catch
         {
@@ -164,6 +179,9 @@ public sealed class TargetStore
 
     #region Fields
     public const string DefaultRoot = "/tmp/qclr";
+
+    // Save's renames: up to 5 tries, 50 ms more apart each time (half a second in all)
+    private const int SaveAttempts = 5, SaveRetryMs = 50;
 
     private readonly JsonObject document;
     #endregion

@@ -124,9 +124,11 @@ Checks, one "[RUN] check <section>/<name>: ok|FAIL ...|skipped ..." line each:
              bin/Debug/netnano1.0>" before "[qclr-run] debugger: 127.0.0.1:N nanoclr"; the runner's --debug-token-file
              is <app>/.qclr-debug/token-<32 hex>, a name of the run's own, in a 0700 folder, and the folder is empty
              within 10 s of the ready line (qclr-run deletes the token once the runner has read it); nf_debug_test.py's
-             wire-protocol client authenticates through that forward and resumes; the ticks come and the exit is 0),
-             deployed-run-sh (Ticker QClrDeploy'ed into that folder first: the debug run on the debugger build leaves
-             its run.sh and deployed line as they were), wrong-token-stop (a client with another token gets AUTH_FAILED and TargetInfo is refused; closing stdin
+             wire-protocol client authenticates through that forward and resumes, setting no breakpoints; the ticks
+             come and the exit is 0),
+             deployed-run-sh (Ticker QClrDeploy'ed first, into apps/Ticker-nanoclr: the debug runs use
+             apps/Ticker-nanoclr-debug and leave the deployed folder's files, run.sh and deployed line as they were),
+             wrong-token-stop (a client with another token gets AUTH_FAILED and TargetInfo is refused; closing stdin
              while the program is held: exit 130, no run.pid, no lock), timeout (qclr-run with --debug-timeout 5 and
              nobody attaching: the runner's "no debugger attached within 5 s" and exit 1), normal-after (right after
              that run on the debugger build, an ordinary -v run of the same app: exit 0, the ticks, no debugger
@@ -1991,13 +1993,15 @@ def check_nano_debug(ctx):
     secret = uuid.uuid4().hex + uuid.uuid4().hex  # 64 characters, the most the runner takes
     token = ctx.work / "nano-debug-token"
     token.write_text(secret, encoding="ascii")
-    app = f"{ctx.phys}/apps/Ticker-nanoclr"
+    # Ticker is QClrDeploy'ed below, so its debug runs use a folder of their own (Runner.DebugFolderSuffix)
+    app = f"{ctx.phys}/apps/Ticker-nanoclr-debug"
     want_symbols = os.path.normcase(str(ctx.projects / "Ticker" / "bin" / "Debug" / NANO))
 
-    # deployed-run-sh, first half: Ticker QClrDeploy'ed into the folder the debug runs use
+    # deployed-run-sh, first half: Ticker QClrDeploy'ed into apps/Ticker-nanoclr, which a debug run leaves alone
     r = ctx.dotnet("nano-debug-deploy", "build", "Ticker", "-t:QClrDeploy", "-nologo")
     folder, script = deploy_folder(r)
     run_sh, deployed = (ctx.remote.out(f"cat {script}") if script else ""), ctx.deployed()
+    files = ctx.remote.out(f"ls -l {shlex.quote(folder)}") if folder else ""
     deployed_kept = [] if r.rc == 0 and folder and folder.endswith("/apps/Ticker-nanoclr") and run_sh else \
         [f"the deploy: {r.brief()}"]
 
@@ -2047,12 +2051,15 @@ def check_nano_debug(ctx):
             attach.append(f"exit {rc} or the ticks missing")
     attach = ([] if not attach else attach + [r.brief()]) + token_problems(ctx, app) + ctx.leftovers()
 
-    # deployed-run-sh: the debug run (on the debugger build) left the deployed app's run.sh and deployed line as
-    # they were, so a boot run.sh keeps the build without the debugger
+    # deployed-run-sh: the debug run (on the debugger build, in a folder of its own) left the deployed app's files,
+    # run.sh and deployed line as they were, so a boot run.sh keeps starting what was deployed, on the build without the
+    # debugger
     if not deployed_kept:
         after_sh, after_deployed = ctx.remote.out(f"cat {script}"), ctx.deployed()
-        if after_sh != run_sh or after_deployed != deployed:
-            deployed_kept.append(f"run.sh or deployed changed: {run_sh!r} -> {after_sh!r}, {deployed} -> {after_deployed}")
+        after_files = ctx.remote.out(f"ls -l {shlex.quote(folder)}")
+        if after_sh != run_sh or after_deployed != deployed or after_files != files:
+            deployed_kept.append(f"run.sh, deployed or the folder changed: {run_sh!r} -> {after_sh!r}, {deployed} -> "
+                                 f"{after_deployed}, {files!r} -> {after_files!r}")
 
     # wrong-token-stop: a client with another token is refused; closing stdin while the program is held stops the run
     r = nano_debug_run(ctx, "nano-debug-wrong-token", token)

@@ -569,7 +569,8 @@ public sealed class DebugSessionLaunchTests : IAsyncDisposable
 
         var response = seen.Single(m => SessionHarness.IsResponse(m, "launch"));
         SessionHarness.AssertResponse(response, launch, success: false);
-        Assert.Equal("dotnet run ended with exit code 42 before the program started", (string?)response["message"]);
+        // the client stopped it: the child's own end (perhaps over the token it no longer finds) isn't the reason
+        Assert.Equal("the launch was stopped", (string?)response["message"]);
         // the failed launch and terminated come before the disconnect's answer, which is last
         Assert.True(seen.FindIndex(m => SessionHarness.IsEvent(m, "terminated")) is var t && t >= 0 && t < seen.Count - 1, Describe(seen));
         Assert.Equal(Stopped, await ChildExit());
