@@ -44,6 +44,7 @@ namespace QClr.Tests.NfDebug
             }
 
             s_result = Compute(total);
+            Debug.WriteLine("[DBGT] steps " + Steps());
 
             var worker = new Thread(Work);
             worker.Start();
@@ -86,6 +87,43 @@ namespace QClr.Tests.NfDebug
                 A = a;
                 B = b;
             }
+
+            // small, instance, no handlers: what nanoCLR inlines when no debugger steps
+            public int Sum()
+            {
+                return A + B;
+            }
+
+            // mscorlib's static Object.Equals calls it back
+            public override bool Equals(object other)
+            {
+                return other is Pair p && p.A == A && p.B == B;
+            }
+
+            public override int GetHashCode()
+            {
+                return A ^ B;
+            }
+        }
+
+        // The stepping scenario: into and out of Pair.Sum, and Just My Code through mscorlib's Object.Equals. The third
+        // static method of a type with two static fields: a JMC marking that counted static fields in place of static
+        // methods (nanoCLR's SetJMC_Type before task 0014) left it out.
+        static int Steps()
+        {
+            var pair = new Pair(5, 6);
+            var other = new Pair(5, 6);
+            int sum = SumOf(pair);
+            bool same = Equals(pair, other); // QCLR-DEBUG: jmc
+            return same ? sum : -sum; // QCLR-DEBUG: after-jmc
+        }
+
+        // nanoCLR inlines a call only with room on the caller's evaluation stack: a frame this small has it (Steps,
+        // with its locals and short stack, doesn't)
+        static int SumOf(Pair p)
+        {
+            int s = p.Sum(); // QCLR-DEBUG: inline
+            return s;
         }
 
         static void Work()

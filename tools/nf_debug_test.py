@@ -10,7 +10,7 @@ scenario. Builds tools/nf-pdb/PdbLines.cs
 (System.Reflection.Metadata from the BCL) to read the PDB's sequence points and local names, and maps the lines
 DebugTarget.cs marks "QCLR-DEBUG: <name>" to nanoCLR IL offsets through the pdbx's ILMap. Copies a posix nanoCLR build
 made with NANO_POSIX_ENABLE_DEBUGGER=ON (--nanoclr: a directory with bin/ and lib/, or a build name under
-ext/nf-interpreter/build) to /tmp/qclr-dbg on the target, and runs it in seven scenarios, talking the nanoFramework
+ext/nf-interpreter/build) to /tmp/qclr-dbg on the target, and runs it in nine scenarios, talking the nanoFramework
 wire protocol through an SSH tunnel (ssh -L, local port --port) that checks the pinned host key:
 
   session  --debug-listen unix:/tmp/qclr-dbg/run/dbg.sock --wait-for-debugger: the socket is mode 0600 and no TCP
@@ -28,6 +28,10 @@ wire protocol through an SSH tunnel (ssh -L, local port --port) that checks the 
            bytes uncut, 128 cut); a handle the stop issued works, a made-up one doesn't; an object's field, and
            the slot past its last field refused; step over the line; the previous stop's handle and string window
            are refused; a local after the step; a breakpoint on a second thread and its local; run to the end.
+  stepping steps built as Visual Studio builds them (task 0014): step into Pair.Sum, a method nanoCLR inlines when no
+           debugger steps, as a frame of its own, and out of it back to the caller; mark the app's assembly Just My
+           Code (Info_SetJMC), step in through mscorlib's Object.Equals to Pair.Equals, and out past mscorlib to
+           Steps, the type's third static method with two static fields; run to the end.
   deploy   --deploy-size 4 --debug-after-exit: the target built with QCLR_IPC (with QClr.Qnx) runs and keeps a named
            QNX channel open; deploy mscorlib, QClr.Qnx and the QCLR_IPC;QCLR_DEPLOYED build as nf-debugger does
            (flash sector map, erase every block, write, CheckMemory CRC32), with writes past and across the region's
@@ -41,8 +45,14 @@ wire protocol through an SSH tunnel (ssh -L, local port --port) that checks the 
            connection must authenticate again; three wrong tokens in a row over two connections drop the client, and
            the next is refused for the hold-off (its stderr line); three on one connection end with upstream's
            "dropped" result; then the program runs to its end.
+  attach   --debug-attach-timeout 3 with a token: with no client the run ends with exit 1 and its stderr line, before the
+           program runs; a client that pings and sends a wrong token doesn't stop that; an authenticated one does, and
+           the program, still held past the timeout, runs to its end. Without a token (the Unix socket, with
+           --debug-after-exit), a Ping without the stop flag releases the program, which counts as attached: the
+           runner outlives the timeout and a plain reboot ends it.
   refused  --debug-listen 0.0.0.0:..., --wait-for-debugger without --debug-listen, a Unix socket in /tmp (writable by
-           everyone), --debug-token-file with a Unix socket, and a token file others can read, are rejected at startup.
+           everyone), --debug-token-file with a Unix socket, a token file others can read, --debug-attach-timeout
+           without --wait-for-debugger and --debug-attach-timeout 0 are rejected at startup.
 
 Prints a "[DBG] check name=... ok=0|1" line per check and saves every run's output under --work. Exits 1 unless every
 check passed (a check that did not run counts as failed).
@@ -98,6 +108,8 @@ STOPPED, SOURCE_LEVEL_DEBUGGING = 0x80000000, 0x10000000
 # Debugging_Execution_BreakpointDef: id, flags, pid, depth, IPStart, IPEnd, md, IP, td, depthExceptionHandler
 BREAKPOINT = struct.Struct("<HHiIIIIIII")
 BP_STEP_OVER, BP_HARD, BP_ASSEMBLIES_LOADED, BP_LAST = 0x0002, 0x0008, 0x0200, 0x0400
+BP_STEP_IN, BP_STEP_OUT, BP_THREAD_TERMINATED, BP_STEP_JMC = 0x0001, 0x0004, 0x0080, 0x0800
+INFO_SET_JMC, REFLECTION_ASSEMBLY = 0x200C0, 0x01
 PID_ANY = 0x7FFFFFFF
 LOCAL, ARGUMENT = 0, 1
 VALUE_SIZE = 180  # Debugging_Value; m_builtinValue at 16, m_bytesInString at 144, m_charsInString at 148
@@ -399,14 +411,14 @@ def symbols(work):
 
     lines = {}
     for number, text in enumerate(TEST.read_text(encoding="utf-8").splitlines(), 1):
-        if m := re.search(r"QCLR-DEBUG: (\w+)", text):
+        if m := re.search(r"QCLR-DEBUG: ([\w-]+)", text):
             for name, info in methods.items():
                 points = info["points"]
                 for i, (il, start, _) in enumerate(points):
                     if start == number:
                         end = points[i + 1][0] if i + 1 < len(points) else il + 1
                         lines[m[1]] = (name, nano(name, il), nano(name, end))
-    if set(lines) != {"break", "next", "thread"}:
+    if set(lines) != {"break", "next", "thread", "inline", "jmc", "after-jmc"}:
         fail(f"could not place the QCLR-DEBUG lines: {lines}")
     return {"methods": methods, "lines": lines}
 
@@ -978,6 +990,202 @@ def token(a, remote, check, work):
         remote.run(f"rm -f {TOKEN_FILE}")
 
 
+def assembly(c, name):
+    """The assembly's index as the CLR reports it (the high byte of its method indexes), or 0."""
+    r = c.request(ASSEMBLIES)
+    for i in range(len(r[1]) // 4 if r and r[0] else 0):
+        rr = c.request(RESOLVE_ASSEMBLY, r[1][i * 4:i * 4 + 4])
+        if rr and rr[0] and cstr(rr[1][12:]) == name:
+            return u32(r[1], i * 4)
+    return 0
+
+
+def thread_frames(c, pid):
+    """(method, IP) of each frame, outermost first."""
+    r = c.request(THREAD_STACK, struct.pack("<I", pid))
+    return [struct.unpack_from("<II", r[1], 12 + 8 * i) for i in range(u32(r[1]) or 0)] if r and r[0] else []
+
+
+def stepping(a, remote, check, work, syms):
+    """Steps as Visual Studio builds them (task 0014): into and out of a method nanoCLR inlines when no debugger steps
+    (the transport turns inlining off under source-level debugging), and Just My Code through mscorlib, out to a static
+    method that SetJMC's assembly marking must include."""
+    run = Run(remote, "stepping", f"--debug-listen unix:{SOCKET} --wait-for-debugger", work, a.timeout, a.env)
+    if not check("stepping_listening", run.wait_for(r"^Debugger listening on unix:", 30)):
+        run.finish(5)
+        return
+    lines, methods = syms["lines"], syms["methods"]
+    tunnel = remote.tunnel(a.port, SOCKET)
+    c = None
+    try:
+        c = connect(a.port, check, "stepping")
+        if not c:
+            return
+        r = c.request(CHANGE_CONDITIONS, struct.pack("<II", SOURCE_LEVEL_DEBUGGING, 0))
+        ok = r and r[0] and install(c, bp(BP_ASSEMBLIES_LOADED)) and resume(c)
+        hit = wait_hit(c) if ok else None
+        if not check("stepping_assemblies_loaded", hit and hit["flags"] & BP_ASSEMBLIES_LOADED, str(hit)):
+            return
+        asm = assembly(c, "nfdebug")
+        md = {name: asm | info["index"] for name, info in methods.items()}
+        inline, jmc, after = lines["inline"], lines["jmc"], lines["after-jmc"]
+        # a step that runs on past where it should stop ends here instead
+        guard = bp(BP_HARD, md=md[after[0]], ip=after[1], bp_id=3)
+        ends = BP_STEP_OUT | BP_THREAD_TERMINATED  # every step ends on a return, as Visual Studio's do
+
+        ok = install(c, bp(BP_HARD, md=md[inline[0]], ip=inline[1], bp_id=2), guard) and resume(c)
+        hit = wait_hit(c) if ok else None
+        if not check("stepping_breakpoint", hit and (hit["md"], hit["ip"]) == (md[inline[0]], inline[1]), str(hit)):
+            return
+        pid, depth = hit["pid"], hit["depth"]
+
+        # into Pair.Sum: a frame of its own
+        ok = install(c, bp(BP_STEP_IN | BP_STEP_OVER | ends, pid=pid, depth=depth, ip_start=inline[1],
+                           ip_end=inline[2], bp_id=4), guard) and resume(c)
+        hit = wait_hit(c) if ok else None
+        check("step_in_inlinable", hit and hit["flags"] & BP_STEP_IN and hit["md"] == md["Sum"] and
+              hit["depth"] == depth + 1, str(hit))
+        frames = [f[0] for f in thread_frames(c, pid)]
+        check("step_in_inlinable_stack", frames[-2:] == [md["SumOf"], md["Sum"]], str([hex(f) for f in frames]))
+
+        # out of it, back in SumOf where the call returns; inlined, the stop named Steps (SumOf's caller) while the
+        # thread was still in SumOf
+        if hit:
+            ok = install(c, bp(ends, pid=pid, depth=hit["depth"], bp_id=5), guard) and resume(c)
+            hit = wait_hit(c) if ok else None
+        check("step_out_of_inlinable", hit and hit["flags"] & BP_STEP_OUT and hit["md"] == md["SumOf"] and
+              hit["depth"] == depth, str(hit))
+
+        ok = install(c, bp(BP_HARD, md=md[jmc[0]], ip=jmc[1], bp_id=6), guard) and resume(c)
+        hit = wait_hit(c) if ok else None
+        if not check("jmc_breakpoint", hit and (hit["md"], hit["ip"]) == (md[jmc[0]], jmc[1]), str(hit)):
+            return
+        depth = hit["depth"]  # Steps'
+
+        # the app's assembly is the user's code; mscorlib's Object.Equals, which calls Pair.Equals, isn't
+        r = c.request(INFO_SET_JMC, struct.pack("<III", 1, REFLECTION_ASSEMBLY, asm))
+        check("jmc_mark_assembly", r and r[0])
+        ok = install(c, bp(BP_STEP_IN | BP_STEP_OVER | ends | BP_STEP_JMC, pid=pid, depth=depth, ip_start=jmc[1],
+                           ip_end=jmc[2], bp_id=7), guard) and resume(c)
+        hit = wait_hit(c) if ok else None
+        check("jmc_step_in_through_mscorlib", hit and hit["flags"] & BP_STEP_IN and hit["md"] == md["Equals"] and
+              hit["depth"] == depth + 2, str(hit))
+
+        # out past mscorlib's frame to Steps; left unmarked, the step ran on to the guard
+        if hit:
+            ok = install(c, bp(ends | BP_STEP_JMC, pid=pid, depth=hit["depth"], bp_id=8), guard) and resume(c)
+            hit = wait_hit(c) if ok else None
+        check("jmc_step_out_to_static", hit and hit["flags"] & BP_STEP_OUT and hit["md"] == md["Steps"] and
+              hit["depth"] == depth, str(hit))
+
+        ok = install(c) and resume(c)
+        check("stepping_runs_to_end", ok and c.wait_text(r"\[DBGT\] steps 11\b", 30) and
+              c.wait_text(rf"\[DBGT\] main done ticks=24 result={ANSWER}", 60))
+    finally:
+        if c:
+            c.close()
+        tunnel.terminate()
+        code = run.finish(30)
+        check("stepping_exit", code == 0, f"exit={code}")
+
+
+def attach(a, remote, check, work):
+    """--debug-attach-timeout: with nobody attached, or only a client with a wrong token, the run ends with exit 1;
+    an authenticated debugger stops the timer."""
+    secret = secrets.token_hex(16).encode()
+    if remote.run(f"umask 077 && cat > {TOKEN_FILE}", stdin=secret.decode()).returncode:
+        check("attach_token_file", False)
+        return
+    port = a.port + 1
+
+    def flags(seconds):
+        return (f"--debug-listen 127.0.0.1:{port} --debug-token-file {TOKEN_FILE} --wait-for-debugger "
+                f"--debug-attach-timeout {seconds}")
+
+    def gone(seconds):
+        return rf"^debugger: no debugger attached within {seconds} s; exiting$"
+
+    # long enough for the tunnel and a client to come up first
+    slow = 12
+    try:
+        start = time.time()
+        run = Run(remote, "attach_none", flags(3), work, a.timeout, a.env)
+        code = run.finish(30)
+        out = run.output()
+        check("attach_timeout_ends_run", code == 1 and re.search(gone(3), out, re.M) and "[DBGT]" not in out and
+              time.time() - start >= 3, f"exit={code}")
+
+        # a Ping and a wrong token don't count
+        run = Run(remote, "attach_wrong", flags(slow), work, a.timeout, a.env)
+        tunnel = None
+        if check("attach_wrong_listening", run.wait_for(r"^Debugger listening on 127\.0\.0\.1:", 30)):
+            tunnel = remote.tunnel(a.port, f"127.0.0.1:{port}")
+            c = connect(a.port, check, "attach_wrong")
+            result = authenticate(c, b"wrong") if c else None
+            code = run.finish(slow + 30)
+            check("attach_wrong_token_ends_run", result == AUTH_FAILED and code == 1 and
+                  re.search(gone(slow), run.output(), re.M), f"result={result} exit={code}")
+            if c:
+                c.close()
+        else:
+            run.finish(5)
+        if tunnel:
+            tunnel.terminate()
+
+        # authenticated: still held past the timeout, then runs to its end when resumed
+        run = Run(remote, "attach_ok", flags(slow), work, a.timeout, a.env)
+        tunnel = c = None
+        try:
+            if not check("attach_ok_listening", run.wait_for(r"^Debugger listening on 127\.0\.0\.1:", 30)):
+                return
+            start = time.time()  # the runner's timer started a little earlier
+            tunnel = remote.tunnel(a.port, f"127.0.0.1:{port}")
+            c = connect(a.port, check, "attach_ok")
+            result = authenticate(c, secret) if c else None
+            time.sleep(max(0.0, start + slow + 3 - time.time()))
+            out = run.output()
+            check("attach_ok_held_past_timeout", result == AUTH_OK and "[exit" not in out and
+                  not re.search(gone(slow), out, re.M), f"result={result}")
+            r = c.request(CHANGE_CONDITIONS, struct.pack("<II", 0, STOPPED)) if c else None
+            check("attach_ok_runs_to_end", r and r[0] and c.wait_text(r"\[DBGT\] main done ticks=24", 60))
+        finally:
+            if c:
+                c.close()
+            if tunnel:
+                tunnel.terminate()
+            code = run.finish(30)
+            check("attach_ok_exit", code == 0, f"exit={code}")
+
+        # no token (the Unix socket): a Ping without the stop flag releases the held program, and that counts as
+        # attached too; --debug-after-exit keeps the runner past the timeout after the program ends
+        run = Run(remote, "attach_ping", f"--debug-listen unix:{SOCKET} --wait-for-debugger --debug-after-exit "
+                                         f"--debug-attach-timeout {slow}", work, a.timeout, a.env)
+        tunnel = c = None
+        try:
+            if not check("attach_ping_listening", run.wait_for(r"^Debugger listening on unix:", 30)):
+                return
+            start = time.time()
+            tunnel = remote.tunnel(a.port, SOCKET)
+            c = connect(a.port, check, "attach_ping")  # its Ping keeps the program held
+            r = c.request(PING, struct.pack("<II", PING_SOURCE_HOST, 0)) if c else None
+            ran = r and r[0] and run.wait_for(r"\[DBGT\] main done ticks=24", 60)
+            time.sleep(max(0.0, start + slow + 3 - time.time()))
+            out = run.output()
+            check("attach_ping_release_survives_timeout", ran and "[exit" not in out and
+                  not re.search(gone(slow), out, re.M), "the program didn't run" if not ran else "")
+            r = c.request(REBOOT, struct.pack("<I", 0)) if c else None
+            check("attach_ping_reboot", r and r[0])
+        finally:
+            if c:
+                c.close()
+            if tunnel:
+                tunnel.terminate()
+            code = run.finish(30)
+            check("attach_ping_exit", code == 0, f"exit={code}")
+    finally:
+        remote.run(f"rm -f {TOKEN_FILE}")
+
+
 def refused(a, remote, check, work):
     open_token = f"{REMOTE}/token-readable"
     remote.run(f"printf %s abc > {open_token} && chmod 644 {open_token}")
@@ -990,7 +1198,11 @@ def refused(a, remote, check, work):
             ("refused_token_unix", f"--debug-listen unix:{SOCKET} --debug-token-file {open_token}",
              "applies to a TCP endpoint"),
             ("refused_token_readable", f"--debug-listen 127.0.0.1:{a.port + 1} --debug-token-file {open_token}",
-             "readable by no one else")):
+             "readable by no one else"),
+            ("refused_attach_timeout_without_wait", f"--debug-listen unix:{SOCKET} --debug-attach-timeout 3",
+             "needs --wait-for-debugger"),
+            ("refused_attach_timeout_zero", f"--debug-listen unix:{SOCKET} --wait-for-debugger --debug-attach-timeout 0",
+             "from 1 to 86400")):
         run = Run(remote, name, flags, work, 30, a.env)
         code = run.finish(60)
         check(name, code not in (0, None) and message in run.output() and "Ready." not in run.output(),
@@ -1047,15 +1259,15 @@ def main():
         fail("cannot make the runner executable")
 
     check = Checks()
-    for scenario in (session, source, deploy, reboot, tcp, token, refused):
+    for scenario in (session, source, stepping, deploy, reboot, tcp, token, attach, refused):
         try:
-            scenario(a, remote, check, work, *([syms] if scenario is source else []))
+            scenario(a, remote, check, work, *([syms] if scenario in (source, stepping) else []))
         except Exception as e:  # a crashed scenario fails, the others still run
             check(f"{scenario.__name__}_completed", False, repr(e))
         # the scenario's runners only: those run from this test's folder, never other programs of the same name
         remote.run(qnx_procs.kill_from("TERM", REMOTE), timeout=30)
 
-    expected = 112  # session 42, source 24, deploy 15, reboot 4, tcp 6, token 16, refused 5
+    expected = 141  # session 42, source 24, stepping 13, deploy 15, reboot 4, tcp 6, token 16, attach 14, refused 7
     passed = sum(ok for _, ok in check.results)
     print(f"[DBG] summary pass={passed} fail={len(check.results) - passed} expected={expected}")
     print(f"output: {work}")
