@@ -1859,9 +1859,9 @@ def debug_run(ctx, label, *extra, program=()):
                 cwd=ctx.projects, stdin=subprocess.PIPE)
 
 
-def dumper_cores(ctx):
-    """'name size mtime' of each mono-sgen core file in the target's dumper folder."""
-    return set(ctx.remote.out(f"ls -l {DUMPER} 2>/dev/null | grep 'mono-sgen' | awk '{{print $NF, $5, $6, $7, $8}}'")
+def dumper_cores(ctx, program="mono-sgen"):
+    """'name size mtime' of each core file of program (Mono's by default) in the target's dumper folder."""
+    return set(ctx.remote.out(f"ls -l {DUMPER} 2>/dev/null | grep {shlex.quote(program)} | awk '{{print $NF, $5, $6, $7, $8}}'")
                .splitlines())
 
 
@@ -1881,12 +1881,12 @@ def debug_rsp_args(ctx):
     return out
 
 
-def drop_new_cores(ctx, before):
-    """Removes mono-sgen core files that appeared (or changed) since before; a problem if any did."""
-    new = dumper_cores(ctx) - before
+def drop_new_cores(ctx, before, program="mono-sgen"):
+    """Removes program's core files that appeared (or changed) since before; a problem if any did."""
+    new = dumper_cores(ctx, program) - before
     for line in new:
         ctx.remote.run(f"rm -f {DUMPER}/{shlex.quote(line.split()[0])}; sync")
-    return [f"Mono aborted and left a core file (removed): {sorted(new)}"] if new else []
+    return [f"{program} aborted and left a core file (removed): {sorted(new)}"] if new else []
 
 
 def check_debug(ctx):

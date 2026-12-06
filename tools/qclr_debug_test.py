@@ -1,23 +1,31 @@
-"""Integration test of qclr-debug (task 0013 step 3): drives the adapter over stdio as an IDE does, launching
-tests/monodebug/DebugApp.cs through dotnet run on one QNX target over SSH.
+"""Integration test of qclr-debug (task 0013 step 3; the nanoCLR leg task 0014 step 5): drives the adapter over stdio as an
+IDE does, launching a test program through dotnet run on one QNX target over SSH: tests/monodebug/DebugApp.cs on Mono
+(--runtime mono, the default), or tests/nfdebugapp/DebugApp.cs on nanoCLR (--runtime nanoclr).
 
-Usage: python -I tools/qclr_debug_test.py --host HOST --known-hosts FILE --mono-runtime DIR [--identity KEY]
-                                          [--interpreter DIR] [--corelib DIR] [--mdp DIR] [--work DIR]
+Usage: python -I tools/qclr_debug_test.py --host HOST --known-hosts FILE [--runtime mono|nanoclr] [--mono-runtime DIR]
+                                          [--identity KEY] [--interpreter DIR] [--debug-interpreter DIR] [--corelib DIR]
+                                          [--mdp DIR] [--work DIR]
 
   --host           the target (logged in as root); --known-hosts pins its host key (the test uses a copy)
-  --mono-runtime   a runtime-only Mono stage with the debugger fix of 2026-11-30 or later ({arch} allowed), such as
-                   D:\\qflat-runtime-build\\runtime-small-release-x86_64 or runtime-small-aarch64
+  --runtime        the leg: mono (the default) or nanoclr
+  --mono-runtime   (mono, required) a runtime-only Mono stage with the debugger fix of 2026-11-30 or later ({arch}
+                   allowed), such as D:\\qflat-runtime-build\\runtime-small-release-x86_64 or runtime-small-aarch64
   --identity       SSH key (default ~/.ssh/qflat_qnx_vm)
   --interpreter, --corelib, --mdp
-                   what the QClr.Sdk pack needs, as qclr_run_test.py (the nanoCLR side is never run here)
+                   what the QClr.Sdk pack needs, as qclr_run_test.py; the nanoCLR leg's QClrInterpreterBuild (its
+                   native_assemblies.json is the app's contract, which --debug-interpreter's must match: QCLR1053)
+  --debug-interpreter
+                   (nanoclr) the nanoCLR debugger build ({arch} allowed; default the repo's
+                   ext/nf-interpreter/build/posix-qnx-{arch}-ipc-dbgon), the SDK's QClrDebugInterpreterBuild
   --work           local scratch folder outside the repository (default %TEMP%\\qclr-debugtest); emptied first, only if
                    this tool made it
 
 Setup, in --work: packs src/QClr.Sdk at 0.1.0-runtest.<timestamp> into a feed of its own (qclr_run_test.py's
 pack_sdk), publishes src/QClr.Debug (Release, framework-dependent) as the adapter, writes the DebugApp project
 (net10.0, compiling the repository's tests/monodebug/DebugApp.cs in place, so breakpoints use that file's path as an
-IDE would), and adds the target as "debugtest" with root /tmp/qclr-debugtest in a targets file of its own
-(QCLR_TARGETS_FILE), then builds the app once. Each session starts the adapter with that environment, and the adapter
+IDE would; for the nanoCLR leg three netnano1.0 projects compiling tests/nfdebugapp/DebugApp.cs, with a
+Directory.Build.props naming QClrInterpreterBuild and QClrDebugInterpreterBuild), and adds the target as "debugtest"
+with root /tmp/qclr-debugtest in a targets file of its own (QCLR_TARGETS_FILE), then builds the app (or apps) once. Each session starts the adapter with that environment, and the adapter
 starts dotnet run itself.
 
 On the target it writes only under /tmp/qclr-debugtest: removed at the start if a run left it, and at the end
@@ -56,10 +64,38 @@ Checks, one "[DBG] check <name>: ok|FAIL ..." line each:
              Main never ran)
   errors/    unknown-target (a launch naming a target the targets file lacks fails with QCLR1044, then terminated)
 
+The nanoCLR leg (task 0014): tests/nfdebugapp/DebugApp.cs, built three times since nanoCLR's runner takes no program
+arguments: DebugApp (the full run), DebugAppSleep (QCLR_SLEEP) and DebugAppCrash (QCLR_CRASH), netnano1.0. Every run is
+a debug run, so the programs run on --debug-interpreter's build. Its core files (nanoFramework.nanoCLR.*, about 27 MB)
+are removed as Mono's are, and fail the session (another nanoCLR runner's crash in that window would be removed too).
+It refuses to start with under 8 MB free in the target's /tmp, naming any such core files. Its checks:
+  nfull/     initialize, breakpoints (one on a comment line), launch (that one moves to the next statement: a
+             "changed" breakpoint event, the only one), main-first, next, locals (an object's fields, an array, a
+             154-byte string), evaluate (a field on hover, an element, a string's Length; "a + b" refused naming
+             nanoCLR), step-in, step-out (back in Main; sum = 42 after the line), next-out (into Point.Sum, a small instance method nanoCLR
+             inlines without a debugger, and Next off its last line back to Main's next line), thread (the worker's
+             breakpoint), exception (filter "all": a first-chance throw caught in the same method; exceptionInfo, the
+             Exception scope), next-same (Next from that stop to the method's catch), next-caller (Next over a call whose
+             callee throws, to the caller's catch), exit (exited 0 then terminated; the program's lines as stdout),
+             disconnect
+  ncrash/    unhandled (an exception left unhandled on a worker thread stops there), exit (continued: exited 0, the
+             program carries on after the worker)
+  nstep/     over-throw (Just My Code: Next from a breakpoint on a throw caught in Main, the thread's outermost frame,
+             lands on the catch; it crashed the runner before task 0014's fork fix), into-framework (stepIn on the
+             catch's Debug.WriteLine goes over it; then exited 0)
+  nstop/     as stop/, on DebugAppSleep: while-stopped, pause, while-running, terminate, config-wait
+  nattach/   an attach ("runtime": "nanoclr", "tokenFile", "symbols") to DebugAppSleep held by its own dotnet run: attach,
+             output (the program's text relayed as console output), pause (Main's frame on its Thread.Sleep line), detach
+             (the program runs on; closing that run's stdin then stops it)
+  nerrors/   unknown-target
+Not covered: a CLR restart (only a ClrOnly Monitor_Reboot or nanoFramework.Runtime.Native's Power API causes one; the
+adapter sends neither and the SDK doesn't ship that package), which QClr.Debug.Tests cover against a fake device.
+
 "[DBG] measure" lines record how long a stop took and the crash's exit code. The adapter's own log and every DAP
-message of each session go to --work/logs. Exits 0 only if all 23 checks pass. Windows only (taskkill).
+message of each session go to --work/logs. Exits 0 only if all the leg's checks pass (Mono 23, nanoCLR 30). Windows
+only (taskkill).
 """
-import argparse, json, os, re, shutil, stat, subprocess, sys, tempfile, threading, time
+import argparse, json, os, re, shutil, stat, subprocess, sys, tempfile, threading, time, uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -70,8 +106,17 @@ import qclr_run_test as rt  # noqa: E402  (its Context, pack_sdk and core-file h
 import qnx_procs  # noqa: E402  (stops only this test's own processes on the target)
 
 REPO = sdk.REPO
-APP_SOURCE = REPO / "tests" / "monodebug" / "DebugApp.cs"
+MONO_SOURCE = REPO / "tests" / "monodebug" / "DebugApp.cs"
+NANO_SOURCE = REPO / "tests" / "nfdebugapp" / "DebugApp.cs"
+APP_SOURCE = MONO_SOURCE  # the leg's (main sets it)
 APP = "DebugApp"
+# the nanoCLR leg's projects by mode, each DebugApp.cs with its symbol
+NANO_APPS = {"full": ("DebugApp", None), "sleep": ("DebugAppSleep", "QCLR_SLEEP"), "crash": ("DebugAppCrash", "QCLR_CRASH")}
+NANO_MARKS = {"main-first", "second", "call", "after-call", "add-body", "sum-call", "after-sum", "sum-body", "late",
+              "call-thrower", "catch-caller", "throw", "catch", "print-caught", "end-catch", "here-throw", "here-catch",
+              "crash", "unbound", "sleep"}
+EXPECTED_NANO = 30
+NANO_MIN_KIB = 8 * 1024  # free KiB in the target's /tmp the nanoCLR leg needs
 ADAPTER_PROJ = REPO / "src" / "QClr.Debug" / "QClr.Debug.csproj"
 DEFAULT_WORK = Path(tempfile.gettempdir()) / "qclr-debugtest"
 MARKER_FILE = ".qclr-debugtest"
@@ -250,8 +295,12 @@ class Dap:
         self.body("setExceptionBreakpoints", {"filters": ["all"] if all_exceptions else []})
         return caps, bps
 
-    def launch_args(self, ctx, args=(), no_build=True, target=TARGET):
-        return {"project": str(ctx.app_proj), "target": target, "noBuild": no_build, "args": list(args)}
+    def launch_args(self, ctx, args=(), no_build=True, target=TARGET, mode="full"):
+        """A launch configuration; mode "sleep" or "crash" is the Mono app's argument, or the nanoCLR leg's project."""
+        if ctx.nano:
+            return {"project": str(ctx.nano_projs[mode]), "target": target, "noBuild": no_build, "args": list(args)}
+        return {"project": str(ctx.app_proj), "target": target, "noBuild": no_build,
+                "args": list(args) + ([] if mode == "full" else [mode])}
 
     def stopped(self, timeout=60):
         e = self.event("stopped", timeout)
@@ -302,12 +351,22 @@ def leftovers(ctx, settle=3):
     deadline = time.monotonic() + settle
     while True:
         procs = ours(ctx)
-        files = ctx.remote.out(f"ls -d {ctx.phys}/apps/{APP}-mono/run.pid {ctx.phys}/.lock 2>/dev/null").split()
+        files = ctx.remote.out(f"ls -d {ctx.phys}/apps/*/run.pid {ctx.phys}/.lock 2>/dev/null").split()
         if not procs and not files:
             return []
         if time.monotonic() > deadline:
             return [f"left on the target: processes {procs!r}, files {files}"]
         time.sleep(1)
+
+
+def core_files(ctx):
+    """The leg's runtime's core files in the target's dumper folder (each one fills much of a QEMU guest's /data)."""
+    return rt.dumper_cores(ctx, "nanoFramework.nanoCLR" if ctx.nano else "mono-sgen")
+
+
+def drop_core_files(ctx, before):
+    """Removes the leg's runtime's core files that appeared since before; a problem if any did."""
+    return rt.drop_new_cores(ctx, before, "nanoFramework.nanoCLR" if ctx.nano else "mono-sgen")
 
 
 def kill_ours(ctx):
@@ -366,6 +425,21 @@ def publish_adapter(ctx):
 
 
 def write_project(ctx):
+    """The Mono leg's project and its Directory.Build.props (QClrMonoRuntime)."""
+    p = ctx.projects
+    write_feed_files(ctx)
+    props = ET.Element("Project")
+    group = ET.SubElement(props, "PropertyGroup")
+    ET.SubElement(group, "QClrMonoRuntime").text = ctx.mono + os.sep
+    ET.indent(props)
+    (p / "Directory.Build.props").write_text(ET.tostring(props, encoding="unicode") + "\n", encoding="utf-8")
+    ctx.app_proj = sdk.write_project(p / APP, APP, dict(OutputType="Exe", TargetFramework=sdk.NET,
+                                                        EnableDefaultCompileItems="false", ImplicitUsings="disable"),
+                                     [(None, [("Compile", {"Include": str(APP_SOURCE), "Link": APP_SOURCE.name})])])
+
+
+def write_feed_files(ctx):
+    """Both legs' nuget.config (the test's own feed and package folder) and global.json (the packed QClr.Sdk)."""
     p = ctx.projects
     config = ET.Element("configuration")
     for section, extra in (("packageSources", {"local": str(ctx.feed)}), ("fallbackPackageFolders", {}),
@@ -379,14 +453,6 @@ def write_project(ctx):
     (p / "nuget.config").write_text(sdk.xml(config), encoding="utf-8")
     (p / "global.json").write_text(json.dumps({"msbuild-sdks": {"QClr.Sdk": ctx.version}}, indent=2) + "\n",
                                    encoding="utf-8")
-    props = ET.Element("Project")
-    group = ET.SubElement(props, "PropertyGroup")
-    ET.SubElement(group, "QClrMonoRuntime").text = ctx.mono + os.sep
-    ET.indent(props)
-    (p / "Directory.Build.props").write_text(ET.tostring(props, encoding="unicode") + "\n", encoding="utf-8")
-    ctx.app_proj = sdk.write_project(p / APP, APP, dict(OutputType="Exe", TargetFramework=sdk.NET,
-                                                        EnableDefaultCompileItems="false", ImplicitUsings="disable"),
-                                     [(None, [("Compile", {"Include": str(APP_SOURCE), "Link": APP_SOURCE.name})])])
 
 
 def add_target(ctx):
@@ -428,7 +494,7 @@ def results(names, res, cores):
 
 def session_full(ctx):
     s = {}
-    cores = rt.dumper_cores(ctx)
+    cores = core_files(ctx)
     d = Dap(ctx, "full")
 
     def initialize():
@@ -549,12 +615,12 @@ def session_full(ctx):
              ("next", next_), ("locals", locals_), ("evaluate", evaluate), ("step-in", step_in), ("step-out", step_out),
              ("thread", thread), ("exception", exception), ("exit", exit_), ("disconnect", disconnect)]
     res = run_steps(ctx, d, steps)
-    return results([n for n, _ in steps], res, rt.drop_new_cores(ctx, cores))
+    return results([n for n, _ in steps], res, drop_core_files(ctx, cores))
 
 
 def session_crash(ctx):
     s = {}
-    cores = rt.dumper_cores(ctx)
+    cores = core_files(ctx)
     d = Dap(ctx, "crash")
 
     def unhandled():
@@ -583,13 +649,13 @@ def session_crash(ctx):
             + leftovers(ctx)
 
     steps = [("unhandled", unhandled), ("exit", exit_)]
-    return results([n for n, _ in steps], run_steps(ctx, d, steps), rt.drop_new_cores(ctx, cores))
+    return results([n for n, _ in steps], run_steps(ctx, d, steps), drop_core_files(ctx, cores))
 
 
 def session_step(ctx):
     """Steps that would leave the app's code without Just My Code (on by default)."""
     s = {}
-    cores = rt.dumper_cores(ctx)
+    cores = core_files(ctx)
     d = Dap(ctx, "step")
 
     def step(command, mark, via=()):
@@ -629,18 +695,18 @@ def session_step(ctx):
         r = d.request("disconnect", {})
         rc = d.finish()
         problems += [] if "[DEBUGAPP] caught" in out else [f"stdout lacks the caught line: {out[-300:]!r}"]
-        problems += [] if exited and terminated and exited["body"].get("exitCode") == 42 \
+        problems += [] if exited and terminated and exited["body"].get("exitCode") == ctx.full_exit \
             else [f"exited {exited}, terminated {terminated}"]
         return problems + ([] if r and r.get("success") and rc == 0 else [f"disconnect {r}, adapter exit {rc}"]) \
             + leftovers(ctx)
 
     steps = [("over-throw", over_throw), ("into-framework", into_framework)]
-    return results([n for n, _ in steps], run_steps(ctx, d, steps), rt.drop_new_cores(ctx, cores))
+    return results([n for n, _ in steps], run_steps(ctx, d, steps), drop_core_files(ctx, cores))
 
 
 def stop_session(ctx, label, breakpoints, when, stop):
     """A sleeping program stopped by `stop` ("disconnect" or "terminate") once `when(d)` has run; problems."""
-    cores = rt.dumper_cores(ctx)
+    cores = core_files(ctx)
     d = Dap(ctx, label)
     try:
         d.start(breakpoints)
@@ -667,12 +733,12 @@ def stop_session(ctx, label, breakpoints, when, stop):
     except Exception as e:  # reported as this check's failure
         rc = d.close()
         problems = [f"{type(e).__name__}: {e}"] + ([] if rc == 0 else [f"adapter exit {rc} after a disconnect"])
-    return problems + leftovers(ctx) + rt.drop_new_cores(ctx, cores)
+    return problems + leftovers(ctx) + drop_core_files(ctx, cores)
 
 
 def session_stops(ctx):
     def at_breakpoint(d):
-        d.body("launch", d.launch_args(ctx, ["sleep"]), LAUNCH_TIMEOUT)
+        d.body("launch", d.launch_args(ctx, mode="sleep"), LAUNCH_TIMEOUT)
         d.body("configurationDone")
         b = d.stopped()
         return [] if b["reason"] == "breakpoint" else [f"stopped {b}"]
@@ -681,7 +747,7 @@ def session_stops(ctx):
     pause = ["not reached"]
 
     def sleeping(d):
-        d.body("launch", d.launch_args(ctx, ["sleep"]), LAUNCH_TIMEOUT)
+        d.body("launch", d.launch_args(ctx, mode="sleep"), LAUNCH_TIMEOUT)
         d.body("configurationDone")
         deadline = time.monotonic() + 30
         while "[DEBUGAPP] sleeping" not in d.output("stdout"):
@@ -700,7 +766,7 @@ def session_stops(ctx):
     terminate = stop_session(ctx, "terminate", (), sleeping, "terminate")
 
     def held(d):
-        d.body("launch", d.launch_args(ctx, ["sleep"]), LAUNCH_TIMEOUT)  # the adapter now holds Main for configurationDone
+        d.body("launch", d.launch_args(ctx, mode="sleep"), LAUNCH_TIMEOUT)  # the adapter now holds Main for configurationDone
         time.sleep(3)  # the sleeping line comes about 0.3 s after a resume; the hold lasts 10 s
         return []
     config_wait = stop_session(ctx, "config-wait", (), held, "disconnect")
@@ -726,6 +792,323 @@ def session_errors(ctx):
             + leftovers(ctx)
 
 
+# --- the nanoCLR leg (task 0014) ---------------------------------------------------------------------------------------
+
+def write_nano_projects(ctx):
+    """nuget.config and global.json as the Mono leg's; the interpreter builds (outside the repository the SDK has no
+    default; every run here is a debug run, on --debug-interpreter's build, and --interpreter's native_assemblies.json
+    must match it); DebugApp.cs compiled in place by a project per mode."""
+    write_feed_files(ctx)
+    props = ET.Element("Project")
+    group = ET.SubElement(props, "PropertyGroup")
+    ET.SubElement(group, "QClrInterpreterBuild").text = ctx.interpreter + os.sep
+    ET.SubElement(group, "QClrDebugInterpreterBuild").text = ctx.debug_interpreter + os.sep
+    ET.indent(props)
+    (ctx.projects / "Directory.Build.props").write_text(ET.tostring(props, encoding="unicode") + "\n", encoding="utf-8")
+    ctx.nano_projs = {}
+    for mode, (name, symbol) in NANO_APPS.items():
+        props = dict(OutputType="Exe", TargetFramework=rt.NANO, EnableDefaultCompileItems="false")
+        if symbol:
+            props["DefineConstants"] = f"$(DefineConstants);{symbol}"
+        ctx.nano_projs[mode] = sdk.write_project(ctx.projects / name, name, props, [(None, [
+            rt.META_ITEM, ("Compile", {"Include": str(NANO_SOURCE), "Link": NANO_SOURCE.name})])])
+
+
+def nano_values(vs):
+    return {k: v.get("value") for k, v in vs.items()}
+
+
+def session_nano_full(ctx):
+    s = {}
+    cores = core_files(ctx)
+    d = Dap(ctx, "nano-full")
+
+    def initialize():
+        caps, s["bps"] = d.start(("main-first", "call", "late", "unbound"))
+        filters = [f.get("filter") for f in caps.get("exceptionBreakpointFilters", [])]
+        return [] if caps.get("supportsConfigurationDoneRequest") and filters == ["all"] else [f"capabilities {caps}"]
+
+    def breakpoints():
+        # before the program has loaded, each is answered verified on its own line
+        got = [(b.get("line"), b.get("verified")) for b in s["bps"]["breakpoints"]]
+        return [] if got == [(LINE[m], True) for m in ("main-first", "call", "late", "unbound")] \
+            else [f"breakpoints {s['bps']}"]
+
+    def launch():
+        seq = d.send("launch", d.launch_args(ctx, no_build=False))
+        d.body("configurationDone")  # VS Code's order
+        r = d.response(seq, LAUNCH_TIMEOUT)
+        if not (r and r.get("success")):
+            raise RuntimeError(f"launch response {r}")
+        problems = [] if d.event("progressStart", 1) and d.event("progressEnd", 5) else ["no progressStart/progressEnd"]
+        err = d.output("stderr")
+        if not re.search(rt.NANO_READY, err, re.M) or "[qclr-run] symbols: " not in err:
+            problems.append("the nanoCLR ready line or the symbols line wasn't relayed as stderr output")
+        # bound at the program's load: only the comment line's moves, to the next statement (the try block's "{", or
+        # the throw)
+        moved = [e["body"] for e in d.events("breakpoint")]
+        unbound = s["bps"]["breakpoints"][3]
+        bp = moved[0].get("breakpoint", {}) if len(moved) == 1 and moved[0].get("reason") == "changed" else {}
+        if not (bp.get("id") == unbound.get("id") and bp.get("verified")
+                and bp.get("line") in (LINE["unbound"] + 2, LINE["throw"])):
+            problems.append(f"breakpoint events {moved} (expected the comment line's, id {unbound.get('id')}, moved)")
+        return problems
+
+    def main_first():
+        b = d.stopped(120)
+        s["main"] = b["threadId"]
+        top = d.top(s["main"])
+        return [] if b["reason"] == "breakpoint" and top["line"] == LINE["main-first"] and top["name"].endswith("DebugApp.Main") \
+            and same_path(top.get("source", {}).get("path", ""), APP_SOURCE) else [f"stopped {b}, top frame {top}"]
+
+    def next_():
+        d.body("next", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(s["main"])
+        return [] if b["reason"] == "step" and top["line"] == LINE["second"] else [f"stopped {b}, top frame {top}"]
+
+    def locals_():
+        d.body("continue", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(s["main"])
+        if b["reason"] != "breakpoint" or top["line"] != LINE["call"]:
+            return [f"stopped {b}, top frame {top}"]
+        s["frame"] = top["id"]
+        vs = d.locals(top["id"])
+        point = d.children(vs["point"]) if vs.get("point", {}).get("variablesReference") else {}
+        numbers = d.children(vs["numbers"]) if vs.get("numbers", {}).get("variablesReference") else {}
+        banner = vs.get("banner", {}).get("value", "")
+        ok = vs.get("a", {}).get("value") == "20" and vs.get("b", {}).get("value") == "22" and point == {"X": "3", "Y": "4"} \
+            and numbers == {"[0]": "5", "[1]": "6", "[2]": "7"} and banner == '"' + "q" * 150 + '|end"'
+        return [] if ok else [f"locals {nano_values(vs)}, point {point}, numbers {numbers}"]
+
+    def evaluate():
+        got = {e: d.evaluate(e, s["frame"], "hover" if e == "point.X" else "watch")
+               for e in ("point.X", "numbers[1]", "banner.Length", "a + b")}
+        return [] if got["point.X"] == "3" and got["numbers[1]"] == "6" and got["banner.Length"] == "154" \
+            and "nanoCLR" in got["a + b"] else [f"evaluated {got}"]
+
+    def step_in():
+        d.body("stepIn", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(s["main"])
+        vs = d.locals(top["id"])
+        return [] if b["reason"] == "step" and top["name"].endswith(".Add") \
+            and top["line"] in (LINE["add-body"] - 1, LINE["add-body"]) \
+            and vs.get("x", {}).get("value") == "20" and vs.get("y", {}).get("value") == "22" \
+            else [f"stopped {b}, top frame {top}, locals {nano_values(vs)}"]
+
+    def step_out():
+        d.body("stepOut", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(s["main"])
+        if b["reason"] != "step" or not top["name"].endswith("DebugApp.Main"):
+            return [f"stopped {b}, top frame {top}"]
+        if top["line"] == LINE["call"]:  # back mid-statement: the assignment to sum is still to run
+            d.body("next", {"threadId": s["main"]})
+            d.stopped()
+            top = d.top(s["main"])
+        total = d.evaluate("sum", top["id"])
+        return [] if top["line"] == LINE["after-call"] and total == "42" else [f"top frame {top}, sum = {total!r}"]
+
+    def next_out():
+        # to the call of Point.Sum, into it, then Next off its last line ("}") back to Main's next line
+        d.body("next", {"threadId": s["main"]})
+        d.stopped()
+        d.body("stepIn", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(s["main"])
+        if b["reason"] != "step" or not top["name"].endswith("Point.Sum") \
+                or top["line"] not in (LINE["sum-body"] - 1, LINE["sum-body"]):
+            return [f"stepIn: stopped {b}, top frame {top}"]
+        seen = []
+        for _ in range(4):
+            d.body("next", {"threadId": s["main"]})
+            d.stopped()
+            top = d.top(s["main"])
+            seen.append((top["name"], top["line"]))
+            if top["name"].endswith("DebugApp.Main"):
+                break
+        both = d.evaluate("both", top["id"])
+        return [] if top["name"].endswith("DebugApp.Main") and top["line"] == LINE["after-sum"] and both == "7" \
+            else [f"next through Point.Sum: {seen}, both = {both!r}"]
+
+    def thread():
+        d.body("continue", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(b["threadId"])
+        listed = [t["id"] for t in d.body("threads")["threads"]]
+        box = d.evaluate("box.X", top["id"])
+        return [] if b["reason"] == "breakpoint" and b["threadId"] != s["main"] and top["line"] == LINE["late"] \
+            and {s["main"], b["threadId"]} <= set(listed) and box == "42" \
+            else [f"stopped {b}, top frame {top}, threads {listed}, box.X {box!r}"]
+
+    def exception():
+        d.body("setExceptionBreakpoints", {"filters": ["all"]})
+        d.body("continue", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(b["threadId"])
+        info = d.body("exceptionInfo", {"threadId": b["threadId"]})
+        scopes = [x["name"] for x in d.body("scopes", {"frameId": top["id"]})["scopes"]]
+        return [] if b["reason"] == "exception" and b["threadId"] == s["main"] and top["line"] == LINE["here-throw"] \
+            and info.get("exceptionId") == "CLR/System.InvalidOperationException" and info.get("description") == "caught here" \
+            and "Exception" in scopes else [f"stopped {b}, top frame {top}, exceptionInfo {info}, scopes {scopes}"]
+
+    def next_same():
+        d.body("setExceptionBreakpoints", {"filters": []})
+        d.body("next", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(s["main"])
+        return [] if b["reason"] == "step" and top["name"].endswith(".CatchHere") \
+            and top["line"] in (LINE["here-catch"], LINE["here-catch"] + 1) else [f"stopped {b}, top frame {top}"]
+
+    def next_caller():
+        d.body("setBreakpoints", {"source": {"path": str(APP_SOURCE)}, "breakpoints": [{"line": LINE["call-thrower"]}]})
+        d.body("continue", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(s["main"])
+        if b["reason"] != "breakpoint" or top["line"] != LINE["call-thrower"]:
+            return [f"continue: stopped {b}, top frame {top}"]
+        d.body("next", {"threadId": s["main"]})
+        b = d.stopped()
+        top = d.top(s["main"])
+        return [] if b["reason"] == "step" and top["name"].endswith("DebugApp.Main") \
+            and top["line"] in (LINE["catch-caller"], LINE["catch-caller"] + 1) else [f"stopped {b}, top frame {top}"]
+
+    def exit_():
+        d.body("continue", {"threadId": s["main"]})
+        exited, terminated = d.ended()
+        out = d.output("stdout")
+        problems = [] if exited and terminated and exited["body"].get("exitCode") == 0 \
+            and d.index(exited) < d.index(terminated) else [f"exited {exited}, terminated {terminated}"]
+        # whole lines: "[DEBUGAPP] caught" is also the start of the other two
+        lines = {l.strip() for l in out.splitlines()}
+        missing = [t for t in ("[DEBUGAPP] sum 42 3", "[DEBUGAPP] both 7", "[DEBUGAPP] late 42", "[DEBUGAPP] caught here",
+                               "[DEBUGAPP] caught in the caller", "[DEBUGAPP] caught", "[DEBUGAPP] done 7 154 7")
+                   if t not in lines]
+        return problems + ([f"stdout lacks {missing}: {out[-400:]!r}"] if missing else [])
+
+    def disconnect():
+        r = d.request("disconnect", {})
+        rc = d.finish()
+        return ([] if r and r.get("success") and rc == 0 else [f"disconnect {r}, adapter exit {rc}"]) + leftovers(ctx)
+
+    steps = [("initialize", initialize), ("breakpoints", breakpoints), ("launch", launch), ("main-first", main_first),
+             ("next", next_), ("locals", locals_), ("evaluate", evaluate), ("step-in", step_in), ("step-out", step_out),
+             ("next-out", next_out), ("thread", thread), ("exception", exception), ("next-same", next_same),
+             ("next-caller", next_caller), ("exit", exit_), ("disconnect", disconnect)]
+    return results([n for n, _ in steps], run_steps(ctx, d, steps), drop_core_files(ctx, cores))
+
+
+def session_nano_crash(ctx):
+    s = {}
+    cores = core_files(ctx)
+    d = Dap(ctx, "nano-crash")
+
+    def unhandled():
+        d.start()
+        d.body("launch", d.launch_args(ctx, mode="crash"), LAUNCH_TIMEOUT)
+        d.body("configurationDone")  # VS's order: after the launch response
+        b = d.stopped(120)
+        s["thread"] = b["threadId"]
+        info = d.body("exceptionInfo", {"threadId": b["threadId"]})
+        frames = d.body("stackTrace", {"threadId": b["threadId"], "startFrame": 0, "levels": 20})["stackFrames"]
+        print(f"[DBG] measure ncrash/frames: {[(f['name'], f['line']) for f in frames]}", flush=True)
+        return [] if b["reason"] == "exception" and info.get("exceptionId") == "CLR/System.InvalidOperationException" \
+            and info.get("description") == "unhandled on a worker" else [f"stopped {b}, exceptionInfo {info}"]
+
+    def exit_():
+        d.body("continue", {"threadId": s["thread"]})
+        exited, terminated = d.ended()
+        out = d.output("stdout")
+        r = d.request("disconnect", {})
+        rc = d.finish()
+        # nanoCLR reports the uncaught exception and carries on: the program's own end, 0
+        problems = [] if exited and terminated and exited["body"].get("exitCode") == 0 \
+            and "[DEBUGAPP] after the crash 42" in out else [f"exited {exited}, terminated {terminated}, stdout {out[-300:]!r}"]
+        return problems + ([] if r and r.get("success") and rc == 0 else [f"disconnect {r}, adapter exit {rc}"]) \
+            + leftovers(ctx)
+
+    steps = [("unhandled", unhandled), ("exit", exit_)]
+    return results([n for n, _ in steps], run_steps(ctx, d, steps), drop_core_files(ctx, cores))
+
+
+def session_nano_attach(ctx):
+    """An attach to DebugAppSleep held by a dotnet run of its own (QClrDebugPort=0, the token, stdin as the stop channel)."""
+    s = {}
+    cores = core_files(ctx)
+    token = ctx.work / "attach-token"
+    token.write_text(uuid.uuid4().hex + uuid.uuid4().hex, encoding="ascii")
+    run = rt.Live(ctx, "nano-attach-run", ["dotnet", "run", "--project", str(ctx.nano_projs["sleep"]), "--no-build",
+                                           "-p:QClrDebugPort=0", "-p:QClrStopOnStdin=true", f"-p:QClrDebugTokenFile={token}"],
+                  cwd=ctx.projects, stdin=subprocess.PIPE)
+    d = Dap(ctx, "nano-attach")
+
+    def attach():
+        m = run.wait_for(rt.NANO_READY, "err", LAUNCH_TIMEOUT)
+        if not m:
+            raise RuntimeError(f"no ready line from the dotnet run: {run.text('err')[-600:]!r}")
+        symbols = [l[len("[qclr-run] symbols: "):] for l in run.text("err").splitlines() if l.startswith("[qclr-run] symbols: ")]
+        d.start()
+        seq = d.send("attach", {"runtime": "nanoclr", "address": "127.0.0.1", "port": int(m[1]), "tokenFile": str(token),
+                                "symbols": symbols})
+        d.body("configurationDone")
+        r = d.response(seq, 60)
+        return [] if r and r.get("success") else [f"attach {r}"]
+
+    def output():
+        deadline = time.monotonic() + 30
+        while "[DEBUGAPP] sleeping 42" not in d.output("console"):
+            if time.monotonic() > deadline:
+                return [f"no relayed program line in the console output: {d.output()[-400:]!r}"]
+            time.sleep(0.2)
+        return []
+
+    def pause():
+        d.body("pause", {"threadId": d.body("threads")["threads"][0]["id"]})
+        b = d.stopped(15)
+        s["thread"] = b["threadId"]
+        frames = d.body("stackTrace", {"threadId": b["threadId"], "startFrame": 0, "levels": 20})["stackFrames"]
+        # mscorlib's Thread.Sleep (no source) on top; the app's first frame is Main, on the sleep's line
+        mine = next((f for f in frames if same_path((f.get("source") or {}).get("path", ""), APP_SOURCE)), None)
+        return [] if b["reason"] == "pause" and mine and mine["name"].endswith("DebugApp.Main") \
+            and mine["line"] == LINE["sleep"] \
+            else [f"stopped {b}, frames {[(f['name'], f['line']) for f in frames]}"]
+
+    def detach():
+        r = d.request("disconnect", {})
+        rc = d.finish()
+        problems = [] if r and r.get("success") and rc == 0 else [f"disconnect {r}, adapter exit {rc}"]
+        time.sleep(2)
+        if run.p.poll() is not None:
+            problems.append(f"the program ended with the detach: {run.text('err')[-300:]!r}")
+        run.p.stdin.close()
+        code = run.finish(60)
+        return problems + ([] if code == 130 else [f"the run's exit after closing its stdin: {code}"]) + leftovers(ctx)
+
+    def stop_run():
+        if run.p.poll() is None:
+            run.p.stdin.close()
+            run.finish(60)
+
+    def stopping(step):
+        """A step that, failing, stops the held run too before run_steps looks for leftovers."""
+        def run_step():
+            try:
+                return step()
+            except Exception:
+                d.close()
+                stop_run()
+                raise
+        return run_step
+
+    steps = [("attach", stopping(attach)), ("output", stopping(output)), ("pause", stopping(pause)), ("detach", detach)]
+    try:
+        return results([n for n, _ in steps], run_steps(ctx, d, steps), drop_core_files(ctx, cores))
+    finally:
+        stop_run()
+
+
 def cleanup(ctx):
     for d in ctx.sessions:
         if d.p.poll() is None:
@@ -744,18 +1127,26 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", required=True)
     ap.add_argument("--known-hosts", type=Path, required=True)
-    ap.add_argument("--mono-runtime", required=True)
+    ap.add_argument("--runtime", choices=("mono", "nanoclr"), default="mono")
+    ap.add_argument("--mono-runtime")
     ap.add_argument("--identity", type=Path, default=rt.DEFAULT_IDENTITY)
     ap.add_argument("--interpreter", default=str(rt.DEFAULT_INTERPRETER))
+    ap.add_argument("--debug-interpreter", default=str(rt.DEFAULT_DEBUG_INTERPRETER))
     ap.add_argument("--corelib", type=Path, default=sdk.DEFAULT_CORELIB)
     ap.add_argument("--mdp", type=Path, default=sdk.DEFAULT_MDP)
     ap.add_argument("--work", type=Path, default=DEFAULT_WORK)
     a = ap.parse_args()
     if os.name != "nt":
         fail("Windows only (taskkill)")
+    nano = a.runtime == "nanoclr"
+    if not nano and not a.mono_runtime:
+        fail("the Mono leg needs --mono-runtime")
+    global APP_SOURCE
+    APP_SOURCE, marks, expected = (NANO_SOURCE, NANO_MARKS, EXPECTED_NANO) if nano else (MONO_SOURCE, MARKS, EXPECTED)
     a.corelib, a.mdp, a.known_hosts, a.identity = (a.corelib.resolve(), a.mdp.resolve(), a.known_hosts.resolve(),
                                                    a.identity.expanduser().resolve())
     a.interpreter = str(Path(a.interpreter).resolve())
+    a.debug_interpreter = str(Path(a.debug_interpreter).resolve())
     for f in [*(a.corelib / f"mscorlib.{e}" for e in ("dll", "pe", "pdbx")), a.mdp / sdk.MDP_DLL, a.known_hosts,
               a.identity, sdk.SDK_PROJ, APP_SOURCE]:
         if not f.is_file():
@@ -765,43 +1156,67 @@ def main():
             fail(f"{tool} is not on PATH")
     LINE.update({m[1]: i + 1 for i, l in enumerate(APP_SOURCE.read_text(encoding="utf-8").splitlines())
                  if (m := re.search(r"// QCLR-DEBUG: (\S+)", l))})
-    missing = MARKS - LINE.keys()
+    missing = marks - LINE.keys()
     if missing:
         fail(f"{APP_SOURCE} lacks the QCLR-DEBUG lines {sorted(missing)}")
     work = a.work.resolve()
     prepare_work(work)
     ctx = rt.Context(a, work)
-    ctx.sessions, ctx.adapter, ctx.app_proj = [], None, None
+    ctx.sessions, ctx.adapter, ctx.app_proj, ctx.nano_projs = [], None, None, {}
+    # the full run's exit code: the Mono app's own, nanoCLR's runner always 0
+    ctx.nano, ctx.full_exit = nano, 0 if nano else 42
 
     probe_target(ctx)
-    ctx.mono = str(Path(a.mono_runtime.replace("{arch}", ctx.arch)).resolve())
-    if not (Path(ctx.mono) / rt.MONO).is_file() or not (Path(ctx.mono) / ".qclr-mono-runtime").is_file():
-        fail(f"{ctx.mono} isn't a runtime-only Mono stage (mono_qnx_run.py --runtime-only --libs-pack ...)")
-    need = sum(-(-f.stat().st_size // 4096) * 4 for f in Path(ctx.mono).rglob("*") if f.is_file()) + MONO_MARGIN
     free = rt.free_kib(ctx)
-    if free < need:
-        fail(f"the target's /tmp has {free} KiB free and the test needs about {need}")
+    if nano:
+        for build in (ctx.interpreter, ctx.debug_interpreter):
+            if not (Path(build.replace("{arch}", ctx.arch)) / "native_assemblies.json").is_file():
+                fail(f"{build} isn't a nanoCLR build for {ctx.arch} (no native_assemblies.json)")
+        # the runtime, three apps and the runs' logs need a few MB; a runner's core file alone is about 27 MB
+        if free < NANO_MIN_KIB:
+            cores = sorted(core_files(ctx))
+            fail(f"the target's /tmp has {free} KiB free and the nanoCLR leg needs {NANO_MIN_KIB}" +
+                 (f"; nanoCLR core files in {rt.DUMPER} (remove them if they are a test's): {cores}" if cores else ""))
+        ctx.mono = ""
+    else:
+        ctx.mono = str(Path(a.mono_runtime.replace("{arch}", ctx.arch)).resolve())
+        if not (Path(ctx.mono) / rt.MONO).is_file() or not (Path(ctx.mono) / ".qclr-mono-runtime").is_file():
+            fail(f"{ctx.mono} isn't a runtime-only Mono stage (mono_qnx_run.py --runtime-only --libs-pack ...)")
+        need = sum(-(-f.stat().st_size // 4096) * 4 for f in Path(ctx.mono).rglob("*") if f.is_file()) + MONO_MARGIN
+        if free < need:
+            fail(f"the target's /tmp has {free} KiB free and the test needs about {need}")
 
     check = Checks()
     try:  # the setup too: a failure there still removes the root
         rt.pack_sdk(ctx)
         publish_adapter(ctx)
-        write_project(ctx)
+        (write_nano_projects if nano else write_project)(ctx)
         add_target(ctx)
         # built once here, so a session that fails early can't leave the --no-build ones without a build
-        r = ctx.dotnet("build-app", "build", str(ctx.app_proj), "-nologo", "-tl:off", "-v:q")
-        if r.rc:
-            fail(f"building {APP} failed: {r.brief(1500)}")
-        print(f"setup: QClr.Sdk {ctx.version}, target {a.host} ({ctx.arch}, /tmp -> {ctx.tmp_phys}, {free} KiB free), "
-              f"{time.monotonic() - started:.0f} s", flush=True)
-        groups = [(["full/initialize", "full/breakpoints", "full/launch", "full/main-first", "full/next", "full/locals",
-                    "full/evaluate", "full/step-in", "full/step-out", "full/thread", "full/exception", "full/exit",
-                    "full/disconnect"], session_full),
-                  (["crash/unhandled", "crash/exit"], session_crash),
-                  (["step/over-throw", "step/into-framework"], session_step),
-                  (["stop/while-stopped", "stop/pause", "stop/while-running", "stop/terminate", "stop/config-wait"],
-                   session_stops),
-                  (["errors/unknown-target"], lambda c: [session_errors(c)])]
+        for proj in ctx.nano_projs.values() if nano else [ctx.app_proj]:
+            r = ctx.dotnet(f"build-{proj.stem}", "build", str(proj), "-nologo", "-tl:off", "-v:q")
+            if r.rc:
+                fail(f"building {proj.stem} failed: {r.brief(1500)}")
+        print(f"setup: QClr.Sdk {ctx.version}, {a.runtime}, target {a.host} ({ctx.arch}, /tmp -> {ctx.tmp_phys}, "
+              f"{free} KiB free), {time.monotonic() - started:.0f} s", flush=True)
+        stops = (["stop/while-stopped", "stop/pause", "stop/while-running", "stop/terminate", "stop/config-wait"],
+                 session_stops)
+        errors = (["errors/unknown-target"], lambda c: [session_errors(c)])
+        if nano:
+            groups = [(["nfull/" + n for n in ("initialize", "breakpoints", "launch", "main-first", "next", "locals",
+                                               "evaluate", "step-in", "step-out", "next-out", "thread", "exception",
+                                               "next-same", "next-caller", "exit", "disconnect")], session_nano_full),
+                      (["ncrash/unhandled", "ncrash/exit"], session_nano_crash),
+                      (["nstep/over-throw", "nstep/into-framework"], session_step),
+                      (["n" + n for n in stops[0]], stops[1]),
+                      (["nattach/attach", "nattach/output", "nattach/pause", "nattach/detach"], session_nano_attach),
+                      (["n" + n for n in errors[0]], errors[1])]
+        else:
+            groups = [(["full/initialize", "full/breakpoints", "full/launch", "full/main-first", "full/next", "full/locals",
+                        "full/evaluate", "full/step-in", "full/step-out", "full/thread", "full/exception", "full/exit",
+                        "full/disconnect"], session_full),
+                      (["crash/unhandled", "crash/exit"], session_crash),
+                      (["step/over-throw", "step/into-framework"], session_step), stops, errors]
         for names, func in groups:
             try:
                 found = func(ctx)
@@ -815,10 +1230,10 @@ def main():
             kill_ours(ctx)  # whatever a failed group left can't be blamed on the next one (already reported)
     finally:
         cleanup(ctx)
-    print(f"[DBG] summary pass={check.passed} fail={len(check.results) - check.passed} expected={EXPECTED} "
+    print(f"[DBG] summary pass={check.passed} fail={len(check.results) - check.passed} expected={expected} "
           f"time={time.monotonic() - started:.0f}s")
     print(f"output: {work}")
-    sys.exit(0 if check.passed == len(check.results) == EXPECTED else 1)
+    sys.exit(0 if check.passed == len(check.results) == expected else 1)
 
 
 if __name__ == "__main__":
