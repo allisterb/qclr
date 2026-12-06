@@ -38,7 +38,11 @@ public sealed class SoftDebugger : IDebugger
         session.TargetThreadStarted += (_, e) => { if (e.Thread is { } t) ThreadChanged?.Invoke(ThreadId(t), true); };
         session.TargetThreadStopped += (_, e) => { if (e.Thread is { } t) ThreadChanged?.Invoke(ThreadId(t), false); };
         session.TargetExited += (_, _) => Exited?.Invoke();
-        session.AssemblyLoaded += (_, _) => AssemblyLoaded?.Invoke();
+        session.AssemblyLoaded += (_, e) =>
+        {
+            if (justMyCode && !string.IsNullOrEmpty(e.Location)) MarkUserCode(e.Location);
+            AssemblyLoaded?.Invoke();
+        };
     }
     #endregion
 
@@ -72,7 +76,7 @@ public sealed class SoftDebugger : IDebugger
     #endregion
 
     #region Methods
-    public void Connect(IPAddress address, int port, TimeSpan retryFor)
+    public void Connect(IPAddress address, int port, TimeSpan retryFor, bool justMyCode)
     {
         var args = new SoftDebuggerConnectArgs("", address, port)
         {
@@ -80,7 +84,13 @@ public sealed class SoftDebugger : IDebugger
             MaxConnectionAttempts = Math.Max(1, (int)(retryFor.TotalMilliseconds / RetryInterval)),
             TimeBetweenConnectionAttempts = RetryInterval
         };
-        session.Run(new SoftDebuggerStartInfo(args), new DebuggerSessionOptions { EvaluationOptions = Options(DefaultTimeout, false) });
+        // Just My Code: steps stay in the app's assemblies (MarkUserCode names them as they load). Without
+        // it a step over a throw in Main stops in the exception's constructor, a frame with no source: Mono turns a step
+        // over with nowhere to land in the method or a caller into a step into.
+        this.justMyCode = justMyCode;
+        session.SetJustMyCode(justMyCode).GetAwaiter().GetResult();  // completes at once when turned on
+        session.Run(new SoftDebuggerStartInfo(args) { UserAssemblyNames = justMyCode ? [] : null },
+                    new DebuggerSessionOptions { EvaluationOptions = Options(DefaultTimeout, false), ProjectAssembliesOnly = justMyCode });
     }
 
     public IReadOnlyList<DebugBreakpoint> SetBreakpoints(string path, IReadOnlyList<(int Line, string? Condition)> lines)
@@ -249,6 +259,46 @@ public sealed class SoftDebugger : IDebugger
         step();
     }
 
+    // Raised before debugger-libs files the assembly, which then puts it in the step filter; debugger-libs matches full
+    // names, which only the VM has. The runtime's folder is asked of the VM: CoreLib's own load event isn't sent to a
+    // deferred (suspend=n) attach, and CoreLib isn't in the domain's assembly list.
+    private void MarkUserCode(string location)
+    {
+        try
+        {
+            if (runtimeFolder is null && session.VirtualMachine?.RootDomain?.Corlib?.Location is { Length: > 0 } corlib)
+            {
+                runtimeFolder = Folder(corlib);
+                log("runtime folder: " + runtimeFolder);
+            }
+            if (runtimeFolder is null)
+            {
+                // nothing is marked: steps stay in single-stepping and the "all" filter never stops
+                log("user code: runtime folder unknown, skipping " + location);
+                return;
+            }
+            if (!IsAppLocation(location, runtimeFolder)) return;
+            var asm = session.VirtualMachine?.RootDomain?.GetAssemblies()?.FirstOrDefault(a => a.Location == location);
+            if (asm?.GetName()?.FullName is { } name)
+            {
+                session.AddUserAssembly(name);
+                log("user code: " + name);
+            }
+            else log("user code: not found by location " + location);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException) { log($"user code: {location}: {e.Message}"); }
+    }
+
+    /// <summary>
+    /// Just My Code's rule: an assembly outside the runtime's folder (CoreLib's) is the app's, package assemblies deployed
+    /// with it included; none is while that folder is unknown. Paths are the target's ('/').
+    /// </summary>
+    public static bool IsAppLocation(string location, string? runtimeFolder) =>
+        runtimeFolder is not null && location.Length > 0 && !string.Equals(Folder(location), runtimeFolder, StringComparison.Ordinal);
+
+    /// <summary>A target path's folder, without the trailing '/'; "" for a bare name or a file at the root.</summary>
+    public static string Folder(string location) => location[..Math.Max(0, location.LastIndexOf('/'))];
+
     private void OnStopped(TargetEventArgs e, string reason)
     {
         var thread = e.Thread ?? session.ActiveThread;
@@ -377,5 +427,10 @@ public sealed class SoftDebugger : IDebugger
     private int pausing;
 
     private volatile bool detached;
+
+    private bool justMyCode;
+
+    // CoreLib's folder, asked of the VM at the first assembly load (MarkUserCode, on the event thread)
+    private string? runtimeFolder;
     #endregion
 }

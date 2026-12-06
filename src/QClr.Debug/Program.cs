@@ -44,8 +44,11 @@ public static class Program
             catch (Exception e) when (e is not OutOfMemoryException) { log("reader: " + e.Message); }
         }) { IsBackground = true, Name = "dap-reader" };
         reader.Start();
-        // ends when the session does (after disconnect, or the client closing stdin); the reader may still block on stdin
+        // ends when the session does (after disconnect, or the client closing stdin). The reader writes disconnect's
+        // answer after Finished, and VS Code sends disconnect after terminate's terminated: it gets ReaderGrace to answer
+        // (at once in both cases) before the process exits; past that it may still block on stdin
         session.Finished.Wait();
+        reader.Join(ReaderGrace);
         logWriter.Flush();
         return 0;
     }
@@ -68,6 +71,8 @@ public static class Program
     #endregion
 
     #region Fields
+    private static readonly TimeSpan ReaderGrace = TimeSpan.FromSeconds(3);
+
     private const string Usage = """
         qclr-debug [--log FILE]: a Debug Adapter Protocol adapter for QCLR's Mono apps on QNX targets (task 0013).
         VS Code and Visual Studio start it and speak DAP on its stdin/stdout. A launch configuration names the app's

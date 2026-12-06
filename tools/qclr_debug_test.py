@@ -44,15 +44,20 @@ Checks, one "[DBG] check <name>: ok|FAIL ..." line each:
   crash/     the VS order (configurationDone after the launch response), --no-build: unhandled (an exception left
              unhandled on a worker thread stops there with no filter set), exit (continued: exited 1, terminated,
              nothing left)
-  stop/      while-stopped (disconnect at a breakpoint: answered at once, terminated, the program gone: no mono-sgen of
-             ours, no run.pid, no lock), pause (pause while sleeping: stopped with reason "pause"), while-running
+  step/      Just My Code, --no-build: over-throw (next from a breakpoint on the caught throw lands on the catch in Main,
+             not in the exception's constructor), into-framework (stepIn on the catch's Console.WriteLine goes over
+             it; then exited 42, terminated, nothing left)
+  stop/      while-stopped (disconnect at a breakpoint: answered within 2 s and only after terminated, as VS Code kills
+             the adapter's process tree once disconnect is answered; the program gone: no mono-sgen of ours, no
+             run.pid, no lock), pause (pause while sleeping: stopped with reason "pause"), while-running
              (disconnect while running, after that pause and a continue: the same), terminate (terminate while
-             running: the same), config-wait (disconnect while the adapter holds the program for configurationDone:
+             running: the same, and the disconnect VS Code sends after terminated is answered),
+             config-wait (disconnect while the adapter holds the program for configurationDone:
              Main never ran)
   errors/    unknown-target (a launch naming a target the targets file lacks fails with QCLR1044, then terminated)
 
 "[DBG] measure" lines record how long a stop took and the crash's exit code. The adapter's own log and every DAP
-message of each session go to --work/logs. Exits 0 only if all 21 checks pass. Windows only (taskkill).
+message of each session go to --work/logs. Exits 0 only if all 23 checks pass. Windows only (taskkill).
 """
 import argparse, json, os, re, shutil, stat, subprocess, sys, tempfile, threading, time
 import xml.etree.ElementTree as ET
@@ -73,11 +78,12 @@ MARKER_FILE = ".qclr-debugtest"
 TARGET = "debugtest"
 ROOT = "/tmp/qclr-debugtest"
 MONO_MARGIN = 4 * 1024  # KiB beyond the runtime's size: the app and its pdb
-EXPECTED = 21
+EXPECTED = 23
 LAUNCH_TIMEOUT = 600  # s: the first launch builds, uploads the runtime and starts Mono (about a minute on the Pi)
 STOP_TIMEOUT = 60  # s from a stop request to terminated (measured: about 0.2 s; qclr-run's SIGKILL comes after 3 s)
 READY = re.compile(r"\[qclr-run\] debugger: 127\.0\.0\.1:\d+")
-MARKS = {"main-first", "second", "call", "after-call", "add-body", "late", "throw", "crash"}
+MARKS = {"main-first", "second", "call", "after-call", "add-body", "late", "throw", "catch", "print-caught", "end-catch",
+         "crash"}
 LINE = {}  # mark -> line in APP_SOURCE (main reads them)
 
 
@@ -580,6 +586,58 @@ def session_crash(ctx):
     return results([n for n, _ in steps], run_steps(ctx, d, steps), rt.drop_new_cores(ctx, cores))
 
 
+def session_step(ctx):
+    """Steps that would leave the app's code without Just My Code (on by default)."""
+    s = {}
+    cores = rt.dumper_cores(ctx)
+    d = Dap(ctx, "step")
+
+    def step(command, mark, via=()):
+        """Steps until the mark's line, passing only through the lines in `via`."""
+        while True:
+            d.body(command, {"threadId": s["main"]})
+            b = d.stopped(20)
+            top = d.top(s["main"])
+            ok = b["reason"] == "step" and b["threadId"] == s["main"] and "Main" in top["name"] \
+                and same_path(top.get("source", {}).get("path", ""), APP_SOURCE)
+            if ok and top["line"] == LINE[mark]:
+                return []
+            if not (ok and top["line"] in via):
+                return [f"{command} to {mark}: stopped {b}, top frame {top}"]
+            via = [v for v in via if v != top["line"]]
+
+    def over_throw():
+        d.start(("throw",))
+        d.body("launch", d.launch_args(ctx), LAUNCH_TIMEOUT)
+        d.body("configurationDone")
+        b = d.stopped()
+        s["main"] = b["threadId"]
+        top = d.top(s["main"])
+        if b["reason"] != "breakpoint" or top["line"] != LINE["throw"]:
+            raise RuntimeError(f"stopped {b}, top frame {top}")
+        # a throw is the last sequence point on its path, and Main has no caller to land in: without Just My Code, Mono
+        # steps into the exception's constructor (a frame with no source)
+        return step("next", "catch")
+
+    def into_framework():
+        # first: the catch block's "{" is a sequence point of its own in a Debug build; second: over Console.WriteLine
+        # and the interpolation (System.Console's and CoreLib's); the session ends below either way
+        problems = step("next", "print-caught", via=[LINE["catch"] + 1]) + step("stepIn", "end-catch")
+        out = d.output("stdout")
+        d.body("continue", {"threadId": s["main"]})
+        exited, terminated = d.ended()
+        r = d.request("disconnect", {})
+        rc = d.finish()
+        problems += [] if "[DEBUGAPP] caught" in out else [f"stdout lacks the caught line: {out[-300:]!r}"]
+        problems += [] if exited and terminated and exited["body"].get("exitCode") == 42 \
+            else [f"exited {exited}, terminated {terminated}"]
+        return problems + ([] if r and r.get("success") and rc == 0 else [f"disconnect {r}, adapter exit {rc}"]) \
+            + leftovers(ctx)
+
+    steps = [("over-throw", over_throw), ("into-framework", into_framework)]
+    return results([n for n, _ in steps], run_steps(ctx, d, steps), rt.drop_new_cores(ctx, cores))
+
+
 def stop_session(ctx, label, breakpoints, when, stop):
     """A sleeping program stopped by `stop` ("disconnect" or "terminate") once `when(d)` has run; problems."""
     cores = rt.dumper_cores(ctx)
@@ -593,12 +651,19 @@ def stop_session(ctx, label, breakpoints, when, stop):
         answered = time.monotonic() - t0
         exited, terminated = d.ended()
         took = time.monotonic() - t0
+        # VS Code's Stop: terminate, then disconnect once terminated comes; the adapter must still answer it
+        after = d.request("disconnect", {}, 3) if stop == "terminate" and terminated else None
+        if stop == "terminate" and not (after and after.get("success")):
+            problems.append(f"the disconnect after terminated wasn't answered: {after}")
         rc = d.finish()
         code = exited["body"].get("exitCode") if exited else None
         print(f"[DBG] measure {label}: answered in {answered:.1f}s, terminated after {took:.1f}s, exit code {code}",
               flush=True)
         problems += [] if r and r.get("success") and answered < 2 and terminated and rc == 0 \
             else [f"{stop} {r} after {answered:.1f}s, terminated {terminated}, adapter exit {rc}"]
+        # VS Code kills the adapter's process tree once disconnect is answered: the program must be gone by then
+        if stop == "disconnect" and r and terminated and d.index(terminated) > d.index(r):
+            problems.append("disconnect was answered before terminated (VS Code would kill qclr-run mid-stop)")
     except Exception as e:  # reported as this check's failure
         rc = d.close()
         problems = [f"{type(e).__name__}: {e}"] + ([] if rc == 0 else [f"adapter exit {rc} after a disconnect"])
@@ -733,6 +798,7 @@ def main():
                     "full/evaluate", "full/step-in", "full/step-out", "full/thread", "full/exception", "full/exit",
                     "full/disconnect"], session_full),
                   (["crash/unhandled", "crash/exit"], session_crash),
+                  (["step/over-throw", "step/into-framework"], session_step),
                   (["stop/while-stopped", "stop/pause", "stop/while-running", "stop/terminate", "stop/config-wait"],
                    session_stops),
                   (["errors/unknown-target"], lambda c: [session_errors(c)])]

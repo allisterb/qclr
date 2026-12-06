@@ -179,11 +179,18 @@ public sealed class DebugSession
                     break;
                 case "disconnect":
                 case "terminate":
-                    // answered first: clients kill an adapter that takes long (Meadow.Debugging's lesson). Only an attach can
-                    // leave its program running (see the class remarks)
-                    Respond(request);
+                    // Only an attach can leave its program running (see the class remarks). terminate is answered at once:
+                    // the client waits for terminated. VS Code waits up to 2 s for disconnect's answer, then kills the
+                    // adapter's process tree on Windows (dotnet run and qclr-run too, before qclr-run stops the program):
+                    // it is answered once the shutdown is done, or after DisconnectWait.
                     var terminateDebuggee = args["terminateDebuggee"] is JsonValue t && t.TryGetValue<bool>(out var tb) && tb;
-                    _ = Shutdown(!attached || terminateDebuggee || command == "terminate");
+                    if (command == "terminate") Respond(request);
+                    var stopping = Shutdown(!attached || terminateDebuggee || command == "terminate");
+                    if (command == "disconnect")
+                    {
+                        Task.WhenAny(stopping, Task.Delay(DisconnectWait)).Wait();
+                        Respond(request);
+                    }
                     break;
                 default:
                     // VS ends the session on most failed responses: requests this adapter doesn't advertise get an empty success
@@ -227,7 +234,7 @@ public sealed class DebugSession
         {
             connectFailure = $"couldn't attach to the program through 127.0.0.1:{port}; if the target refuses SSH port forwarding, " +
                              "allow AllowTcpForwarding in its sshd configuration";
-            Task.Run(() => Connect(() => IPAddress.Loopback, port));
+            Task.Run(() => Connect(() => IPAddress.Loopback, port, config.JustMyCode));
         };
         childReported = c.Exited.ContinueWith(t => OnChildExit(t.Result));
         c.Begin();
@@ -237,17 +244,18 @@ public sealed class DebugSession
     {
         var host = Text(args, "address") ?? "127.0.0.1";
         var port = Int(args, "port");
+        var justMyCode = LaunchConfig.Flag(args, "justMyCode", true);
         connectFailure = $"couldn't attach to {host}:{port}";
         attached = true;
         pending = request;
         // a host name is looked up here, off the reader's thread
-        Task.Run(() => Connect(() => IPAddress.TryParse(host, out var ip) ? ip : Dns.GetHostAddresses(host).First(), port));
+        Task.Run(() => Connect(() => IPAddress.TryParse(host, out var ip) ? ip : Dns.GetHostAddresses(host).First(), port, justMyCode));
     }
 
     // Connection failures normally arrive as the debugger's Exited (OnProgramGone); a throw here is the rest
-    private void Connect(Func<IPAddress> address, int port)
+    private void Connect(Func<IPAddress> address, int port, bool justMyCode)
     {
-        try { debugger.Connect(address(), port, ConnectRetry); }
+        try { debugger.Connect(address(), port, ConnectRetry, justMyCode); }
         catch (Exception e) when (e is not OutOfMemoryException) { FailLaunch($"{connectFailure} ({e.Message})"); }
     }
 
@@ -337,7 +345,7 @@ public sealed class DebugSession
         }
     }
 
-    // Once per session (disconnect, terminate, or the input ending), in the background after the response
+    // Once per session (disconnect, terminate, or the input ending), in the background
     private Task Shutdown(bool terminate)
     {
         lock (shutdownGate) return shutdown ??= Task.Run(() => ShutdownCore(terminate));
@@ -436,6 +444,9 @@ public sealed class DebugSession
     #region Fields
     /// <summary>How long a connected program is held for the client's configurationDone.</summary>
     public static readonly TimeSpan ConfigurationWait = TimeSpan.FromSeconds(10);
+
+    /// <summary>How long a disconnect's answer waits for the shutdown (VS Code allows 2 s before it kills the adapter's tree).</summary>
+    public static readonly TimeSpan DisconnectWait = TimeSpan.FromSeconds(1.5);
 
     private static readonly TimeSpan ConnectRetry = TimeSpan.FromSeconds(30), ExitCodeWait = TimeSpan.FromSeconds(10),
                                      ShutdownWait = TimeSpan.FromSeconds(15);

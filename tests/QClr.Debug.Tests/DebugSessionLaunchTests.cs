@@ -2,6 +2,7 @@ namespace QClr.Debug.Tests;
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -121,6 +122,17 @@ public sealed class DebugSessionLaunchTests : IAsyncDisposable
 
     private const string WrongProgramMessage = "another program on the target is using the debugger port";
 
+    // Prints the ready line, then runs about 30 s whatever its stdin does (ping doesn't read it): only a kill ends it
+    private const string IgnoresStdin = "1>&2 echo " + Cmd.ReadyLine + "& ping -n 30 127.0.0.1 >nul& exit 42";
+
+    // Handles a disconnect or terminate: the messages up to its response and terminated, whichever comes later
+    private List<JsonObject> Ending(string command, string? arguments = null)
+    {
+        var seen = h.Exchange(command, arguments);
+        if (!seen.Any(m => SessionHarness.IsEvent(m, "terminated"))) seen.AddRange(h.Until(m => SessionHarness.IsEvent(m, "terminated")));
+        return seen;
+    }
+
     [Fact]
     public void Launch_StartsDotnetRunWithTheConfigsArgumentsInTheProjectsFolder()
     {
@@ -188,6 +200,32 @@ public sealed class DebugSessionLaunchTests : IAsyncDisposable
 
         Assert.Equal(0, await held.WaitAsync(Waits.Long, TestContext.Current.CancellationToken));
         Assert.DoesNotContain("Detach()", h.Calls);
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("\"justMyCode\":true", true)]
+    [InlineData("\"justMyCode\":false", false)]
+    public async Task Launch_ConnectsWithTheConfigsJustMyCode(string members, bool expected)
+    {
+        await Launched(members);
+
+        Assert.Equal(expected, h.Debugger.JustMyCode);
+        Assert.Equal(1, h.CountOf("Connect(127.0.0.1, 5555, 30)"));
+    }
+
+    [Fact]
+    public void Launch_JustMyCodeNotABoolean_FailsWithoutStartingAnything()
+    {
+        var request = h.Send("launch", LaunchArguments("\"justMyCode\":\"no\""));
+
+        var response = h.Next();
+
+        SessionHarness.AssertResponse(response, request, success: false);
+        Assert.Equal("\"justMyCode\" must be true or false", (string?)response["message"]);
+        Assert.Null(startedWith);
+        Assert.Null(h.Debugger.JustMyCode);
+        h.AssertQuiet();
     }
 
     [Fact]
@@ -421,8 +459,7 @@ public sealed class DebugSessionLaunchTests : IAsyncDisposable
         h.Debugger.OnDispose = () => finishedAtDispose = h.Session.Finished.IsCompleted;
         await Launched();
 
-        h.Call(command, arguments);
-        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+        var seen = Ending(command, arguments);
         await Ended(h.Session.Finished);
 
         var exited = seen.Single(m => SessionHarness.IsEvent(m, "exited"));
@@ -430,7 +467,79 @@ public sealed class DebugSessionLaunchTests : IAsyncDisposable
         Assert.Equal(Stopped, await ChildExit());
         Assert.Equal(["Dispose()"], h.Calls.Skip(1));
         Assert.False(finishedAtDispose);
+        // a disconnect is answered last, once the child has stopped
+        if (command == "disconnect") Assert.True(SessionHarness.IsResponse(seen[^1], "disconnect"), Describe(seen));
         h.AssertQuiet();
+    }
+
+    [Fact]
+    public async Task Disconnect_AfterLaunch_ChildThatStopsOnStdin_IsAnsweredAfterExitedAndTerminated_WellWithinDisconnectWait()
+    {
+        await Launched();
+
+        var took = Stopwatch.StartNew();
+        var request = h.Send("disconnect");
+        took.Stop();
+
+        // the session had ended when Handle answered and returned, before the cap
+        Assert.True(h.Session.Finished.IsCompleted, $"disconnect was answered before the session ended ({took.Elapsed})");
+        Assert.True(took.Elapsed < DebugSession.DisconnectWait, $"disconnect took {took.Elapsed}");
+        var seen = h.Until(m => SessionHarness.IsResponse(m, "disconnect"));
+        SessionHarness.AssertResponse(seen[^1], request);
+        var exited = seen.FindIndex(m => SessionHarness.IsEvent(m, "exited"));
+        var terminated = seen.FindIndex(m => SessionHarness.IsEvent(m, "terminated"));
+        Assert.True(exited >= 0 && exited < terminated && terminated < seen.Count - 1, Describe(seen));
+        Assert.Equal(Stopped, (int)seen[exited]["body"]!["exitCode"]!);
+        AssertWrittenBeforeTheEnd("event exited", "event terminated");
+        // nothing after the answer: the client discards it, and kills the adapter
+        h.AssertQuiet();
+    }
+
+    [Fact]
+    public async Task Disconnect_AfterLaunch_ChildThatIgnoresStdin_IsAnsweredAfterDisconnectWait_BeforeTheShutdownEnds()
+    {
+        // the program keeps running for now: the 15 s kill fallback is left to end it, and the test kills it sooner
+        script = IgnoresStdin;
+        await Launched();
+
+        var took = Stopwatch.StartNew();
+        h.Call("disconnect");
+        took.Stop();
+
+        Assert.InRange(took.Elapsed, DebugSession.DisconnectWait - TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(5));
+        Assert.False(h.Session.Finished.IsCompleted, "the session ended with the child still running");
+        Assert.False(child!.Exited.IsCompleted, "the child exited although it ignores stdin");
+        Assert.Equal(0, h.Debugger.Disposals);
+
+        // the shutdown goes on after the answer, and ends with the child
+        child.Kill();
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+        await Ended(h.Session.Finished);
+        Assert.NotEqual(Stopped, (int)seen.Single(m => SessionHarness.IsEvent(m, "exited"))["body"]!["exitCode"]!);
+        Assert.Equal(1, h.Debugger.Disposals);
+        AssertWrittenBeforeTheEnd("event exited", "event terminated");
+    }
+
+    [Fact]
+    public async Task Terminate_AfterLaunch_IsAnsweredAtOnce_BeforeTerminated()
+    {
+        // a child that ignores stdin keeps terminated back until the test kills it, so the order is deterministic
+        script = IgnoresStdin;
+        await Launched();
+
+        var took = Stopwatch.StartNew();
+        h.Call("terminate");
+        took.Stop();
+
+        Assert.True(took.Elapsed < DebugSession.DisconnectWait, $"terminate took {took.Elapsed}");
+        h.AssertQuiet();
+        Assert.False(h.Session.Finished.IsCompleted);
+
+        child!.Kill();
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+        await Ended(h.Session.Finished);
+        Assert.Contains(seen, m => SessionHarness.IsEvent(m, "exited"));
+        Assert.Equal(1, h.Debugger.Disposals);
     }
 
     [Fact]
@@ -439,13 +548,14 @@ public sealed class DebugSessionLaunchTests : IAsyncDisposable
         var ready = await LaunchedAndHeld();
         Assert.False(ready.IsCompleted);
 
-        h.Call("disconnect", """{"terminateDebuggee":false}""");
+        var seen = h.Exchange("disconnect", """{"terminateDebuggee":false}""");
 
         // Ready returns only once the child was stopped and the debugger disposed
         Assert.Equal(1, await ready.WaitAsync(Waits.Long, TestContext.Current.CancellationToken));
         Assert.Equal(Stopped, await ChildExit());
         await Ended(h.Session.Finished);
         Assert.DoesNotContain("Detach()", h.Calls);
+        Assert.Contains(seen, m => SessionHarness.IsEvent(m, "terminated"));
     }
 
     [Fact]
@@ -454,18 +564,19 @@ public sealed class DebugSessionLaunchTests : IAsyncDisposable
         script = "set /p x=& exit 42";
         var launch = h.Send("launch", LaunchArguments());
 
-        var disconnect = h.Send("disconnect");
-        SessionHarness.AssertResponse(h.Next(), disconnect);
-        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+        var seen = h.Exchange("disconnect");
         await Ended(h.Session.Finished);
 
         var response = seen.Single(m => SessionHarness.IsResponse(m, "launch"));
         SessionHarness.AssertResponse(response, launch, success: false);
         Assert.Equal("dotnet run ended with exit code 42 before the program started", (string?)response["message"]);
+        // the failed launch and terminated come before the disconnect's answer, which is last
+        Assert.True(seen.FindIndex(m => SessionHarness.IsEvent(m, "terminated")) is var t && t >= 0 && t < seen.Count - 1, Describe(seen));
         Assert.Equal(Stopped, await ChildExit());
         AssertNoExited(seen);
         Assert.Null(h.Debugger.Connected);
         Assert.Equal(1, h.Debugger.Disposals);
+        h.AssertQuiet();
     }
 
     [Fact]
@@ -489,7 +600,7 @@ public sealed class DebugSessionLaunchTests : IAsyncDisposable
     {
         await Launched();
 
-        h.Call(command);
+        Ending(command);
         await Ended(h.Session.Finished);
 
         AssertWrittenBeforeTheEnd("event exited", "event terminated");
@@ -501,7 +612,7 @@ public sealed class DebugSessionLaunchTests : IAsyncDisposable
         script = "set /p x=& exit 42";
         h.Send("launch", LaunchArguments());
 
-        h.Call("disconnect");
+        h.Exchange("disconnect");
         await Ended(h.Session.Finished);
 
         AssertWrittenBeforeTheEnd("response launch failed", "event terminated");

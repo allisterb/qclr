@@ -158,10 +158,14 @@ public sealed class FakeDebugger(Action<string> record) : IDebugger
 
     public int Disposals => disposals;
 
-    public void Connect(IPAddress address, int port, TimeSpan retryFor)
+    /// <summary>The last <see cref="Connect"/>'s justMyCode.</summary>
+    public bool? JustMyCode { get; private set; }
+
+    public void Connect(IPAddress address, int port, TimeSpan retryFor, bool justMyCode)
     {
         record($"Connect({address}, {port}, {retryFor.TotalSeconds})");
         Connected = (address, port, retryFor);
+        JustMyCode = justMyCode;
         connects.Release();
         OnConnect?.Invoke(address, port, retryFor);
     }
@@ -328,6 +332,18 @@ public sealed class SessionHarness : IDisposable
         var response = Next();
         AssertResponse(response, request);
         return response;
+    }
+
+    /// <summary>
+    /// Handles a request whose response may come after other messages (a <c>disconnect</c> is answered after the shutdown):
+    /// the messages up to and including its response, which is last.
+    /// </summary>
+    public List<JsonObject> Exchange(string command, string? arguments = null)
+    {
+        var request = Send(command, arguments);
+        var seen = Until(m => IsResponse(m, command) && (int?)m["request_seq"] == (int)request["seq"]!);
+        AssertResponse(seen[^1], request);
+        return seen;
     }
 
     public JsonObject Next() =>

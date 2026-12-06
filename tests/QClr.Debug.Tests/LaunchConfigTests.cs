@@ -248,6 +248,67 @@ public sealed class LaunchConfigTests : IDisposable
         Assert.Equal("\"noBuild\" must be true or false", Rejected(Arguments($"\"noBuild\":{value}")).Message);
 
     [Fact]
+    public void Parse_JustMyCodeAbsent_IsOn() =>
+        Assert.True(Parse().JustMyCode);
+
+    [Theory]
+    [InlineData("\"justMyCode\":true", true)]
+    [InlineData("\"justMyCode\":false", false)]
+    [InlineData("\"justMyCode\":null", true)]
+    public void Parse_JustMyCode_IsJsonTrueOrFalse(string member, bool expected) =>
+        Assert.Equal(expected, Parse(member).JustMyCode);
+
+    [Theory]
+    [InlineData("\"no\"")]
+    [InlineData("\"false\"")]
+    [InlineData("0")]
+    [InlineData("1")]
+    [InlineData("[]")]
+    [InlineData("{}")]
+    public void Parse_JustMyCodeNotABoolean_IsRejected(string value) =>
+        Assert.Equal("\"justMyCode\" must be true or false", Rejected(Arguments($"\"justMyCode\":{value}")).Message);
+
+    [Fact]
+    public void Parse_JustMyCodeAndNoBuild_AreIndependent()
+    {
+        var config = Parse("\"noBuild\":true,\"justMyCode\":false");
+
+        Assert.True(config.NoBuild);
+        Assert.False(config.JustMyCode);
+    }
+
+    [Fact]
+    public void Parse_JustMyCode_DoesNotChangeTheDotnetArguments() =>
+        Assert.Equal(Parse().DotnetArguments(), Parse("\"justMyCode\":false").DotnetArguments());
+
+    [Fact]
+    public void Constructor_WithoutJustMyCode_IsOn() =>
+        Assert.True(new LaunchConfig("C:/nowhere/App.csproj", null, null, "Debug", [], false, "App").JustMyCode);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Flag_Absent_IsTheGivenDefault(bool absent)
+    {
+        Assert.Equal(absent, LaunchConfig.Flag(new JsonObject(), "x", absent));
+        Assert.Equal(absent, LaunchConfig.Flag(new JsonObject { ["x"] = null }, "x", absent));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Flag_JsonBoolean_IsItsValueWhateverTheDefault(bool value)
+    {
+        Assert.Equal(value, LaunchConfig.Flag(new JsonObject { ["x"] = value }, "x", true));
+        Assert.Equal(value, LaunchConfig.Flag(new JsonObject { ["x"] = value }, "x", false));
+    }
+
+    [Fact]
+    public void Flag_NotABoolean_IsRejectedNamingTheArgument() =>
+        Assert.Equal("\"terminateDebuggee\" must be true or false",
+                     Assert.Throws<ArgumentException>(() => LaunchConfig.Flag(new JsonObject { ["terminateDebuggee"] = "yes" }, "terminateDebuggee", false)).Message);
+
+    [Fact]
     public void Parse_AssemblyName_IsTakenAsGiven() =>
         Assert.Equal("My App", Parse("\"assemblyName\":\"My App\"").AssemblyName);
 

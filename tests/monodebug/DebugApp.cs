@@ -36,10 +36,10 @@ static class DebugApp
         {
             throw new InvalidOperationException("caught"); // QCLR-DEBUG: throw
         }
-        catch (InvalidOperationException e)
+        catch (InvalidOperationException e) // QCLR-DEBUG: catch
         {
-            Console.WriteLine($"[DEBUGAPP] {e.Message}");
-        }
+            Console.WriteLine($"[DEBUGAPP] {e.Message}"); // QCLR-DEBUG: print-caught
+        } // QCLR-DEBUG: end-catch
         return 42;
     }
 

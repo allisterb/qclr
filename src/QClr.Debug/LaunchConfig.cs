@@ -12,7 +12,7 @@ using System.Text.RegularExpressions;
 /// the target under the debugger. The program's environment comes from the project's QClrRunEnvironment items.
 /// </summary>
 public sealed partial record LaunchConfig(string Project, string? Target, string? Framework, string Configuration,
-                                          IReadOnlyList<string> Args, bool NoBuild, string AssemblyName)
+                                          IReadOnlyList<string> Args, bool NoBuild, string AssemblyName, bool JustMyCode = true)
 {
     #region Methods
     /// <summary>Reads a launch request's arguments; a missing or bad value is an <see cref="ArgumentException"/> whose message the client shows.</summary>
@@ -44,15 +44,17 @@ public sealed partial record LaunchConfig(string Project, string? Target, string
                                                  : throw new ArgumentException("\"args\" must be an array of strings")).ToList(),
             _ => throw new ArgumentException("\"args\" must be an array of strings")
         };
-        var noBuild = a["noBuild"] switch
-        {
-            null => false,
-            JsonValue nb when nb.TryGetValue<bool>(out var b) => b,
-            _ => throw new ArgumentException("\"noBuild\" must be true or false")
-        };
-        return new(Path.GetFullPath(project), target, framework, configuration, args, noBuild,
-                   Text("assemblyName") ?? Path.GetFileNameWithoutExtension(project));
+        return new(Path.GetFullPath(project), target, framework, configuration, args, Flag(a, "noBuild", false),
+                   Text("assemblyName") ?? Path.GetFileNameWithoutExtension(project), Flag(a, "justMyCode", true));
     }
+
+    /// <summary>A true/false argument, <paramref name="absent"/> when missing (launch and attach).</summary>
+    public static bool Flag(JsonObject arguments, string name, bool absent) => arguments[name] switch
+    {
+        null => absent,
+        JsonValue v when v.TryGetValue<bool>(out var b) => b,
+        _ => throw new ArgumentException($"\"{name}\" must be true or false")
+    };
 
     /// <summary>
     /// <c>dotnet</c>'s arguments: <c>run</c> with qclr-run's debugger agent on a free port (<c>QClrDebugPort=0</c>) and its

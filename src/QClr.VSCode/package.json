@@ -1,0 +1,142 @@
+{
+  "name": "qclr-debug",
+  "displayName": "QCLR Debugger (QNX)",
+  "description": "Debug C# apps running on Mono on a QNX target: builds, deploys and starts the app with dotnet run, then debugs it over SSH.",
+  "version": "0.1.0",
+  "publisher": "qclr",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/allisterb/qclr"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Debuggers"
+  ],
+  "keywords": [
+    "qnx",
+    "mono",
+    "c#",
+    "debug",
+    "qclr"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onDebug",
+    "onDebugResolve:qclr",
+    "onDebugInitialConfigurations",
+    "onDebugDynamicConfigurations:qclr"
+  ],
+  "contributes": {
+    "breakpoints": [
+      {
+        "language": "csharp"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "qclr",
+        "label": "QCLR (Mono on QNX)",
+        "languages": [
+          "csharp"
+        ],
+        "program": "./bin/qclr-debug.dll",
+        "runtime": "dotnet",
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "project": {
+                "type": "string",
+                "description": "The app's .csproj (an SDK-style project using QClr.Sdk, with a net10.0 target). If it is left out, the workspace's QClr.Sdk project is used, or you pick one. A relative path is taken from the workspace folder.",
+                "default": "${workspaceFolder}/App.csproj"
+              },
+              "target": {
+                "type": "string",
+                "description": "The QNX target's name in qclr-run's targets file (qclr-run target add). Default: QClrTarget, then QCLR_TARGET, then the default target."
+              },
+              "framework": {
+                "type": "string",
+                "description": "Passed to dotnet run as -f. Needed only for a multi-targeted project; must be its Mono (net10.0) leg."
+              },
+              "configuration": {
+                "type": "string",
+                "description": "The build configuration.",
+                "default": "Debug"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The program's command-line arguments.",
+                "default": []
+              },
+              "noBuild": {
+                "type": "boolean",
+                "description": "Run dotnet run with --no-build (the project is already built).",
+                "default": false
+              },
+              "assemblyName": {
+                "type": "string",
+                "description": "The app's assembly name, if it differs from the project file's name (checked against the program the debugger reaches)."
+              },
+              "justMyCode": {
+                "type": "boolean",
+                "description": "Steps stay in the app's own assemblies (those outside the Mono runtime's folder, package assemblies included); an exception is skipped only when none of the app's frames is on the stack. Breakpoints are never filtered.",
+                "default": true
+              }
+            }
+          },
+          "attach": {
+            "required": [
+              "port"
+            ],
+            "properties": {
+              "address": {
+                "type": "string",
+                "description": "Where Mono's debugger agent (or a forward to it) listens.",
+                "default": "127.0.0.1"
+              },
+              "port": {
+                "type": "number",
+                "description": "The agent's port: the one in qclr-run's \"[qclr-run] debugger: 127.0.0.1:N\" line from dotnet run -p:QClrDebugPort=0."
+              },
+              "justMyCode": {
+                "type": "boolean",
+                "description": "Steps stay in the app's own assemblies (those outside the Mono runtime's folder, package assemblies included); an exception is skipped only when none of the app's frames is on the stack. Breakpoints are never filtered.",
+                "default": true
+              }
+            }
+          }
+        },
+        "configurationSnippets": [
+          {
+            "label": "QCLR: debug on QNX",
+            "description": "Build, deploy and debug a QClr.Sdk app on a QNX target (the workspace's project, or one you pick).",
+            "body": {
+              "type": "qclr",
+              "request": "launch",
+              "name": "QCLR: debug on QNX"
+            }
+          },
+          {
+            "label": "QCLR: attach to Mono on QNX",
+            "description": "Attach to an app started with dotnet run -p:QClrDebugPort=0.",
+            "body": {
+              "type": "qclr",
+              "request": "attach",
+              "name": "QCLR: attach to Mono on QNX",
+              "address": "127.0.0.1",
+              "port": "^${1:55555}"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

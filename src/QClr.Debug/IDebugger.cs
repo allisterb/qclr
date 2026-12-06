@@ -60,8 +60,12 @@ public interface IDebugger : IDisposable
     #endregion
 
     #region Methods
-    /// <summary>Starts connecting to an agent at <paramref name="address"/>:<paramref name="port"/>, retrying while it doesn't listen yet.</summary>
-    void Connect(IPAddress address, int port, TimeSpan retryFor);
+    /// <summary>
+    /// Starts connecting to an agent at <paramref name="address"/>:<paramref name="port"/>, retrying while it doesn't listen
+    /// yet. <paramref name="justMyCode"/>: steps stay in the app's own assemblies, and an exception is skipped when none of
+    /// the app's frames is on the thread (breakpoints aren't filtered).
+    /// </summary>
+    void Connect(IPAddress address, int port, TimeSpan retryFor, bool justMyCode);
 
     IReadOnlyList<DebugBreakpoint> SetBreakpoints(string path, IReadOnlyList<(int Line, string? Condition)> lines);
 

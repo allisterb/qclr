@@ -1,6 +1,7 @@
 namespace QClr.Debug.Tests;
 
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -279,6 +280,56 @@ public sealed class DebugSessionLifecycleTests : IDisposable
         h.AssertQuiet();
     }
 
+    [Theory]
+    [InlineData("""{"port":5555}""", true)]
+    [InlineData("""{"port":5555,"justMyCode":null}""", true)]
+    [InlineData("""{"port":5555,"justMyCode":true}""", true)]
+    [InlineData("""{"port":5555,"justMyCode":false}""", false)]
+    public async Task Attach_ConnectsWithTheRequestsJustMyCode(string arguments, bool expected)
+    {
+        var ready = AttachAndConnect(arguments);
+
+        Assert.Equal(expected, h.Debugger.JustMyCode);
+        Assert.Equal(["Connect(127.0.0.1, 5555, 30)"], h.Calls);
+        h.Call("configurationDone");
+        await Ended(ready);
+    }
+
+    [Theory]
+    [InlineData("\"no\"")]
+    [InlineData("\"false\"")]
+    [InlineData("0")]
+    [InlineData("[]")]
+    public void Attach_JustMyCodeNotABoolean_FailsAtOnceNamingItWithoutConnecting(string value)
+    {
+        var request = h.Send("attach", $$"""{"address":"127.0.0.1","port":5555,"justMyCode":{{value}}}""");
+
+        // answered before Handle returned
+        var response = h.Sink.TryTake(TimeSpan.Zero) ?? throw new Xunit.Sdk.XunitException("no response yet");
+        SessionHarness.AssertResponse(response, request, success: false);
+        Assert.Equal("\"justMyCode\" must be true or false", (string?)response["message"]);
+        // AssertQuiet waits long enough for a background Connect to have shown up
+        h.AssertQuiet();
+        Assert.Empty(h.Calls);
+        Assert.Null(h.Debugger.JustMyCode);
+        Assert.Null(h.Debugger.Connected);
+    }
+
+    [Fact]
+    public async Task Attach_AfterABadJustMyCode_ASecondAttachStillConnects()
+    {
+        // the bad value was rejected before the session took the attach: nothing was left half set up
+        var bad = h.Send("attach", """{"port":5555,"justMyCode":"no"}""");
+        SessionHarness.AssertResponse(h.Next(), bad, success: false);
+
+        var ready = AttachAndConnect("""{"port":5555,"justMyCode":false}""");
+
+        Assert.False(h.Debugger.JustMyCode);
+        Assert.Equal(1, h.CountOf("Connect(127.0.0.1, 5555, 30)"));
+        h.Call("configurationDone");
+        await Ended(ready);
+    }
+
     [Fact]
     public async Task Attach_ProgressIsNeverSent_EvenWhenTheClientShowsIt()
     {
@@ -297,41 +348,119 @@ public sealed class DebugSessionLifecycleTests : IDisposable
     [InlineData("""{"restart":false}""")]
     [InlineData("""{"terminateDebuggee":false}""")]
     [InlineData("""{"terminateDebuggee":"true"}""")]
-    public async Task Disconnect_AfterAttach_RespondsThenDetachesThenDisposesOnce(string? arguments)
+    public async Task Disconnect_AfterAttach_DetachesThenDisposesOnceThenResponds(string? arguments)
     {
+        // VS Code tree-kills the adapter once disconnect is answered (or after 2 s): it is answered after the shutdown
         var ready = AttachAndConnect();
         h.Call("configurationDone");
         await Ended(ready);
 
         h.Call("disconnect", arguments);
-        await Ended(h.Session.Finished);
 
+        // the session ended before Handle answered and returned
+        Assert.True(h.Session.Finished.IsCompleted, "disconnect was answered before the session ended");
         var timeline = h.Timeline.ToList();
         var order = string.Join(" | ", timeline);
         var responded = timeline.IndexOf("response disconnect ok");
-        Assert.True(responded >= 0, order);
-        Assert.True(responded < timeline.IndexOf("Detach()"), order);
+        Assert.True(timeline.IndexOf("Detach()") >= 0, order);
         Assert.True(timeline.IndexOf("Detach()") < timeline.IndexOf("Dispose()"), order);
+        Assert.True(timeline.IndexOf("Dispose()") < responded, order);
         Assert.Equal(1, h.Debugger.Disposals);
         Assert.Equal(0, h.CountOf("Terminate()"));
+        h.AssertQuiet();
     }
 
-    [Theory]
-    [InlineData("disconnect", """{"terminateDebuggee":true}""")]
-    [InlineData("terminate", null)]
-    [InlineData("terminate", """{"terminateDebuggee":false}""")]
-    public async Task Disconnect_AttachWithTerminate_TerminatesThenDisposesOnce(string command, string? arguments)
+    [Fact]
+    public async Task Disconnect_AttachWithTerminate_TerminatesThenDisposesOnceThenResponds()
     {
         var ready = AttachAndConnect();
         h.Call("configurationDone");
         await Ended(ready);
 
-        h.Call(command, arguments);
+        h.Call("disconnect", """{"terminateDebuggee":true}""");
+
+        Assert.True(h.Session.Finished.IsCompleted, "disconnect was answered before the session ended");
+        var timeline = h.Timeline.ToList();
+        var order = string.Join(" | ", timeline);
+        Assert.Equal(["Terminate()", "Dispose()"], h.Calls.Skip(1));
+        Assert.True(timeline.IndexOf("Dispose()") < timeline.IndexOf("response disconnect ok"), order);
+        h.AssertQuiet();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("""{"terminateDebuggee":false}""")]
+    public async Task Terminate_AfterAttach_TerminatesThenDisposesOnce(string? arguments)
+    {
+        var ready = AttachAndConnect();
+        h.Call("configurationDone");
+        await Ended(ready);
+
+        h.Call("terminate", arguments);
         await Ended(h.Session.Finished);
 
-        var order = string.Join(" | ", h.Timeline);
         Assert.Equal(["Terminate()", "Dispose()"], h.Calls.Skip(1));
-        Assert.True(h.Timeline.ToList().IndexOf($"response {command} ok") < h.Timeline.ToList().IndexOf("Terminate()"), order);
+        Assert.Equal(1, h.Debugger.Disposals);
+    }
+
+    [Fact]
+    public async Task Terminate_AfterAttach_IsAnsweredWhileTheProgramIsStillBeingTerminated()
+    {
+        // the client waits for terminated after terminate's answer: it doesn't wait for the shutdown
+        using var terminating = new ManualResetEventSlim();
+        h.Debugger.OnTerminate = () => terminating.Wait(Waits.Long);
+        var ready = AttachAndConnect();
+        h.Call("configurationDone");
+        await Ended(ready);
+
+        try
+        {
+            var took = Stopwatch.StartNew();
+            h.Call("terminate");
+            took.Stop();
+
+            Assert.True(took.Elapsed < DebugSession.DisconnectWait, $"terminate took {took.Elapsed}");
+            SessionHarness.WaitUntil(() => h.CountOf("Terminate()") == 1, "Terminate wasn't called");
+            Assert.False(h.Session.Finished.IsCompleted);
+        }
+        finally { terminating.Set(); }
+        await Ended(h.Session.Finished);
+        Assert.Equal(1, h.Debugger.Disposals);
+    }
+
+    [Fact]
+    public async Task Disconnect_AfterAttach_DetachThatHangs_IsAnsweredAfterDisconnectWait()
+    {
+        // capped below VS Code's 2 s, after which it would kill the adapter's tree with nothing answered
+        using var detaching = new ManualResetEventSlim();
+        h.Debugger.OnDetach = () => detaching.Wait(Waits.Long);
+        var ready = AttachAndConnect();
+        h.Call("configurationDone");
+        await Ended(ready);
+
+        try
+        {
+            var took = Stopwatch.StartNew();
+            h.Call("disconnect");
+            took.Stop();
+
+            Assert.InRange(took.Elapsed, DebugSession.DisconnectWait - TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(5));
+            Assert.False(h.Session.Finished.IsCompleted, "the session ended while Detach was still blocked");
+            Assert.Equal(0, h.Debugger.Disposals);
+        }
+        finally { detaching.Set(); }
+        await Ended(h.Session.Finished);
+        Assert.Equal(1, h.CountOf("Detach()"));
+        Assert.Equal(1, h.Debugger.Disposals);
+        h.AssertQuiet();
+    }
+
+    [Fact]
+    public void DisconnectWait_IsUnderVsCodesTwoSeconds()
+    {
+        // VS Code 1.149 waits 2 s for disconnect's answer, then kills the adapter's process tree on Windows
+        Assert.Equal(TimeSpan.FromSeconds(1.5), DebugSession.DisconnectWait);
+        Assert.True(DebugSession.DisconnectWait < TimeSpan.FromSeconds(2));
     }
 
     [Theory]
