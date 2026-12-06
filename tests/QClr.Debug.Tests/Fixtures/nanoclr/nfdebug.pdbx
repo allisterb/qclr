@@ -1,0 +1,1004 @@
+{
+  "Assembly": {
+    "Token": {
+      "CLR": "20000001",
+      "NanoCLR": "00000000"
+    },
+    "FileName": "nfdebug.dll",
+    "Version": "0.0.0.0",
+    "Classes": [
+      {
+        "Token": {
+          "CLR": "02000005",
+          "NanoCLR": "04000000"
+        },
+        "Name": "QClr.Tests.NfDebug.DebugTarget/Pair",
+        "IsEnum": false,
+        "NumGenericParams": 0,
+        "IsGenericInstance": false,
+        "Methods": [
+          {
+            "Token": {
+              "CLR": "06000009",
+              "NanoCLR": "06000002"
+            },
+            "Name": ".ctor",
+            "NumParams": 2,
+            "NumLocals": 0,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": true,
+            "ILMap": [
+              {
+                "Token": {
+                  "CLR": "00000006",
+                  "NanoCLR": "00000004"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000000F",
+                  "NanoCLR": "0000000B"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000016",
+                  "NanoCLR": "00000010"
+                }
+              }
+            ]
+          },
+          {
+            "Token": {
+              "CLR": "0600000A",
+              "NanoCLR": "06000003"
+            },
+            "Name": "Sum",
+            "NumParams": 0,
+            "NumLocals": 1,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": true,
+            "ILMap": [
+              {
+                "Token": {
+                  "CLR": "00000007",
+                  "NanoCLR": "00000005"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000000D",
+                  "NanoCLR": "00000009"
+                }
+              }
+            ]
+          },
+          {
+            "Token": {
+              "CLR": "0600000B",
+              "NanoCLR": "06000000"
+            },
+            "Name": "Equals",
+            "NumParams": 1,
+            "NumLocals": 2,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": true,
+            "ILMap": [
+              {
+                "Token": {
+                  "CLR": "00000007",
+                  "NanoCLR": "00000005"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000011",
+                  "NanoCLR": "0000000D"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000017",
+                  "NanoCLR": "00000011"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000001F",
+                  "NanoCLR": "00000017"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000025",
+                  "NanoCLR": "0000001B"
+                }
+              }
+            ]
+          },
+          {
+            "Token": {
+              "CLR": "0600000C",
+              "NanoCLR": "06000001"
+            },
+            "Name": "GetHashCode",
+            "NumParams": 0,
+            "NumLocals": 1,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": true,
+            "ILMap": [
+              {
+                "Token": {
+                  "CLR": "00000007",
+                  "NanoCLR": "00000005"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000000D",
+                  "NanoCLR": "00000009"
+                }
+              }
+            ]
+          }
+        ],
+        "Fields": [
+          {
+            "Name": "A",
+            "Token": {
+              "CLR": "04000005",
+              "NanoCLR": "05000000"
+            }
+          },
+          {
+            "Name": "B",
+            "Token": {
+              "CLR": "04000006",
+              "NanoCLR": "05000001"
+            }
+          }
+        ]
+      },
+      {
+        "Token": {
+          "CLR": "02000004",
+          "NanoCLR": "04000001"
+        },
+        "Name": "QClr.Tests.NfDebug.DebugTarget",
+        "IsEnum": false,
+        "NumGenericParams": 0,
+        "IsGenericInstance": false,
+        "Methods": [
+          {
+            "Token": {
+              "CLR": "06000003",
+              "NanoCLR": "06000004"
+            },
+            "Name": "Main",
+            "NumParams": 0,
+            "NumLocals": 5,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": true,
+            "ILMap": [
+              {
+                "Token": {
+                  "CLR": "00000006",
+                  "NanoCLR": "00000004"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000000B",
+                  "NanoCLR": "00000007"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000032",
+                  "NanoCLR": "0000002C"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000037",
+                  "NanoCLR": "0000002F"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000003C",
+                  "NanoCLR": "00000032"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000041",
+                  "NanoCLR": "00000035"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000004A",
+                  "NanoCLR": "0000003C"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000004F",
+                  "NanoCLR": "0000003F"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000054",
+                  "NanoCLR": "00000042"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000005A",
+                  "NanoCLR": "00000046"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000065",
+                  "NanoCLR": "0000004F"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000006A",
+                  "NanoCLR": "00000052"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000070",
+                  "NanoCLR": "00000056"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000075",
+                  "NanoCLR": "00000059"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000007C",
+                  "NanoCLR": "0000005E"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000083",
+                  "NanoCLR": "00000063"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000089",
+                  "NanoCLR": "00000067"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000008E",
+                  "NanoCLR": "0000006A"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000093",
+                  "NanoCLR": "0000006D"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000098",
+                  "NanoCLR": "00000070"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000009D",
+                  "NanoCLR": "00000073"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "000000A2",
+                  "NanoCLR": "00000076"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "000000A7",
+                  "NanoCLR": "00000079"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "000000AC",
+                  "NanoCLR": "0000007C"
+                }
+              }
+            ]
+          },
+          {
+            "Token": {
+              "CLR": "06000004",
+              "NanoCLR": "06000005"
+            },
+            "Name": "Compute",
+            "NumParams": 1,
+            "NumLocals": 11,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": true,
+            "ILMap": [
+              {
+                "Token": {
+                  "CLR": "0000002E",
+                  "NanoCLR": "0000002C"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000003B",
+                  "NanoCLR": "00000037"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000040",
+                  "NanoCLR": "0000003A"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000045",
+                  "NanoCLR": "0000003D"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000004B",
+                  "NanoCLR": "00000041"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000057",
+                  "NanoCLR": "0000004B"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000005C",
+                  "NanoCLR": "0000004E"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000066",
+                  "NanoCLR": "00000056"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000074",
+                  "NanoCLR": "00000062"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000008A",
+                  "NanoCLR": "00000076"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000091",
+                  "NanoCLR": "0000007B"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000009B",
+                  "NanoCLR": "00000083"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "000000A3",
+                  "NanoCLR": "00000089"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "000000AC",
+                  "NanoCLR": "00000090"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "000000B5",
+                  "NanoCLR": "00000097"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "000000BD",
+                  "NanoCLR": "0000009D"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "000000C6",
+                  "NanoCLR": "000000A4"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "000000CF",
+                  "NanoCLR": "000000AB"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "000000D7",
+                  "NanoCLR": "000000B1"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "000000E1",
+                  "NanoCLR": "000000B9"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "000000EA",
+                  "NanoCLR": "000000C0"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "000000F2",
+                  "NanoCLR": "000000C6"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "000000FD",
+                  "NanoCLR": "000000CF"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000106",
+                  "NanoCLR": "000000D6"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000010F",
+                  "NanoCLR": "000000DD"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000119",
+                  "NanoCLR": "000000E5"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000011E",
+                  "NanoCLR": "000000E8"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000124",
+                  "NanoCLR": "000000EC"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000129",
+                  "NanoCLR": "000000EF"
+                }
+              }
+            ]
+          },
+          {
+            "Token": {
+              "CLR": "06000005",
+              "NanoCLR": "06000006"
+            },
+            "Name": "Steps",
+            "NumParams": 0,
+            "NumLocals": 5,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": true,
+            "ILMap": [
+              {
+                "Token": {
+                  "CLR": "00000008",
+                  "NanoCLR": "00000006"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000010",
+                  "NanoCLR": "0000000C"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000017",
+                  "NanoCLR": "00000011"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000001F",
+                  "NanoCLR": "00000017"
+                }
+              }
+            ]
+          },
+          {
+            "Token": {
+              "CLR": "06000006",
+              "NanoCLR": "06000007"
+            },
+            "Name": "SumOf",
+            "NumParams": 1,
+            "NumLocals": 2,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": true,
+            "ILMap": [
+              {
+                "Token": {
+                  "CLR": "00000007",
+                  "NanoCLR": "00000005"
+                }
+              }
+            ]
+          },
+          {
+            "Token": {
+              "CLR": "06000007",
+              "NanoCLR": "06000008"
+            },
+            "Name": "Lambdas",
+            "NumParams": 0,
+            "NumLocals": 3,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": true,
+            "ILMap": [
+              {
+                "Token": {
+                  "CLR": "00000006",
+                  "NanoCLR": "00000004"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000000F",
+                  "NanoCLR": "0000000B"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000015",
+                  "NanoCLR": "0000000F"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000001A",
+                  "NanoCLR": "00000012"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000020",
+                  "NanoCLR": "00000016"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000026",
+                  "NanoCLR": "0000001A"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000002F",
+                  "NanoCLR": "00000021"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000035",
+                  "NanoCLR": "00000025"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000003A",
+                  "NanoCLR": "00000028"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000040",
+                  "NanoCLR": "0000002C"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000048",
+                  "NanoCLR": "00000032"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000004F",
+                  "NanoCLR": "00000037"
+                }
+              }
+            ]
+          },
+          {
+            "Token": {
+              "CLR": "06000008",
+              "NanoCLR": "06000009"
+            },
+            "Name": "Work",
+            "NumParams": 0,
+            "NumLocals": 2,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": true,
+            "ILMap": [
+              {
+                "Token": {
+                  "CLR": "00000006",
+                  "NanoCLR": "00000004"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000000E",
+                  "NanoCLR": "0000000A"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000015",
+                  "NanoCLR": "0000000F"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000001A",
+                  "NanoCLR": "00000012"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000001F",
+                  "NanoCLR": "00000015"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000002D",
+                  "NanoCLR": "00000021"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000033",
+                  "NanoCLR": "00000025"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000003A",
+                  "NanoCLR": "0000002A"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000003F",
+                  "NanoCLR": "0000002D"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000044",
+                  "NanoCLR": "00000030"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000049",
+                  "NanoCLR": "00000033"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000004E",
+                  "NanoCLR": "00000036"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "00000053",
+                  "NanoCLR": "00000039"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000005A",
+                  "NanoCLR": "0000003E"
+                }
+              }
+            ]
+          }
+        ],
+        "Fields": [
+          {
+            "Name": "s_ticks",
+            "Token": {
+              "CLR": "04000003",
+              "NanoCLR": "05000002"
+            }
+          },
+          {
+            "Name": "s_result",
+            "Token": {
+              "CLR": "04000004",
+              "NanoCLR": "05000003"
+            }
+          }
+        ]
+      },
+      {
+        "Token": {
+          "CLR": "02000009",
+          "NanoCLR": "04000002"
+        },
+        "Name": "QClr.Tests.NfDebug.DebugTarget/<>c",
+        "IsEnum": false,
+        "NumGenericParams": 0,
+        "IsGenericInstance": false,
+        "Methods": [
+          {
+            "Token": {
+              "CLR": "06000012",
+              "NanoCLR": "0600000D"
+            },
+            "Name": ".cctor",
+            "NumParams": 0,
+            "NumLocals": 0,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": true,
+            "ILMap": [
+              {
+                "Token": {
+                  "CLR": "00000005",
+                  "NanoCLR": "00000003"
+                }
+              },
+              {
+                "Token": {
+                  "CLR": "0000000A",
+                  "NanoCLR": "00000006"
+                }
+              }
+            ]
+          },
+          {
+            "Token": {
+              "CLR": "06000013",
+              "NanoCLR": "0600000A"
+            },
+            "Name": ".ctor",
+            "NumParams": 0,
+            "NumLocals": 0,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": true,
+            "ILMap": [
+              {
+                "Token": {
+                  "CLR": "00000006",
+                  "NanoCLR": "00000004"
+                }
+              }
+            ]
+          },
+          {
+            "Token": {
+              "CLR": "06000014",
+              "NanoCLR": "0600000B"
+            },
+            "Name": "<Lambdas>b__10_0",
+            "NumParams": 1,
+            "NumLocals": 0,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": true,
+            "ILMap": []
+          },
+          {
+            "Token": {
+              "CLR": "06000015",
+              "NanoCLR": "0600000C"
+            },
+            "Name": "<Lambdas>b__10_1",
+            "NumParams": 1,
+            "NumLocals": 1,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": true,
+            "ILMap": []
+          }
+        ],
+        "Fields": [
+          {
+            "Name": "<>9",
+            "Token": {
+              "CLR": "04000008",
+              "NanoCLR": "05000004"
+            }
+          },
+          {
+            "Name": "<>9__10_0",
+            "Token": {
+              "CLR": "04000009",
+              "NanoCLR": "05000005"
+            }
+          },
+          {
+            "Name": "<>9__10_1",
+            "Token": {
+              "CLR": "0400000A",
+              "NanoCLR": "05000006"
+            }
+          }
+        ]
+      },
+      {
+        "Token": {
+          "CLR": "02000008",
+          "NanoCLR": "04000003"
+        },
+        "Name": "QClr.Tests.NfDebug.DebugTarget/<>O",
+        "IsEnum": false,
+        "NumGenericParams": 0,
+        "IsGenericInstance": false,
+        "Methods": [],
+        "Fields": [
+          {
+            "Name": "<0>__Work",
+            "Token": {
+              "CLR": "04000007",
+              "NanoCLR": "05000007"
+            }
+          }
+        ]
+      },
+      {
+        "Token": {
+          "CLR": "02000007",
+          "NanoCLR": "04000004"
+        },
+        "Name": "QClr.Tests.NfDebug.DebugTarget/INamed",
+        "IsEnum": false,
+        "NumGenericParams": 0,
+        "IsGenericInstance": false,
+        "Methods": [
+          {
+            "Token": {
+              "CLR": "06000011",
+              "NanoCLR": "0600000E"
+            },
+            "Name": "Name",
+            "NumParams": 0,
+            "NumLocals": 0,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": false,
+            "ILMap": []
+          }
+        ],
+        "Fields": []
+      },
+      {
+        "Token": {
+          "CLR": "02000006",
+          "NanoCLR": "04000005"
+        },
+        "Name": "QClr.Tests.NfDebug.DebugTarget/Op",
+        "IsEnum": false,
+        "NumGenericParams": 0,
+        "IsGenericInstance": false,
+        "Methods": [
+          {
+            "Token": {
+              "CLR": "0600000D",
+              "NanoCLR": "06000012"
+            },
+            "Name": ".ctor",
+            "NumParams": 2,
+            "NumLocals": 0,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": false,
+            "ILMap": []
+          },
+          {
+            "Token": {
+              "CLR": "0600000E",
+              "NanoCLR": "0600000F"
+            },
+            "Name": "Invoke",
+            "NumParams": 1,
+            "NumLocals": 0,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": false,
+            "ILMap": []
+          },
+          {
+            "Token": {
+              "CLR": "0600000F",
+              "NanoCLR": "06000010"
+            },
+            "Name": "BeginInvoke",
+            "NumParams": 3,
+            "NumLocals": 0,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": false,
+            "ILMap": []
+          },
+          {
+            "Token": {
+              "CLR": "06000010",
+              "NanoCLR": "06000011"
+            },
+            "Name": "EndInvoke",
+            "NumParams": 1,
+            "NumLocals": 0,
+            "NumGenericParams": 0,
+            "IsGenericInstance": false,
+            "HasByteCode": false,
+            "ILMap": []
+          }
+        ],
+        "Fields": []
+      }
+    ],
+    "GenericParams": [],
+    "TypeSpecs": []
+  }
+}

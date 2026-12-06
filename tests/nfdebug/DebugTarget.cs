@@ -126,6 +126,26 @@ namespace QClr.Tests.NfDebug
             return s;
         }
 
+        // A one-line lambda and a lambda with a block, for QClr.Debug.Tests' breakpoint binding (task 0014): not called;
+        // and an interface, a type with no base type
+        delegate int Op(int x);
+
+        interface INamed
+        {
+            string Name();
+        }
+
+        static int Lambdas()
+        {
+            Op twice = x => x * 2;
+            Op thrice = x =>
+            {
+                // a comment inside a block lambda
+                return x * 3;
+            };
+            return twice(1) + thrice(1);
+        }
+
         static void Work()
         {
             int doubled = s_result * 2;
