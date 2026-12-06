@@ -54,7 +54,7 @@ public static class Program
 
     private static async Task<int> RunAsync(string[] args)
     {
-        var (a, target, request) = Request(args, ["-v", "--stop-on-stdin"], "--debug", "--debug-timeout");
+        var (a, target, request) = Request(args, ["-v", "--stop-on-stdin"], DebugOptionNames);
         if (request.Runtime == "nanoclr" && request.ProgramArguments.Count > 0)
             throw new ToolException("the posix nanoCLR runner takes no program arguments", "QCLR1043");
         // a fixed port is checked before connecting, so a busy one fails at once
@@ -99,7 +99,7 @@ public static class Program
     {
         // parsed as run's options are (a response file included), for a coded error rather than "unknown option"
         var pre = Arguments.Parse(args, "-v", "--stop-on-stdin");
-        if (new[] { "--debug", "--debug-timeout" }.FirstOrDefault(o => pre.Option(o) is not null) is { } debugOption)
+        if (DebugOptionNames.FirstOrDefault(o => pre.Option(o) is not null) is { } debugOption)
             throw new ToolException($"{debugOption} is for run, not deploy: run.sh never starts under the debugger", "QCLR1043");
         if (pre.Flag("--stop-on-stdin"))
             throw new ToolException("--stop-on-stdin is for run, not deploy: deploy doesn't start the program", "QCLR1043");
@@ -138,16 +138,13 @@ public static class Program
         // native libraries are Mono's: nanoCLR has no P/Invoke (task 0012)
         if (runtime == "nanoclr" && a.All("--native-file").Count > 0)
             throw new ToolException("--native-file is for Mono apps: the nanoCLR runner has no P/Invoke", "QCLR1043");
-        // the soft debugger is Mono's; nanoCLR is debugged through the nanoFramework extension (task 0010)
-        var debug = DebugOptions.Parse(a.Option("--debug"), a.Option("--debug-timeout"));
-        if (runtime == "nanoclr" && debug is not null)
-            throw new ToolException("--debug is for Mono apps: nanoCLR is debugged with the nanoFramework extension", "QCLR1043");
+        var debug = Debug(a, runtime);
         var specs = a.All("--native-file").Select(NativeFileSpec.Parse).ToList();
         var (natives, warnings) = NativeLibraries.Select(specs, arch);
         foreach (var w in warnings) Console.Error.WriteLine($"[qclr-run] {w}");
         var request = new RunRequest(runtime, RemoteShell.Name(a.Required("--app-name"), "--app-name"), arch,
                                      DeploySet(a.Positional.Select(AppFile).Concat(natives.Select(n => n.File))),
-                                     runtime == "nanoclr" ? InterpreterFiles(a.Option("--interpreter"), arch) : MonoRuntimeFiles(a.Option("--mono-runtime"), arch),
+                                     runtime == "nanoclr" ? NanoClrRuntimeFiles(a, arch, debug is not null) : MonoRuntimeFiles(a.Option("--mono-runtime"), arch),
                                      a.All("--env").Select(RemoteShell.EnvironmentVariable).ToList(), a.Program, a.Flag("-v"), natives, debug);
         if (request.AppFiles.Count == 0) throw new ToolException("no files to deploy");
         if (runtime == "mono" && !request.AppFiles.Any(f => f.Relative == request.AppName + ".dll"))
@@ -156,6 +153,24 @@ public static class Program
         if (runtime == "mono" && request.AppFiles.Any(f => f.Relative.Equals("System.Private.CoreLib.dll", StringComparison.OrdinalIgnoreCase)))
             throw new ToolException("the deploy set has its own System.Private.CoreLib.dll, which would replace Mono's: build framework-dependent (no SelfContained or RuntimeIdentifier)");
         return (a, target, request);
+    }
+
+    /// <summary>
+    /// <c>--debug</c> and what goes with it (QCLR1043 for a bad combination): Mono needs nothing more (task 0013);
+    /// nanoCLR needs <c>--debug-token-file</c> (task 0014) and may name a debugger build with <c>--debug-interpreter</c>.
+    /// </summary>
+    public static DebugOptions? Debug(Arguments a, string runtime)
+    {
+        var debug = DebugOptions.Parse(a.Option("--debug"), a.Option("--debug-timeout"));
+        var (token, interpreter) = (a.Option("--debug-token-file"), a.Option("--debug-interpreter"));
+        if (debug is null && (token ?? interpreter) is not null)
+            throw new ToolException("--debug-token-file and --debug-interpreter need --debug", "QCLR1043");
+        if (runtime == "mono" && (token ?? interpreter) is not null)
+            throw new ToolException("--debug-token-file and --debug-interpreter are for nanoCLR apps: Mono's debugger agent takes neither", "QCLR1043");
+        if (runtime != "nanoclr" || debug is null) return debug;
+        return token is null
+            ? throw new ToolException("--debug on nanoCLR needs --debug-token-file: its debugger takes only a client with that token", "QCLR1043")
+            : debug.WithTokenFile(token);
     }
 
     /// <summary>
@@ -168,9 +183,22 @@ public static class Program
         var set = files.GroupBy(f => f.Relative, StringComparer.Ordinal).Select(g =>
             g.Select(f => f.Sha256).Distinct().Count() == 1 ? g.First()
             : throw new ToolException($"the deploy set has different files at {g.Key}: {string.Join(", ", g.Select(f => f.Local))}")).ToList();
-        return set.FirstOrDefault(f => reserved.Contains(f.Relative, StringComparer.OrdinalIgnoreCase)) is { } clash
+        return set.FirstOrDefault(f => reserved.Contains(f.Relative, StringComparer.OrdinalIgnoreCase) ||
+                                       f.Relative.Equals(Runner.DebugFolder, StringComparison.OrdinalIgnoreCase) ||
+                                       f.Relative.StartsWith(Runner.DebugFolder + "/", StringComparison.OrdinalIgnoreCase)) is { } clash
             ? throw new ToolException($"the deploy set has {clash.Relative} ({clash.Local}), a name qclr-run keeps for its own file in the app folder")
             : set;
+    }
+
+    // The runner from --interpreter, or with --debug from --debug-interpreter when given, whose native contracts must
+    // then be --interpreter's, the build the app runs on without the debugger
+    private static IReadOnlyList<DeployFile> NanoClrRuntimeFiles(Arguments a, string arch, bool debugging)
+    {
+        var files = InterpreterFiles(a.Option("--interpreter"), arch);
+        if (!debugging || a.Option("--debug-interpreter") is not { } debugPattern) return files;
+        var debugFiles = InterpreterFiles(debugPattern, arch, "QClrDebugInterpreterBuild");
+        NativeContracts.CheckSame(a.Option("--interpreter")!.Replace("{arch}", arch), debugPattern.Replace("{arch}", arch));
+        return debugFiles;
     }
 
     // A runtime-only Mono stage (mono_qnx_run.py --runtime-only): mono-sgen and lib/ with CoreLib, the class libraries
@@ -202,7 +230,7 @@ public static class Program
     }
 
     // The posix runner and its library from an interpreter build folder; "{arch}" in the path is the target's
-    private static IReadOnlyList<DeployFile> InterpreterFiles(string? pattern, string arch)
+    private static IReadOnlyList<DeployFile> InterpreterFiles(string? pattern, string arch, string setting = "QClrInterpreterBuild")
     {
         if (string.IsNullOrWhiteSpace(pattern))
             throw new ToolException("no nanoCLR interpreter: set QClrInterpreterBuild (or --interpreter) to a posix nanoCLR build folder; {arch} in it becomes the target's", "QCLR1042");
@@ -211,7 +239,7 @@ public static class Program
         var library = Path.Combine(dir, "lib", "nanoFramework.nanoCLR.so");
         return File.Exists(runner) && File.Exists(library)
             ? [DeployFile.Of(runner, Runner.NanoClrRunner), DeployFile.Of(library, "lib/nanoFramework.nanoCLR.so")]
-            : throw new ToolException($"no posix nanoCLR build at {dir} (QClrInterpreterBuild '{pattern}'): it needs bin/{Runner.NanoClrRunner} and lib/nanoFramework.nanoCLR.so", "QCLR1042");
+            : throw new ToolException($"no posix nanoCLR build at {dir} ({setting} '{pattern}'): it needs bin/{Runner.NanoClrRunner} and lib/nanoFramework.nanoCLR.so", "QCLR1042");
     }
 
     private static int Target(string[] args)
@@ -349,6 +377,9 @@ public static class Program
     /// <summary>Exit code for the tool's own errors, as docker run uses (task 0011, "Exit codes").</summary>
     public const int ToolError = 125;
 
+    /// <summary>The options that belong to <c>run --debug</c>, which <c>deploy</c> refuses.</summary>
+    public static readonly string[] DebugOptionNames = ["--debug", "--debug-timeout", "--debug-token-file", "--debug-interpreter"];
+
     /// <summary>The file mono_qnx_run.py --runtime-only writes into a runtime-only stage.</summary>
     public const string MonoRuntimeMarker = ".qclr-mono-runtime";
 
@@ -357,7 +388,8 @@ public static class Program
 
           qclr-run run     [@rsp] --runtime nanoclr|mono --app-name NAME (--interpreter DIR | --mono-runtime DIR)
                            [--target NAME] [--arch ARCH] [--env NAME=VALUE]... [--native-file ARCH|FILE[|NAME]]... (Mono only)
-                           [--debug PORT [--debug-timeout SECONDS]] (Mono only) [--stop-on-stdin]
+                           [--debug PORT [--debug-timeout SECONDS]
+                            [--debug-token-file FILE [--debug-interpreter DIR]] (nanoCLR)] [--stop-on-stdin]
                            [-v] FILE[|PATH]... [-- ARGS (Mono only)]
           qclr-run deploy  [@rsp] (the run options but --debug*, --stop-on-stdin) [--deploy-dir /abs/folder]: uploads
                            and writes run.sh, doesn't run
@@ -370,12 +402,17 @@ public static class Program
         The target is --target, else QCLR_TARGET, else the default in the targets file (QCLR_TARGETS_FILE or
         --targets-file overrides its location). --interpreter and --mono-runtime may contain {arch}.
 
-        --debug PORT starts a Mono program under the soft-debugger agent, which holds Main until a debugger attaches
-        (for --debug-timeout seconds, default 300), and forwards 127.0.0.1:PORT (0: a free one) to it over SSH. The
-        line "[qclr-run] debugger: 127.0.0.1:PORT" says the forward is open and the program is starting; the agent
-        listens a moment later, so a debugger retries its handshake for a few seconds. Until something attaches, any
-        program on this PC can reach the agent, which runs as the target user. --stop-on-stdin: a "stop" line, or the
-        end of redirected stdin without one, stops the run as Ctrl+C does.
+        --debug PORT starts the program held for a debugger (for --debug-timeout seconds, default 300) and forwards
+        127.0.0.1:PORT (0: a free one) to it over SSH. Mono runs under its soft-debugger agent: the line
+        "[qclr-run] debugger: 127.0.0.1:PORT" says the forward is open and the program is starting; the agent listens
+        a moment later, so a debugger retries its handshake for a few seconds. Until something attaches, any program
+        on this PC can reach the agent, which runs as the target user. nanoCLR runs under its wire-protocol debugger,
+        which takes only a client that authenticates with the content of --debug-token-file (1 to 64 bytes, uploaded
+        to <app>/.qclr-debug/token-<id> for the run): "[qclr-run] symbols: DIR" lines name the local folders of the .pe
+        files (their .pdbx and .pdb), then "[qclr-run] debugger: 127.0.0.1:PORT nanoclr" says the runner listens.
+        --debug-interpreter DIR is the posix nanoCLR build with the debugger (NANO_POSIX_ENABLE_DEBUGGER); its
+        native_assemblies.json must match --interpreter's (QCLR1053). --stop-on-stdin: a "stop" line, or the end of
+        redirected stdin without one, stops the run as Ctrl+C does.
 
         Exit codes: the program's status; 128+n if it ended on QNX signal n; 130 if you stopped it (Ctrl+C);
         255 if the connection was lost; 125 for qclr-run's own errors. The posix nanoCLR runner always exits 0,

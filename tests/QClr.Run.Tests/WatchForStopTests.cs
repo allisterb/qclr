@@ -116,10 +116,25 @@ public sealed class WatchForStopTests
     [Fact]
     public void ReturnsAStartedBackgroundThread()
     {
-        var thread = Program.WatchForStop(new StringReader(""), () => { });
+        // input that stays open until the thread has been looked at: with an empty one the thread could already have
+        // ended, and IsBackground throws on a dead thread
+        using var open = new ManualResetEventSlim();
+        var thread = Program.WatchForStop(new HeldReader(open), () => { });
 
+        Assert.True(thread.IsAlive);
         Assert.True(thread.IsBackground);
+        open.Set();
         Assert.True(thread.Join(wait));
+    }
+
+    // Ends its input once released
+    private sealed class HeldReader(ManualResetEventSlim released) : TextReader
+    {
+        public override string? ReadLine()
+        {
+            released.Wait();
+            return null;
+        }
     }
 
     [Fact]

@@ -322,14 +322,239 @@ public sealed class RunnerTests
     public void Exec_MonoWithAnAgentPortButNoDebug_HasNoAgent() =>
         Assert.Equal(Runner.MonoExec(MonoApp, MonoRt, "App", [], []), Runner.Exec(MonoRequest(), MonoApp, MonoRt, agentPort: 40123));
 
+    // nanoCLR's wire-protocol debugger (task 0014): its options go to the runner, before the .pe files
+
+    private const string Token = $"{App}/.qclr-debug/token-0123abcd";
+
+    private const string NanoDebugger =
+        $"'--debug-listen' '127.0.0.1:40123' '--debug-token-file' '{Token}' '--wait-for-debugger' '--debug-attach-timeout' '300'";
+
     [Fact]
-    public void Exec_NanoClrRequestWithDebug_GetsNoAgent()
+    public void Exec_NanoClrRequestWithDebug_GetsTheRunnerOptions_GoldenString()
+    {
+        var request = NanoRequest() with { Debug = debug with { TokenFile = "C:/Users/someone/token" } };
+
+        Assert.Equal(
+            $"exec env LD_LIBRARY_PATH='{Rt}/lib' '{Rt}/nanoFramework.nanoCLR.test' {NanoDebugger} " +
+            $"'{App}/mscorlib.pe' '{App}/App.pe' '{App}/Lib.pe' '{App}/Other.PE'",
+            Runner.Exec(request, App, Rt, agentPort: 40123, tokenPath: Token));
+    }
+
+    [Fact]
+    public void Command_NanoClrWithDebugAndAnAgentPort_GoldenString()
+    {
+        var command = Runner.Command(NanoRequest([new("NANOCLR_GC_PROFILE", "lowlatency")]) with { Debug = debug }, App, Rt, agentPort: 40123, tokenPath: Token);
+
+        Assert.Equal(
+            $"cd '{App}' && echo QCLRPID=$$ && exec env LD_LIBRARY_PATH='{Rt}/lib' NANOCLR_GC_PROFILE='lowlatency' " +
+            $"'{Rt}/nanoFramework.nanoCLR.test' {NanoDebugger} '{App}/mscorlib.pe' '{App}/App.pe' '{App}/Lib.pe' '{App}/Other.PE'",
+            command);
+    }
+
+    [Fact]
+    public void Exec_NanoClrWithDebug_UsesTheRequestsTimeoutTheGivenPortAndTheAppsTokenPath()
+    {
+        var request = NanoRequest() with { Debug = new DebugOptions(5555, 7, "C:/Users/someone/token") };
+
+        var exec = Runner.Exec(request, App, Rt, agentPort: 6000, tokenPath: Token);
+
+        Assert.Equal(Runner.NanoClrExec(App, Rt, nanoFiles, [], new DebugOptions(5555, 7).NanoClrOptions(6000, Token)), exec);
+        Assert.Contains($"'--debug-listen' '127.0.0.1:6000' '--debug-token-file' '{Token}' '--wait-for-debugger' '--debug-attach-timeout' '7' ", exec);
+        Assert.DoesNotContain("someone", exec);
+        Assert.DoesNotContain("5555", exec);
+    }
+
+    [Fact]
+    public void Exec_NanoClrWithDebugButNoAgentPort_HasNoDebugger()
     {
         var request = NanoRequest() with { Debug = debug };
 
-        Assert.Equal(Runner.NanoClrExec(App, Rt, nanoFiles, []), Runner.Exec(request, App, Rt, agentPort: 40123));
-        Assert.Equal(Runner.Command(NanoRequest(), App, Rt), Runner.Command(request, App, Rt, agentPort: 40123));
+        Assert.Equal(Runner.NanoClrExec(App, Rt, nanoFiles, []), Runner.Exec(request, App, Rt, tokenPath: Token));
+        Assert.DoesNotContain("--debug", Runner.Command(request, App, Rt, tokenPath: Token));
     }
+
+    [Fact]
+    public void Exec_NanoClrWithDebugAndAnAgentPortButNoTokenPath_HasNoDebugger() =>
+        Assert.Equal(Runner.NanoClrExec(App, Rt, nanoFiles, []), Runner.Exec(NanoRequest() with { Debug = debug }, App, Rt, agentPort: 40123));
+
+    [Fact]
+    public void Exec_NanoClrWithAnAgentPortButNoDebug_HasNoDebugger() =>
+        Assert.Equal(Runner.NanoClrExec(App, Rt, nanoFiles, []), Runner.Exec(NanoRequest(), App, Rt, agentPort: 40123, tokenPath: Token));
+
+    [Fact]
+    public void Exec_NanoClrWithDebugAndNatives_IgnoresTheNatives() =>
+        Assert.Equal(Runner.Exec(NanoRequest() with { Debug = debug }, App, Rt, agentPort: 40123, tokenPath: Token),
+                     Runner.Exec(NanoRequest() with { Debug = debug, Natives = [Native("libx.so")] }, App, Rt, agentPort: 40123, tokenPath: Token));
+
+    [Fact]
+    public void NanoClrExec_EmptyOrNoRunnerOptions_IsTheDefaultCommand()
+    {
+        var plain = Runner.NanoClrExec(App, Rt, nanoFiles, []);
+
+        Assert.Equal(plain, Runner.NanoClrExec(App, Rt, nanoFiles, [], runnerOptions: null));
+        Assert.Equal(plain, Runner.NanoClrExec(App, Rt, nanoFiles, [], runnerOptions: []));
+    }
+
+    [Fact]
+    public void NanoClrExec_RunnerOptions_AreQuotedAndGoBeforeThePeFiles() =>
+        Assert.Equal($"exec env LD_LIBRARY_PATH='{Rt}/lib' '{Rt}/nanoFramework.nanoCLR.test' 'it'\\''s' 'a b' '$HOME' '{App}/mscorlib.pe' '{App}/App.pe'",
+                     Runner.NanoClrExec(App, Rt, [File("App.pe"), File("mscorlib.pe")], [], runnerOptions: ["it's", "a b", "$HOME"]));
+
+    [Fact]
+    public void NanoClrExec_RunnerOptionsWithNoPeFiles_EndWithoutATrailingArgument() =>
+        Assert.Equal($"exec env LD_LIBRARY_PATH='{Rt}/lib' '{Rt}/nanoFramework.nanoCLR.test' '--x' ",
+                     Runner.NanoClrExec(App, Rt, [File("data.txt")], [], runnerOptions: ["--x"]));
+
+    [Fact]
+    public void TokenPath_IsInTheAppsDebugFolderUnderTheRunsOwnName()
+    {
+        Assert.Equal(".qclr-debug", Runner.DebugFolder);
+        Assert.Equal("token-", Runner.TokenPrefix);
+        Assert.Equal($"{App}/.qclr-debug/token-0123abcd", Runner.TokenPath(App, "0123abcd"));
+        Assert.Equal("/tmp/it's/.qclr-debug/token-x", Runner.TokenPath("/tmp/it's", "x"));
+    }
+
+    [Fact]
+    public void AppRun_DebugRunsArguments_StillMatchTheApp()
+    {
+        var exe = $"{Rt}/{Runner.NanoClrRunner}";
+        string[] argv = [exe, .. debug.NanoClrOptions(40123, Token), $"{App}/mscorlib.pe", $"{App}/App.pe"];
+
+        Assert.True(new AppRun("4242", exe, App).Matches(exe, argv));
+    }
+
+    // The lines a debug adapter reads on qclr-run's stderr (tasks 0013 and 0014)
+
+    [Fact]
+    public void ReadyLine_Mono_IsUnchanged() =>
+        Assert.Equal("[qclr-run] debugger: 127.0.0.1:40123", Runner.ReadyLine(40123, "mono"));
+
+    [Fact]
+    public void ReadyLine_NanoClr_NamesTheRuntime() =>
+        Assert.Equal("[qclr-run] debugger: 127.0.0.1:40123 nanoclr", Runner.ReadyLine(40123, "nanoclr"));
+
+    [Theory]
+    [InlineData(1024)]
+    [InlineData(65535)]
+    public void ReadyLine_StartsWithTheReadyPrefixAndThePort(int port)
+    {
+        Assert.Equal($"{Runner.ReadyPrefix}127.0.0.1:{port}", Runner.ReadyLine(port, "mono"));
+        Assert.Equal($"{Runner.ReadyPrefix}127.0.0.1:{port} nanoclr", Runner.ReadyLine(port, "nanoclr"));
+    }
+
+    [Fact]
+    public void SymbolsPrefix_IsTheLineAdaptersRead() => Assert.Equal("[qclr-run] symbols: ", Runner.SymbolsPrefix);
+
+    private static DeployFile Local(string relative, string local) => new(relative, local, 1, new string('0', 64));
+
+    [Fact]
+    public void SymbolsLines_OneLinePerFolderOfThePeFiles_InOrderOfFirstAppearance()
+    {
+        using var temp = new TempFolder();
+
+        var lines = Runner.SymbolsLines([Local("mscorlib.pe", temp.Combine("corlib", "mscorlib.pe")), Local("App.pe", temp.Combine("app", "App.pe")),
+                                         Local("Lib.pe", temp.Combine("corlib", "Lib.pe"))]);
+
+        Assert.Equal([$"[qclr-run] symbols: {temp.Combine("corlib")}", $"[qclr-run] symbols: {temp.Combine("app")}"], lines);
+    }
+
+    [Fact]
+    public void SymbolsLines_FoldersDifferingOnlyInCase_AreOneLine_TheFirstSpelling()
+    {
+        using var temp = new TempFolder();
+
+        var lines = Runner.SymbolsLines([Local("App.pe", temp.Combine("Bin", "App.pe")), Local("Lib.pe", temp.Combine("BIN", "Lib.pe")),
+                                         Local("App.pe", temp.Combine("Bin", "App.pe"))]);
+
+        Assert.Equal([$"[qclr-run] symbols: {temp.Combine("Bin")}"], lines);
+    }
+
+    [Fact]
+    public void SymbolsLines_OnlyPeFilesCount_InAnyCase()
+    {
+        using var temp = new TempFolder();
+
+        var lines = Runner.SymbolsLines([Local("App.pdbx", temp.Combine("pdbx", "App.pdbx")), Local("App.pdb", temp.Combine("pdb", "App.pdb")),
+                                         Local("data.txt", temp.Combine("data", "data.txt")), Local("App.dll", temp.Combine("dll", "App.dll")),
+                                         Local("pe", temp.Combine("bare", "pe")), Local("Other.PE", temp.Combine("upper", "Other.PE"))]);
+
+        Assert.Equal([$"[qclr-run] symbols: {temp.Combine("upper")}"], lines);
+    }
+
+    [Fact]
+    public void SymbolsLines_UseTheLocalFolderNotTheDeployPath()
+    {
+        using var temp = new TempFolder();
+
+        var lines = Runner.SymbolsLines([Local("sub/deep/App.pe", temp.Combine("obj", "App.pe"))]);
+
+        Assert.Equal([$"[qclr-run] symbols: {temp.Combine("obj")}"], lines);
+    }
+
+    [Fact]
+    public void SymbolsLines_RelativeLocalPath_IsMadeFull() =>
+        Assert.Equal([Runner.SymbolsPrefix + System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), "obj")],
+                     Runner.SymbolsLines([Local("App.pe", System.IO.Path.Combine("obj", "App.pe"))]));
+
+    [Fact]
+    public void SymbolsLines_NoPeFiles_IsEmpty()
+    {
+        Assert.Empty(Runner.SymbolsLines([]));
+        Assert.Empty(Runner.SymbolsLines([Local("App.pdbx", "C:/obj/App.pdbx")]));
+    }
+
+    private const string NoDebuggerBuild =
+        "this nanoCLR build has no debugger (NANO_POSIX_ENABLE_DEBUGGER): set QClrDebugInterpreterBuild (or --debug-interpreter) to a debugger build, such as posix-qnx-{arch}-ipc-dbgon";
+
+    [Theory]
+    [InlineData("error: unexpected argument '--debug-listen' (expected a .pe file)")]
+    [InlineData("error: unexpected argument '--debug-listen' (expected a .pe file)\r")]
+    [InlineData("error: unexpected argument '--debug-listen'")]
+    public void RejectedDebugOption_DebugListen_IsABuildWithoutTheDebugger(string line) =>
+        Assert.Equal(NoDebuggerBuild, Runner.RejectedDebugOption(line));
+
+    [Theory]
+    [InlineData("--debug-attach-timeout")]
+    [InlineData("--debug-token-file")]
+    [InlineData("--debug-some-new-option")]
+    public void RejectedDebugOption_OtherDebugOption_IsAnOldDebuggerBuild(string option) =>
+        Assert.Equal($"this nanoCLR debugger build predates {option}: rebuild it (QClrDebugInterpreterBuild, or --debug-interpreter)",
+                     Runner.RejectedDebugOption($"error: unexpected argument '{option}' (expected a .pe file)"));
+
+    [Theory]
+    [InlineData("error: unexpected argument 'x' (expected a .pe file)")]
+    [InlineData("error: unexpected argument '--verbose' (expected a .pe file)")]
+    [InlineData("error: unexpected argument '--debug' (expected a .pe file)")]
+    [InlineData("error: unexpected argument '--debug-' (expected a .pe file)")]
+    [InlineData("error: unexpected argument '--debug-Listen' (expected a .pe file)")]
+    [InlineData("error: unexpected argument '--wait-for-debugger' (expected a .pe file)")]
+    [InlineData(" error: unexpected argument '--debug-listen'")]
+    [InlineData("my program: error: unexpected argument '--debug-listen'")]
+    [InlineData("Error: unexpected argument '--debug-listen'")]
+    [InlineData("error: unexpected argument --debug-listen")]
+    [InlineData("Debugger listening on 127.0.0.1:40123 (token required)")]
+    [InlineData("")]
+    public void RejectedDebugOption_AnyOtherLine_IsNull(string line) =>
+        Assert.Null(Runner.RejectedDebugOption(line));
+
+    [Theory]
+    [InlineData("Debugger listening on 127.0.0.1:40123 (token required)")]
+    [InlineData("Debugger listening on 127.0.0.1:40123 (token required)\r")]
+    [InlineData("Debugger listening on 127.0.0.1:1")]
+    public void IsListeningLine_TheRunnersTcpLine_IsTrue(string line) =>
+        Assert.True(Runner.IsListeningLine(line));
+
+    [Theory]
+    [InlineData("Debugger listening on /tmp/nanoclr.sock")]
+    [InlineData("Debugger listening on 0.0.0.0:40123")]
+    [InlineData("Debugger listening on 127.0.0.10:40123")]
+    [InlineData("debugger listening on 127.0.0.1:40123")]
+    [InlineData(" Debugger listening on 127.0.0.1:40123")]
+    [InlineData("Debugger connected.")]
+    [InlineData("[qclr-run] debugger: 127.0.0.1:40123 nanoclr")]
+    [InlineData("")]
+    public void IsListeningLine_AnyOtherLine_IsFalse(string line) =>
+        Assert.False(Runner.IsListeningLine(line));
 
     [Theory]
     [InlineData("mono")]
@@ -342,6 +567,7 @@ public sealed class RunnerTests
 
         Assert.Equal(Runner.StartScript(request, app, rt), script);
         Assert.DoesNotContain("debugger-agent", script);
+        Assert.DoesNotContain("--debug", script);
     }
 
     [Fact]

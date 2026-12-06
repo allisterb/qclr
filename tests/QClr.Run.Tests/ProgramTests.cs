@@ -486,16 +486,358 @@ public sealed class ProgramTests : IDisposable
 
     // --debug, --debug-timeout and --stop-on-stdin (task 0013)
 
-    [Fact]
-    public async Task Run_DebugWithNanoClr_IsQclr1043BeforeConnecting()
+    // --debug on nanoCLR (task 0014): a token file, and optionally a debugger build whose native contracts match
+
+    private const string Contracts =
+        "{ \"nativeAssemblies\": [ { \"contractHash\": \"0x272B0DC7\", \"name\": \"mscorlib\", \"variant\": \"reflection\" }, " +
+        "{ \"contractHash\": \"0x155FDD52\", \"name\": \"QClr.Qnx\" } ], \"schemaVersion\": 1 }";
+
+    private string Token(string content = "0123456789abcdef") => temp.File("token", content);
+
+    // The run build (Interpreter()) with its native_assemblies.json, or without one for null
+    private string InterpreterWithContracts(string? contracts)
+    {
+        var pattern = Interpreter();
+        if (contracts is not null) temp.File(Path.Combine("nanoclr-x86_64", NativeContracts.FileName), contracts);
+        return pattern;
+    }
+
+    // A debugger build beside it, with its native_assemblies.json (none for null)
+    private string DebugInterpreter(string? contracts, bool withRunner = true)
+    {
+        if (withRunner) temp.File(Path.Combine("nanoclr-dbg-x86_64", "bin", Runner.NanoClrRunner), "debug runner");
+        temp.File(Path.Combine("nanoclr-dbg-x86_64", "lib", "nanoFramework.nanoCLR.so"), "debug library");
+        if (contracts is not null) temp.File(Path.Combine("nanoclr-dbg-x86_64", NativeContracts.FileName), contracts);
+        return temp.Combine("nanoclr-dbg-{arch}");
+    }
+
+    private async Task<(int Code, string Error)> RunNanoClr(params string[] extra)
     {
         AddTarget("pi", isDefault: true);
+        var (code, _, error) = await RunTool(["run", "--runtime", "nanoclr", "--app-name", "App", .. extra, AppFile()]);
+        return (code, error);
+    }
 
-        var (code, _, error) = await RunTool("run", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), "--debug", "0", AppFile());
+    [Fact]
+    public async Task Run_DebugWithNanoClrWithoutATokenFile_IsQclr1043BeforeConnecting()
+    {
+        var (code, error) = await RunNanoClr("--interpreter", Interpreter(), "--debug", "0");
 
         Assert.Equal(125, code);
-        Assert.Equal("qclr-run : error QCLR1043: --debug is for Mono apps: nanoCLR is debugged with the nanoFramework extension", error.Trim());
+        Assert.Equal("qclr-run : error QCLR1043: --debug on nanoCLR needs --debug-token-file: its debugger takes only a client with that token", error.Trim());
     }
+
+    [Fact]
+    public async Task Run_DebugWithNanoClrAndATokenFile_GoesOnToConnect()
+    {
+        var (_, error) = await RunNanoClr("--interpreter", Interpreter(), "--debug", "0", "--debug-token-file", Token());
+
+        Assert.Contains("has no key in", error);
+    }
+
+    [Fact]
+    public async Task Run_DebugWithNanoClrOnAFreePortWithATimeout_GoesOnToConnect()
+    {
+        var (_, error) = await RunNanoClr("--interpreter", Interpreter(), "--debug", DebugOptions.FreeLocalPort().ToString(CultureInfo.InvariantCulture),
+                                          "--debug-timeout", "1", "--debug-token-file", Token(new string('f', 64) + "\r\n"));
+
+        Assert.Contains("has no key in", error);
+    }
+
+    [Fact]
+    public async Task Run_DebugWithNanoClrOnABusyPort_IsQclr1051WithoutConnecting()
+    {
+        var holder = new TcpListener(IPAddress.Loopback, 0);
+        holder.Start();
+        try
+        {
+            var port = ((IPEndPoint)holder.LocalEndpoint).Port;
+
+            var (code, error) = await RunNanoClr("--interpreter", Interpreter(), "--debug", port.ToString(CultureInfo.InvariantCulture), "--debug-token-file", Token());
+
+            Assert.Equal(125, code);
+            Assert.StartsWith($"qclr-run : error QCLR1051: --debug {port}: 127.0.0.1:{port} is in use (", error);
+            Assert.DoesNotContain("has no key", error);
+        }
+        finally { holder.Stop(); }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public async Task Run_DebugWithNanoClrAndAnEmptyToken_IsQclr1043(string content)
+    {
+        var token = Token(content);
+
+        var (code, error) = await RunNanoClr("--interpreter", Interpreter(), "--debug", "0", "--debug-token-file", token);
+
+        Assert.Equal(125, code);
+        Assert.Equal($"qclr-run : error QCLR1043: --debug-token-file {token}: the token must be 1 to 64 bytes", error.Trim());
+    }
+
+    [Fact]
+    public async Task Run_DebugWithNanoClrAndA65ByteToken_IsQclr1043()
+    {
+        var token = Token(new string('f', 65));
+
+        var (_, error) = await RunNanoClr("--interpreter", Interpreter(), "--debug", "0", "--debug-token-file", token);
+
+        Assert.Equal($"qclr-run : error QCLR1043: --debug-token-file {token}: the token must be 1 to 64 bytes", error.Trim());
+    }
+
+    [Fact]
+    public async Task Run_DebugWithNanoClrAndAMissingTokenFile_IsQclr1043NamingIt()
+    {
+        var missing = temp.Combine("no-token");
+
+        var (code, error) = await RunNanoClr("--interpreter", Interpreter(), "--debug", "0", "--debug-token-file", missing);
+
+        Assert.Equal(125, code);
+        Assert.StartsWith($"qclr-run : error QCLR1043: --debug-token-file {missing}: ", error);
+        Assert.DoesNotContain("has no key", error);
+    }
+
+    [Fact]
+    public async Task Run_DebugWithNanoClrBadPortAndNoToken_ReportsThePort()
+    {
+        var (_, error) = await RunNanoClr("--interpreter", Interpreter(), "--debug", "1");
+
+        Assert.StartsWith("qclr-run : error QCLR1043: --debug '1' must be 0", error);
+    }
+
+    [Theory]
+    [InlineData("--debug-token-file")]
+    [InlineData("--debug-interpreter")]
+    public async Task Run_NanoClrDebugOptionWithoutDebug_IsQclr1043(string option)
+    {
+        var (code, error) = await RunNanoClr("--interpreter", Interpreter(), option, option == "--debug-token-file" ? Token() : DebugInterpreter(Contracts));
+
+        Assert.Equal(125, code);
+        Assert.Equal("qclr-run : error QCLR1043: --debug-token-file and --debug-interpreter need --debug", error.Trim());
+    }
+
+    [Fact]
+    public async Task Run_DebugInterpreterWithoutATokenFile_IsTheNeedsATokenError()
+    {
+        var (_, error) = await RunNanoClr("--interpreter", InterpreterWithContracts(Contracts), "--debug", "0", "--debug-interpreter", DebugInterpreter(Contracts));
+
+        Assert.StartsWith("qclr-run : error QCLR1043: --debug on nanoCLR needs --debug-token-file", error);
+    }
+
+    [Theory]
+    [InlineData("--debug-token-file")]
+    [InlineData("--debug-interpreter")]
+    public async Task Run_NanoClrDebugOptionOnMono_IsQclr1043(string option)
+    {
+        var (code, error) = await RunMono("--debug", "0", option, option == "--debug-token-file" ? Token() : DebugInterpreter(Contracts));
+
+        Assert.Equal(125, code);
+        Assert.Equal("qclr-run : error QCLR1043: --debug-token-file and --debug-interpreter are for nanoCLR apps: Mono's debugger agent takes neither", error.Trim());
+    }
+
+    [Fact]
+    public async Task Run_DebugTokenFileOnMonoWithoutDebug_IsTheNeedsDebugError()
+    {
+        var (_, error) = await RunMono("--debug-token-file", Token());
+
+        Assert.Equal("qclr-run : error QCLR1043: --debug-token-file and --debug-interpreter need --debug", error.Trim());
+    }
+
+    [Fact]
+    public async Task Run_DebugWithoutADebugInterpreter_UsesTheInterpreterWithoutAContractCheck()
+    {
+        // no native_assemblies.json anywhere: nothing is compared without --debug-interpreter
+        var (_, error) = await RunNanoClr("--interpreter", InterpreterWithContracts(null), "--debug", "0", "--debug-token-file", Token());
+
+        Assert.Contains("has no key in", error);
+    }
+
+    [Fact]
+    public async Task Run_DebugInterpreterWithTheSameContracts_GoesOnToConnect()
+    {
+        var (_, error) = await RunNanoClr("--interpreter", InterpreterWithContracts(Contracts), "--debug", "0", "--debug-token-file", Token(),
+                                          "--debug-interpreter", DebugInterpreter(Contracts.Replace("0x155FDD52", "0x155fdd52")));
+
+        Assert.Contains("has no key in", error);
+    }
+
+    [Fact]
+    public async Task Run_DebugInterpreterWithOtherContracts_IsQclr1053NamingTheAssemblyAndTheExpandedFolders()
+    {
+        var (code, error) = await RunNanoClr("--interpreter", InterpreterWithContracts(Contracts), "--debug", "0", "--debug-token-file", Token(),
+                                             "--debug-interpreter", DebugInterpreter(Contracts.Replace("0x155FDD52", "0x155FDD53")));
+
+        Assert.Equal(125, code);
+        Assert.Equal($"qclr-run : error QCLR1053: the debugger build {temp.Combine("nanoclr-dbg-x86_64")} implements other native contracts than " +
+                     $"{temp.Combine("nanoclr-x86_64")} (QClr.Qnx), the build the app runs on without the debugger: build both from the " +
+                     "same nf-interpreter revision (QClrDebugInterpreterBuild)", error.Trim());
+    }
+
+    [Fact]
+    public async Task Run_DebugInterpreterWithAnExtraAssembly_IsQclr1053()
+    {
+        var extra = Contracts.Replace("} ],", "}, { \"contractHash\": \"0x23330048\", \"name\": \"System.Device.Gpio\" } ],");
+        Assert.NotEqual(Contracts, extra);
+
+        var (_, error) = await RunNanoClr("--interpreter", InterpreterWithContracts(Contracts), "--debug", "0", "--debug-token-file", Token(),
+                                          "--debug-interpreter", DebugInterpreter(extra));
+
+        Assert.StartsWith("qclr-run : error QCLR1053: ", error);
+        Assert.Contains("(System.Device.Gpio)", error);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task Run_DebugInterpreterWithAMissingContractsFile_IsQclr1053(bool runHasIt, bool debugHasIt)
+    {
+        var (code, error) = await RunNanoClr("--interpreter", InterpreterWithContracts(runHasIt ? Contracts : null), "--debug", "0", "--debug-token-file", Token(),
+                                             "--debug-interpreter", DebugInterpreter(debugHasIt ? Contracts : null));
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1053: can't check the debugger build's native contracts: ", error);
+        Assert.Contains(Path.Combine(runHasIt ? temp.Combine("nanoclr-dbg-x86_64") : temp.Combine("nanoclr-x86_64"), NativeContracts.FileName), error);
+    }
+
+    [Fact]
+    public async Task Run_DebugInterpreterWithAMalformedContractsFile_IsQclr1053()
+    {
+        var (_, error) = await RunNanoClr("--interpreter", InterpreterWithContracts(Contracts), "--debug", "0", "--debug-token-file", Token(),
+                                          "--debug-interpreter", DebugInterpreter("{ \"nativeAssemblies\": "));
+
+        Assert.StartsWith($"qclr-run : error QCLR1053: can't check the debugger build's native contracts: {Path.Combine(temp.Combine("nanoclr-dbg-x86_64"), NativeContracts.FileName)}: ", error);
+    }
+
+    [Fact]
+    public async Task Run_DebugInterpreterMissingTheRunner_IsQclr1042NamingItsSetting()
+    {
+        var pattern = DebugInterpreter(Contracts, withRunner: false);
+
+        var (code, error) = await RunNanoClr("--interpreter", InterpreterWithContracts(Contracts), "--debug", "0", "--debug-token-file", Token(),
+                                             "--debug-interpreter", pattern);
+
+        Assert.Equal(125, code);
+        Assert.Equal($"qclr-run : error QCLR1042: no posix nanoCLR build at {temp.Combine("nanoclr-dbg-x86_64")} (QClrDebugInterpreterBuild '{pattern}'): " +
+                     $"it needs bin/{Runner.NanoClrRunner} and lib/nanoFramework.nanoCLR.so", error.Trim());
+    }
+
+    [Fact]
+    public async Task Run_InterpreterMissing_StillNamesQClrInterpreterBuild()
+    {
+        var pattern = temp.Combine("build-{arch}");
+
+        var (_, error) = await RunNanoClr("--interpreter", pattern);
+
+        Assert.Contains($"(QClrInterpreterBuild '{pattern}')", error);
+    }
+
+    [Fact]
+    public async Task Run_DebugInterpreterWithoutAnInterpreter_IsQclr1042()
+    {
+        var (code, error) = await RunNanoClr("--debug", "0", "--debug-token-file", Token(), "--debug-interpreter", DebugInterpreter(Contracts));
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1042: no nanoCLR interpreter", error);
+    }
+
+    [Fact]
+    public async Task DeploySet_FileInTheDebugFolder_IsRefused()
+    {
+        var error = await RunWithFiles(AppFile(), temp.File("x", "content") + "|.qclr-debug/token");
+
+        Assert.StartsWith("qclr-run : error: the deploy set has .qclr-debug/token (", error);
+    }
+
+    [Fact]
+    public void DebugOptionNames_AreTheFourRunOnlyOptions() =>
+        Assert.Equal(["--debug", "--debug-timeout", "--debug-token-file", "--debug-interpreter"], Program.DebugOptionNames);
+
+    // Program.Debug directly: which combinations pass, and which error comes first
+
+    private static DebugOptions? Debug(string runtime, params string[] args) => Program.Debug(Arguments.Parse(args), runtime);
+
+    private static string DebugError(string runtime, params string[] args)
+    {
+        var e = Assert.Throws<ToolException>(() => Debug(runtime, args));
+        Assert.Equal("QCLR1043", e.Code);
+        return e.Message;
+    }
+
+    private const string NeedsDebug = "--debug-token-file and --debug-interpreter need --debug";
+
+    private const string NanoClrOnly = "--debug-token-file and --debug-interpreter are for nanoCLR apps: Mono's debugger agent takes neither";
+
+    private const string NeedsToken = "--debug on nanoCLR needs --debug-token-file: its debugger takes only a client with that token";
+
+    [Theory]
+    [InlineData("mono")]
+    [InlineData("nanoclr")]
+    public void Debug_NoDebugOptions_IsNull(string runtime) => Assert.Null(Debug(runtime, "--interpreter", "x"));
+
+    [Fact]
+    public void Debug_MonoWithDebug_HasNoTokenFile() =>
+        Assert.Equal(new DebugOptions(5555, 7), Debug("mono", "--debug", "5555", "--debug-timeout", "7"));
+
+    [Fact]
+    public void Debug_NanoClrWithDebugAndAToken_HasTheTokensFullPath()
+    {
+        var token = Token();
+
+        Assert.Equal(new DebugOptions(5555, 7, Path.GetFullPath(token)), Debug("nanoclr", "--debug", "5555", "--debug-timeout", "7", "--debug-token-file", token));
+    }
+
+    [Fact]
+    public void Debug_NanoClrWithDebugATokenAndADebugInterpreter_IsAccepted_TheBuildIsCheckedLater() =>
+        Assert.Equal(Path.GetFullPath(Token()), Debug("nanoclr", "--debug", "0", "--debug-token-file", Token(), "--debug-interpreter", temp.Combine("absent"))!.TokenFile);
+
+    [Theory]
+    [InlineData("mono", "--debug-token-file")]
+    [InlineData("mono", "--debug-interpreter")]
+    [InlineData("nanoclr", "--debug-token-file")]
+    [InlineData("nanoclr", "--debug-interpreter")]
+    public void Debug_TokenOrInterpreterWithoutDebug_NeedsDebug(string runtime, string option) =>
+        Assert.Equal(NeedsDebug, DebugError(runtime, option, temp.Combine("absent")));
+
+    [Theory]
+    [InlineData("--debug-token-file")]
+    [InlineData("--debug-interpreter")]
+    public void Debug_TokenOrInterpreterOnMonoWithDebug_IsNanoClrOnly(string option) =>
+        Assert.Equal(NanoClrOnly, DebugError("mono", "--debug", "0", option, Token()));
+
+    [Fact]
+    public void Debug_NanoClrWithDebugAlone_NeedsAToken() => Assert.Equal(NeedsToken, DebugError("nanoclr", "--debug", "0"));
+
+    [Fact]
+    public void Debug_NanoClrWithDebugAndOnlyADebugInterpreter_NeedsAToken() =>
+        Assert.Equal(NeedsToken, DebugError("nanoclr", "--debug", "0", "--debug-interpreter", temp.Combine("absent")));
+
+    [Fact]
+    public void Debug_NanoClrWithAnOverlongToken_IsTheTokensError()
+    {
+        var token = Token(new string('f', 65));
+
+        Assert.Equal($"--debug-token-file {token}: the token must be 1 to 64 bytes", DebugError("nanoclr", "--debug", "0", "--debug-token-file", token));
+    }
+
+    [Fact]
+    public void Debug_NanoClrWithAnEmptyTokenPath_IsQclr1043() =>
+        Assert.StartsWith("--debug-token-file : ", DebugError("nanoclr", "--debug", "0", "--debug-token-file", ""));
+
+    [Theory]
+    [InlineData("mono")]
+    [InlineData("nanoclr")]
+    public void Debug_BadPort_IsReportedBeforeTheTokenRules(string runtime) =>
+        Assert.StartsWith("--debug '1' must be 0", DebugError(runtime, "--debug", "1", "--debug-token-file", temp.Combine("absent")));
+
+    [Fact]
+    public void Debug_TimeoutWithoutDebug_IsReportedBeforeTheTokenRules() =>
+        Assert.Equal("--debug-timeout needs --debug", DebugError("nanoclr", "--debug-timeout", "5", "--debug-token-file", Token()));
+
+    [Fact]
+    public void Debug_MissingTokenFileWithoutDebug_IsNotRead() =>
+        Assert.Equal(NeedsDebug, DebugError("nanoclr", "--debug-token-file", temp.Combine("absent")));
 
     [Theory]
     [InlineData("--debug", "1023")]
@@ -573,6 +915,8 @@ public sealed class ProgramTests : IDisposable
     [Theory]
     [InlineData("--debug", "0")]
     [InlineData("--debug-timeout", "30")]
+    [InlineData("--debug-token-file", "token")]
+    [InlineData("--debug-interpreter", "C:/build")]
     public async Task Deploy_DebugOption_IsQclr1043(string option, string value)
     {
         AddTarget("pi", isDefault: true);
@@ -634,9 +978,35 @@ public sealed class ProgramTests : IDisposable
     {
         AddTarget("pi", isDefault: true);
 
-        var (_, _, error) = await RunTool("deploy", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), "--debug", "0", AppFile());
+        var (code, _, error) = await RunTool("deploy", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), "--debug", "0",
+                                             "--debug-token-file", Token(), "--debug-interpreter", DebugInterpreter(Contracts), AppFile());
 
-        Assert.StartsWith("qclr-run : error QCLR1043: --debug is for run, not deploy", error);
+        Assert.Equal(125, code);
+        Assert.Equal("qclr-run : error QCLR1043: --debug is for run, not deploy: run.sh never starts under the debugger", error.Trim());
+    }
+
+    [Theory]
+    [InlineData("--debug-token-file")]
+    [InlineData("--debug-interpreter")]
+    public async Task Deploy_NanoClrDebugOptionAlone_IsTheRunOnlyErrorNamingIt(string option)
+    {
+        AddTarget("pi", isDefault: true);
+
+        // a missing token file or build isn't read: the option itself is refused
+        var (code, _, error) = await RunTool("deploy", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), option, temp.Combine("absent"), AppFile());
+
+        Assert.Equal(125, code);
+        Assert.Equal($"qclr-run : error QCLR1043: {option} is for run, not deploy: run.sh never starts under the debugger", error.Trim());
+    }
+
+    [Fact]
+    public async Task Deploy_FileInTheDebugFolder_IsRefusedToo()
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (_, _, error) = await RunTool("deploy", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), AppFile(), temp.File("x", "") + "|.qclr-debug/x");
+
+        Assert.Contains("the deploy set has .qclr-debug/x (", error);
     }
 
     [Fact]
@@ -697,9 +1067,15 @@ public sealed class ProgramTests : IDisposable
         // the usage text wraps, so it is compared with its whitespace collapsed
         var text = string.Join(' ', output.Split((char[])[' ', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
 
-        Assert.Contains("[--debug PORT [--debug-timeout SECONDS]] (Mono only) [--stop-on-stdin]", text);
-        Assert.Contains("\"[qclr-run] debugger: 127.0.0.1:PORT\" says the forward is open and the program is starting; the agent " +
+        Assert.Contains("[--debug PORT [--debug-timeout SECONDS] [--debug-token-file FILE [--debug-interpreter DIR]] (nanoCLR)] [--stop-on-stdin]", text);
+        Assert.Contains("Mono runs under its soft-debugger agent: the line " +
+                        "\"[qclr-run] debugger: 127.0.0.1:PORT\" says the forward is open and the program is starting; the agent " +
                         "listens a moment later, so a debugger retries its handshake for a few seconds.", text);
+        Assert.Contains("the content of --debug-token-file (1 to 64 bytes, uploaded to <app>/.qclr-debug/token-<id> for the run)", text);
+        Assert.Contains("\"[qclr-run] symbols: DIR\" lines name the local folders of the .pe files (their .pdbx and .pdb), then " +
+                        "\"[qclr-run] debugger: 127.0.0.1:PORT nanoclr\" says the runner listens.", text);
+        Assert.Contains("its native_assemblies.json must match --interpreter's (QCLR1053)", text);
+        Assert.DoesNotContain("(Mono only) [--stop-on-stdin]", text);
         Assert.Contains("--stop-on-stdin: a \"stop\" line, or the end of redirected stdin without one, stops the run as Ctrl+C does.", text);
     }
 

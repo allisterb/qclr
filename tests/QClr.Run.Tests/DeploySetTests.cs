@@ -114,6 +114,36 @@ public sealed class DeploySetTests
         Assert.Equal([app, other], Program.DeploySet([app, other, app]));
     }
 
+    // The token folder of a nanoCLR debug run (task 0014)
+
+    [Theory]
+    [InlineData(".qclr-debug/token")]
+    [InlineData(".qclr-debug/x")]
+    [InlineData(".QCLR-Debug/x")]
+    [InlineData(".qclr-debug/sub/x")]
+    [InlineData(".qclr-debug")]
+    [InlineData(".QCLR-DEBUG")]
+    public void FileInTheDebugFolder_IsRefused(string name)
+    {
+        var e = Assert.Throws<ToolException>(() => Program.DeploySet([File("App.pe", "C:/obj/App.pe", shaA), File(name, "C:/obj/x", shaB)]));
+
+        Assert.Equal($"the deploy set has {name} (C:/obj/x), a name qclr-run keeps for its own file in the app folder", e.Message);
+    }
+
+    [Theory]
+    [InlineData(".qclr-debugx")]
+    [InlineData(".qclr-debugx/token")]
+    [InlineData(".qclr-debug.txt")]
+    [InlineData("sub/.qclr-debug/token")]
+    [InlineData("qclr-debug/token")]
+    public void DebugFolderLookalike_IsKept(string relative)
+    {
+        var app = File("App.pe", "C:/obj/App.pe", shaA);
+        var other = File(relative, "C:/obj/x", shaB);
+
+        Assert.Equal([app, other], Program.DeploySet([app, other, app]));
+    }
+
     [Fact]
     public void ReservedNameListedTwice_IsStillRefused() =>
         Assert.Throws<ToolException>(() => Program.DeploySet([File("run.sh", "C:/x", shaA), File("run.sh", "C:/x", shaA)]));

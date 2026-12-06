@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Renci.SshNet;
@@ -13,7 +14,8 @@ using Renci.SshNet.Common;
 /// <summary>
 /// What to run: the app's files, the runtime's files, and how (task 0011, "Running"). <see cref="Natives"/> are the
 /// Mono app's native libraries for the target's architecture (task 0012); their files are also in <see cref="AppFiles"/>.
-/// <see cref="Debug"/> starts a Mono program under the soft-debugger agent (task 0013).
+/// <see cref="Debug"/> starts the program held for a debugger: Mono under its soft-debugger agent (task 0013), nanoCLR
+/// under its wire-protocol debugger with a token (task 0014).
 /// </summary>
 public sealed record RunRequest(string Runtime, string AppName, string Arch, IReadOnlyList<DeployFile> AppFiles,
                                 IReadOnlyList<DeployFile> RuntimeFiles, IReadOnlyList<KeyValuePair<string, string>> Environment,
@@ -25,7 +27,7 @@ public sealed record RunRequest(string Runtime, string AppName, string Arch, IRe
 /// A stop before the program starts cancels the run (the lock is released); after, it sends SIGTERM, then SIGKILL by
 /// PID; a second one kills at once. One instance runs one program.
 /// </summary>
-public sealed class Runner
+public sealed partial class Runner
 {
     #region Constructors
     public Runner(TargetSession session, Action<string> log)
@@ -37,17 +39,29 @@ public sealed class Runner
 
     #region Methods
     /// <summary>The run's command line: into the app folder, the PID line, then <see cref="Exec"/>.</summary>
-    public static string Command(RunRequest request, string app, string runtime, int? agentPort = null) =>
-        $"cd {RemoteShell.Quote(app)} && echo QCLRPID=$$ && {Exec(request, app, runtime, agentPort)}";
+    public static string Command(RunRequest request, string app, string runtime, int? agentPort = null, string? tokenPath = null) =>
+        $"cd {RemoteShell.Quote(app)} && echo QCLRPID=$$ && {Exec(request, app, runtime, agentPort, tokenPath)}";
 
     /// <summary>
-    /// Execs the program on its runtime: <see cref="NanoClrExec"/> or <see cref="MonoExec"/>, the latter under the
-    /// debugger agent on <paramref name="agentPort"/> when the request has <see cref="RunRequest.Debug"/>.
+    /// Execs the program on its runtime: <see cref="NanoClrExec"/> or <see cref="MonoExec"/>, under the debugger on
+    /// <paramref name="agentPort"/> when the request has <see cref="RunRequest.Debug"/>; nanoCLR's also needs the
+    /// run's <paramref name="tokenPath"/> (<see cref="TokenPath"/>).
     /// </summary>
-    public static string Exec(RunRequest request, string app, string runtime, int? agentPort = null) =>
-        request.Runtime == "mono" ? MonoExec(app, runtime, request.AppName, request.Environment, request.ProgramArguments, request.Natives is { Count: > 0 },
-                                             request.Debug is { } d && agentPort is { } p ? d.AgentOptions(p) : null)
-                                  : NanoClrExec(app, runtime, request.AppFiles, request.Environment);
+    public static string Exec(RunRequest request, string app, string runtime, int? agentPort = null, string? tokenPath = null)
+    {
+        var debug = request.Debug is { } d && agentPort is { } p ? (Options: d, Port: p) : ((DebugOptions Options, int Port)?)null;
+        return request.Runtime == "mono"
+            ? MonoExec(app, runtime, request.AppName, request.Environment, request.ProgramArguments, request.Natives is { Count: > 0 },
+                       debug is { } m ? m.Options.AgentOptions(m.Port) : null)
+            : NanoClrExec(app, runtime, request.AppFiles, request.Environment,
+                          debug is { } n && tokenPath is not null ? n.Options.NanoClrOptions(n.Port, tokenPath) : null);
+    }
+
+    /// <summary>
+    /// Where a nanoCLR debug run's token goes in the app folder (task 0014): a folder only the user can open, under a
+    /// name of the run's own (<paramref name="id"/>), so one run's cleanup never removes another's.
+    /// </summary>
+    public static string TokenPath(string app, string id) => RemoteShell.Join(app, DebugFolder, TokenPrefix + id);
 
     /// <summary>The program a runtime folder starts, relative to it.</summary>
     public static string ProgramOf(string runtime) => runtime == "mono" ? MonoRunner : NanoClrRunner;
@@ -79,16 +93,50 @@ public sealed class Runner
                $"{RemoteShell.Quote(RemoteShell.Join(app, appName + ".dll"))}{string.Concat(arguments.Select(a => " " + RemoteShell.Quote(a)))}";
     }
 
-    /// <summary>Execs the runner by absolute path with every <c>.pe</c>, mscorlib first.</summary>
-    public static string NanoClrExec(string app, string runtime, IEnumerable<DeployFile> appFiles, IEnumerable<KeyValuePair<string, string>> environment)
+    /// <summary>
+    /// Execs the runner by absolute path with every <c>.pe</c>, mscorlib first; <paramref name="runnerOptions"/> (the
+    /// debugger's, task 0014) go before them.
+    /// </summary>
+    public static string NanoClrExec(string app, string runtime, IEnumerable<DeployFile> appFiles, IEnumerable<KeyValuePair<string, string>> environment,
+                                     IEnumerable<string>? runnerOptions = null)
     {
         var pes = appFiles.Where(f => f.Relative.EndsWith(".pe", StringComparison.OrdinalIgnoreCase))
                           .OrderBy(f => f.Relative.Equals("mscorlib.pe", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
                           .Select(f => RemoteShell.Join(app, f.Relative));
         var env = WithSearchPaths(environment, ("LD_LIBRARY_PATH", RemoteShell.Join(runtime, "lib"), null))
                   .Select(e => $"{e.Key}={RemoteShell.Quote(e.Value)}");
-        return $"exec env {string.Join(' ', env)} {RemoteShell.Quote(RemoteShell.Join(runtime, NanoClrRunner))} {RemoteShell.QuoteAll(pes)}";
+        return $"exec env {string.Join(' ', env)} {RemoteShell.Quote(RemoteShell.Join(runtime, NanoClrRunner))} " +
+               string.Concat((runnerOptions ?? []).Select(o => RemoteShell.Quote(o) + " ")) + RemoteShell.QuoteAll(pes);
     }
+
+    /// <summary>
+    /// The line that tells a debug adapter it can attach (task 0013): <c>[qclr-run] debugger: 127.0.0.1:PORT</c>, with
+    /// <c> nanoclr</c> after it for the nanoCLR debugger (task 0014), so an adapter picks its backend.
+    /// </summary>
+    public static string ReadyLine(int port, string runtime) => $"{ReadyPrefix}127.0.0.1:{port}{(runtime == "nanoclr" ? " nanoclr" : "")}";
+
+    /// <summary>
+    /// <c>[qclr-run] symbols: DIR</c> for each local folder the deploy set's <c>.pe</c> files come from, in order of first
+    /// appearance: where a nanoCLR debug adapter finds their <c>.pdbx</c> and <c>.pdb</c> (task 0014).
+    /// </summary>
+    public static IReadOnlyList<string> SymbolsLines(IEnumerable<DeployFile> appFiles) =>
+        appFiles.Where(f => f.Relative.EndsWith(".pe", StringComparison.OrdinalIgnoreCase))
+                .Select(f => Path.GetDirectoryName(Path.GetFullPath(f.Local))!).Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(d => SymbolsPrefix + d).ToList();
+
+    /// <summary>
+    /// For a runner line on stderr that rejects a debugger option (a build without NANO_POSIX_ENABLE_DEBUGGER, or one
+    /// from before an option existed), the QCLR1053 message; null for any other line.
+    /// </summary>
+    public static string? RejectedDebugOption(string line) =>
+        RejectedOption().Match(line) is { Success: true } m
+            ? m.Groups[1].Value == "--debug-listen"
+                ? "this nanoCLR build has no debugger (NANO_POSIX_ENABLE_DEBUGGER): set QClrDebugInterpreterBuild (or --debug-interpreter) to a debugger build, such as posix-qnx-{arch}-ipc-dbgon"
+                : $"this nanoCLR debugger build predates {m.Groups[1].Value}: rebuild it (QClrDebugInterpreterBuild, or --debug-interpreter)"
+            : null;
+
+    /// <summary>Whether a runner line on stdout says its debugger listens on TCP (<c>Debugger listening on 127.0.0.1:…</c>).</summary>
+    public static bool IsListeningLine(string line) => line.TrimEnd('\r').StartsWith("Debugger listening on 127.0.0.1:", StringComparison.Ordinal);
 
     /// <summary>
     /// The runtime's search paths followed by the user's variables. A user value for one of the search paths is joined
@@ -183,11 +231,13 @@ public sealed class Runner
             using (TargetLock.Acquire(session, physicalRoot, log, cancel: cancel.Token))
             {
                 var folder = deployer.AppFolder($"{request.AppName}-{request.Runtime}");
-                var deployed = deployer.Deployed().Any(d => d.Folder == folder);
+                // A QClrDeploy'ed app in the same folder: its run.sh must start what was just uploaded. Not for a nanoCLR
+                // debug run, which may run on a debugger build (task 0014): run.sh keeps its runtime, which its deployed
+                // line keeps from being pruned.
+                var deployed = deployer.Deployed().Any(d => d.Folder == folder) && !(request.Runtime == "nanoclr" && request.Debug is not null);
                 var runtime = deployer.EnsureRuntime(request.Runtime, request.Arch, request.RuntimeFiles, forFolder: deployed ? folder : null, cancel: cancel.Token);
                 cancel.Token.ThrowIfCancellationRequested();
                 var app = deployer.UploadApp($"{request.AppName}-{request.Runtime}", request.AppFiles);
-                // a QClrDeploy'ed app in the same folder: its run.sh must start what was just uploaded
                 if (deployed) WriteStartScript(deployer, request, app, runtime);
                 log($"uploaded {deployer.UploadedBytes / 1024} KiB");
                 cancel.Token.ThrowIfCancellationRequested();
@@ -197,16 +247,32 @@ public sealed class Runner
                     if (!previous.Stop(session)) throw new ToolException($"the previous run (pid {previous.Pid}) on {session.Target.Name} won't stop");
                 }
                 cancel.Token.ThrowIfCancellationRequested();
-                // nanoCLR's own startup output is filtered; Mono prints none
-                await StartAsync(Command(request, app, runtime, agentPort), RemoteShell.Join(runtime, ProgramOf(request.Runtime)), app,
-                                 request.Runtime == "nanoclr" && !request.Verbose ? new StartupFilter() : null);
-                // printed even without -v, and not after a stop: adapters wait for it (task 0013). Mono's agent starts
-                // listening a moment later, so a client retries its handshake for a few seconds.
-                bool stopping;
-                lock (stoppers) stopping = presses > 0;
-                if (agentPort is { } port && !stopping) Console.Error.WriteLine($"{ReadyPrefix}127.0.0.1:{port}");
+                // nanoCLR's debugger takes only a client with this token (task 0014): uploaded after the previous run is
+                // stopped, under the lock, with older runs' tokens removed
+                var tokenPath = request.Runtime == "nanoclr" && request.Debug?.TokenFile is { } tokenFile ? UploadToken(app, tokenFile) : null;
+                // printed even without -v, and not after a stop: adapters wait for it (tasks 0013 and 0014)
+                Action? ready = agentPort is { } port ? () =>
+                {
+                    // the runner has read the token by now: it needn't stay on the target
+                    if (tokenPath is not null) tokenRemoval = Task.Run(RemoveToken);
+                    lock (stoppers)
+                    {
+                        if (presses > 0 || readyPrinted) return;
+                        readyPrinted = true;
+                    }
+                    if (request.Runtime == "nanoclr") foreach (var l in SymbolsLines(request.AppFiles)) Console.Error.WriteLine(l);
+                    Console.Error.WriteLine(ReadyLine(port, request.Runtime));
+                } : null;
+                // nanoCLR's own startup output is filtered; Mono prints none. nanoCLR's ready line waits for its
+                // "Debugger listening" line, so it never comes for a runner that failed to start its debugger.
+                await StartAsync(Command(request, app, runtime, agentPort, tokenPath), RemoteShell.Join(runtime, ProgramOf(request.Runtime)), app,
+                                 request.Runtime == "nanoclr" && !request.Verbose ? new StartupFilter() : null,
+                                 request.Runtime == "nanoclr" ? ready : null);
+                // Mono's agent starts listening a moment later, so a client retries its handshake for a few seconds
+                if (request.Runtime == "mono") ready?.Invoke();
             }
-            return await StreamAsync(physicalRoot);
+            var code = await StreamAsync(physicalRoot);
+            return rejectedDebugOption ? Program.ToolError : code;
         }
         catch (OperationCanceledException) when (execution is null)
         {
@@ -218,7 +284,39 @@ public sealed class Runner
             Console.CancelKeyPress -= OnCancel;
             CloseForward();
             command?.Dispose();
+            // the removal the ready line started, before the session goes; else this one
+            try { tokenRemoval?.Wait(TimeSpan.FromSeconds(5)); }
+            catch (AggregateException) { }
+            RemoveToken();
         }
+    }
+
+    // <app>/.qclr-debug (0700, created before the upload: SFTP's mkdir takes no mode) and the run's token in it (0400),
+    // which the runner checks as it checks its Unix socket's folder: every folder on the way, apps/ and the app's own
+    // included, writable by its owner only. Under the lock, after the previous run was stopped: tokens and .part files
+    // that earlier runs left (a killed qclr-run) go first. Returns the token's path.
+    private string UploadToken(string app, string tokenFile)
+    {
+        var path = TokenPath(app, Guid.NewGuid().ToString("N"));
+        var folder = RemoteShell.Join(app, DebugFolder);
+        var (q, apps) = (RemoteShell.Quote(folder), RemoteShell.Quote(app[..app.LastIndexOf('/')]));
+        session.Checked($"if [ -L {q} ]; then echo '{folder} is a symlink; refusing to use it' >&2; exit 1; fi; " +
+                        $"chmod go-w {apps} {RemoteShell.Quote(app)} && mkdir -p {q} && chmod 700 {q} && " +
+                        $"rm -f {q}/{TokenPrefix}* {q}/.{TokenPrefix}*.part", "preparing the debugger token's folder");
+        lock (stoppers) tokenUploaded = path;
+        using var content = File.OpenRead(tokenFile);
+        session.WriteFile(path, content, 400);
+        return path;
+    }
+
+    // Removes this run's token, once (the runner reads it at start; the run's end is the backstop)
+    private void RemoveToken()
+    {
+        string? token;
+        lock (stoppers) (token, tokenUploaded) = (tokenUploaded, null);
+        if (token is null) return;
+        try { session.Run($"rm -f {RemoteShell.Quote(token)}"); }
+        catch (Exception e) when (IsQuiet(e)) { }
     }
 
     // Forwards 127.0.0.1:P on this PC to the agent's 127.0.0.1:P on the target (P: --debug, or a free port for 0), on the
@@ -265,7 +363,7 @@ public sealed class Runner
     // Starts the command, starts copying its output as soon as its PID line arrives (before the bookkeeping, so the
     // first lines aren't held back), and records the PID in run.pid, under the caller's lock. If anything fails once
     // the program may be running, it is stopped before the error goes on.
-    private async Task StartAsync(string commandText, string exe, string app, StartupFilter? filter)
+    private async Task StartAsync(string commandText, string exe, string app, StartupFilter? filter, Action? onListening = null)
     {
         var c = command = session.Ssh.CreateCommand(commandText);
         Task started;
@@ -286,7 +384,7 @@ public sealed class Runner
             }
             if (!first.StartsWith("QCLRPID=")) throw new ToolException($"unexpected first line from {session.Target.Name}: {first}");
             run = new AppRun(first[8..].Trim(), exe, app);
-            pumps = Pump(c, stdout, filter);
+            pumps = Pump(c, stdout, filter, onListening);
             run.Write(session);
             log($"started pid {run.Pid}");
             lock (stoppers)
@@ -308,19 +406,38 @@ public sealed class Runner
         }
     }
 
-    // Copies the program's stdout (through the filter) and stderr to the console until the channel ends
-    private static Task Pump(SshCommand c, StreamReader reader, StartupFilter? filter)
+    // Copies the program's stdout (through the filter) and stderr to the console until the channel ends. With
+    // onListening (a nanoCLR debug run), the runner's "Debugger listening" line calls it, and until then a runner line
+    // rejecting a debugger option (printed before anything runs) adds the QCLR1053 error line, so the run ends as the
+    // tool's error; after it, the program's own lines are never taken for one.
+    private Task Pump(SshCommand c, StreamReader reader, StartupFilter? filter, Action? onListening)
     {
+        var listening = false;
         var outTask = Task.Run(async () =>
         {
             while (await reader.ReadLineAsync() is { } line)
+            {
                 foreach (var l in filter?.Push(line) ?? [line.TrimEnd('\r')]) Console.Out.WriteLine(l);
+                if (onListening is not null && !Volatile.Read(ref listening) && IsListeningLine(line))
+                {
+                    Volatile.Write(ref listening, true);
+                    onListening();
+                }
+            }
             foreach (var l in filter?.End() ?? []) Console.Out.WriteLine(l);
         });
         var errTask = Task.Run(async () =>
         {
             using var stderr = new StreamReader(c.ExtendedOutputStream);
-            while (await stderr.ReadLineAsync() is { } line) Console.Error.WriteLine(line.TrimEnd('\r'));
+            while (await stderr.ReadLineAsync() is { } line)
+            {
+                Console.Error.WriteLine(line.TrimEnd('\r'));
+                if (onListening is not null && !Volatile.Read(ref listening) && RejectedDebugOption(line) is { } message)
+                {
+                    rejectedDebugOption = true;
+                    Console.Error.WriteLine(new ToolException(message, "QCLR1053").CanonicalLine);
+                }
+            }
         });
         return Task.WhenAll(outTask, errTask);
     }
@@ -423,6 +540,10 @@ public sealed class Runner
         try { await task; }
         catch (Exception) { }
     }
+
+    // main.cpp's message for an option it doesn't know
+    [GeneratedRegex(@"^error: unexpected argument '(--debug-[a-z-]+)'")]
+    private static partial Regex RejectedOption();
     #endregion
 
     #region Fields
@@ -432,6 +553,15 @@ public sealed class Runner
 
     /// <summary>The start of the line on stderr that says the debugger can attach, followed by <c>127.0.0.1:PORT</c> (task 0013).</summary>
     public const string ReadyPrefix = "[qclr-run] debugger: ";
+
+    /// <summary>The start of a <see cref="SymbolsLines"/> line, followed by a local folder (task 0014).</summary>
+    public const string SymbolsPrefix = "[qclr-run] symbols: ";
+
+    /// <summary>The app folder's folder for a nanoCLR debug run's token (task 0014); app files may not use it.</summary>
+    public const string DebugFolder = ".qclr-debug";
+
+    /// <summary>The start of a run's token file name in <see cref="DebugFolder"/>, followed by the run's own id.</summary>
+    public const string TokenPrefix = "token-";
 
     private readonly TargetSession session;
 
@@ -460,5 +590,17 @@ public sealed class Runner
 
     // The program has ended: stop requests are ignored (guarded by stoppers)
     private bool finished;
+
+    // The ready line has been printed (guarded by stoppers)
+    private bool readyPrinted;
+
+    // The runner refused a debugger option (QCLR1053): the run's exit code is the tool's error
+    private volatile bool rejectedDebugOption;
+
+    // The token uploaded for this run until it is removed (guarded by stoppers)
+    private string? tokenUploaded;
+
+    // The token's removal the ready line started
+    private volatile Task? tokenRemoval;
     #endregion
 }

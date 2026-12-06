@@ -1,13 +1,16 @@
 """Integration test of qclr-run and QClr.Sdk's run and deploy (task 0011 step 5) against one QNX target over SSH.
 
 Usage: python -I tools/qclr_run_test.py --host HOST --known-hosts FILE [--identity KEY] [--interpreter DIR]
-                                        [--mono-runtime DIR [--allow-mono-skip]] [--sdp DIR] [--linux-lib FILE]
-                                        [--corelib DIR] [--mdp DIR] [--work DIR]
+                                        [--debug-interpreter DIR] [--mono-runtime DIR [--allow-mono-skip]] [--sdp DIR]
+                                        [--linux-lib FILE] [--corelib DIR] [--mdp DIR] [--work DIR]
 
   --host           the target (logged in as root); --known-hosts pins its host key (never modified: the test copies it)
   --identity       SSH key (default ~/.ssh/qflat_qnx_vm)
   --interpreter    posix nanoCLR build folder, {arch} = the target's (default the repo's
                    ext/nf-interpreter/build/posix-qnx-{arch}-ipc); also the manifest packed into the SDK
+  --debug-interpreter  the same build with the debugger (NANO_POSIX_ENABLE_DEBUGGER, --debug-attach-timeout) for the
+                   nanodebug checks (default the repo's ext/nf-interpreter/build/posix-qnx-{arch}-ipc-dbgon); its
+                   native_assemblies.json must match --interpreter's
   --mono-runtime   a runtime-only Mono stage (mono_qnx_run.py --runtime-only --libs-pack ...; {arch} allowed). Without
                    it the Mono checks are reported as skipped. If it is given and the target's /tmp lacks room for it,
                    they are skipped too, but the run fails unless --allow-mono-skip is given
@@ -116,6 +119,20 @@ Checks, one "[RUN] check <section>/<name>: ok|FAIL ...|skipped ..." line each:
              skipped if the target refuses remote forwarding). A debug run that makes Mono abort has its core file
              removed from /var/dumper and fails. Breakpoints, locals and stepping are tools/qclr_debug_test.py's (step
              3); the protocol client here only attaches and resumes
+  nanodebug/ (task 0014, nanoCLR, with --debug-interpreter's build) attach (dotnet run of Ticker with -p:QClrDebugPort=0,
+             QClrStopOnStdin, QClrDebugTokenFile and QClrDebugInterpreterBuild prints "[qclr-run] symbols: <Ticker's
+             bin/Debug/netnano1.0>" before "[qclr-run] debugger: 127.0.0.1:N nanoclr"; the runner's --debug-token-file
+             is <app>/.qclr-debug/token-<32 hex>, a name of the run's own, in a 0700 folder, and the folder is empty
+             within 10 s of the ready line (qclr-run deletes the token once the runner has read it); nf_debug_test.py's
+             wire-protocol client authenticates through that forward and resumes; the ticks come and the exit is 0),
+             deployed-run-sh (Ticker QClrDeploy'ed into that folder first: the debug run on the debugger build leaves
+             its run.sh and deployed line as they were), wrong-token-stop (a client with another token gets AUTH_FAILED and TargetInfo is refused; closing stdin
+             while the program is held: exit 130, no run.pid, no lock), timeout (qclr-run with --debug-timeout 5 and
+             nobody attaching: the runner's "no debugger attached within 5 s" and exit 1), normal-after (right after
+             that run on the debugger build, an ordinary -v run of the same app: exit 0, the ticks, no debugger
+             listening), no-debugger-build (the run build as --debug-interpreter: the runner rejects --debug-listen,
+             QCLR1053, exit 125, no ready line). Breakpoints and stepping are tools/nf_debug_test.py's and, later,
+             qclr_debug_test.py's
   hygiene/   decoy (the unrelated runner survived), nothing-left (no process of the test's left: no program run from
              its folders, no sftp-server holding a file there, and no sftp-server or sshd-session that a killed tool
              left still running), deploy-dir-gone (a
@@ -142,6 +159,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script
 import qclr_sdk_test as sdk  # noqa: E402  (its package and project helpers)
 import qnx_procs  # noqa: E402  (stops only this test's own processes on the target)
 import mono_debug_test as sdb  # noqa: E402  (its soft-debugger protocol client, for the debug checks)
+import nf_debug_test as nfd  # noqa: E402  (its nanoCLR wire-protocol client, for the nanodebug checks)
 
 REPO = sdk.REPO
 DEFAULT_INTERPRETER = REPO / "ext" / "nf-interpreter" / "build" / "posix-qnx-{arch}-ipc"
@@ -169,9 +187,11 @@ FIRST_GAP_TOLERANCE = 50  # ms around 500 for the first tick gap (the later ones
 # decoy's copy of it, and the app folders
 MONO_MARGIN = 3 * 1024
 SECTIONS = {"targets": 5, "hostkeys": 3, "runs": 9, "locks": 7, "errors": 5, "roots": 5, "updates": 4, "sdk": 17,
-            "sdk-errors": 11, "mono": 12, "native": 11, "debug": 5, "hygiene": 4}
-EXPECTED = sum(SECTIONS.values())  # 98
+            "sdk-errors": 11, "mono": 12, "native": 11, "debug": 5, "nanodebug": 6, "hygiene": 4}
+EXPECTED = sum(SECTIONS.values())  # 104
 DEBUG_READY = r"^\[qclr-run\] debugger: 127\.0\.0\.1:(\d+)$"
+NANO_READY = r"^\[qclr-run\] debugger: 127\.0\.0\.1:(\d+) nanoclr$"
+DEFAULT_DEBUG_INTERPRETER = REPO / "ext" / "nf-interpreter" / "build" / "posix-qnx-{arch}-ipc-dbgon"
 DUMPER = "/var/dumper"  # where QNX's dumper writes core files (a Mono abort writes about 27 MB)
 STARTED = re.compile(r"started pid (\d+)")
 DF_LINE = re.compile(r"\s\d+\s+\d+\s+\d+\s+\d+%")
@@ -464,6 +484,7 @@ class Context:
         self.runs, self.live = 0, []
         self.tool = self.version = self.arch = self.tmp_phys = self.phys = None
         self.interpreter = str(a.interpreter)  # may hold {arch}
+        self.debug_interpreter = str(a.debug_interpreter)  # the debugger build (task 0014); may hold {arch}
         self.real = self.padded_name = None  # the runtime folder names of the real and padded interpreter builds
         self.fake = self.padded = None  # interpreter folder patterns: one byte and PADDING bytes added to the runner
         self.ticker_folder = None  # where QClrDeploy put Ticker
@@ -1951,6 +1972,136 @@ def check_debug_remote_port(ctx):
         holder.finish(10)
 
 
+def nano_debug_run(ctx, label, token):
+    """dotnet run of Ticker held for the nanoCLR debugger (task 0014): QClrDebugPort=0, a pipe on stdin
+    (QClrStopOnStdin), the token file and --debug-interpreter's build."""
+    return Live(ctx, label, ["dotnet", "run", "--project", "Ticker", "-p:QClrDebugPort=0", "-p:QClrStopOnStdin=true",
+                             f"-p:QClrDebugTokenFile={token}", f"-p:QClrDebugInterpreterBuild={ctx.debug_interpreter}{os.sep}"],
+                cwd=ctx.projects, stdin=subprocess.PIPE)
+
+
+def token_problems(ctx, app):
+    """A problem if the run's token is still in the app folder."""
+    left = ctx.remote.out(f"ls -a {app}/.qclr-debug 2>/dev/null").split()
+    return [f"{app}/.qclr-debug still holds {left}"] if set(left) - {".", ".."} else []
+
+
+def check_nano_debug(ctx):
+    """(task 0014) nanoCLR's debugger through qclr-run and the SDK, with --debug-interpreter's build."""
+    secret = uuid.uuid4().hex + uuid.uuid4().hex  # 64 characters, the most the runner takes
+    token = ctx.work / "nano-debug-token"
+    token.write_text(secret, encoding="ascii")
+    app = f"{ctx.phys}/apps/Ticker-nanoclr"
+    want_symbols = os.path.normcase(str(ctx.projects / "Ticker" / "bin" / "Debug" / NANO))
+
+    # deployed-run-sh, first half: Ticker QClrDeploy'ed into the folder the debug runs use
+    r = ctx.dotnet("nano-debug-deploy", "build", "Ticker", "-t:QClrDeploy", "-nologo")
+    folder, script = deploy_folder(r)
+    run_sh, deployed = (ctx.remote.out(f"cat {script}") if script else ""), ctx.deployed()
+    deployed_kept = [] if r.rc == 0 and folder and folder.endswith("/apps/Ticker-nanoclr") and run_sh else \
+        [f"the deploy: {r.brief()}"]
+
+    # attach: symbols line, then the ready line; the token sits in a 0700 folder as a 0400 file while the run holds;
+    # a client with the token authenticates through the forward, resumes, and the program runs to its end
+    r = nano_debug_run(ctx, "nano-debug-attach", token)
+    m = r.wait_for(NANO_READY, "err", 300)
+    attach = []
+    if not m:
+        attach.append("no ready line")
+        r.p.stdin.close()
+    else:
+        err = r.text("err").splitlines()
+        symbols = [l[len("[qclr-run] symbols: "):] for l in err if l.startswith("[qclr-run] symbols: ")]
+        ready_at = next(i for i, l in enumerate(err) if re.match(NANO_READY, l))
+        if [os.path.normcase(s) for s in symbols] != [want_symbols] or \
+                not all(i < ready_at for i, l in enumerate(err) if l.startswith("[qclr-run] symbols: ")):
+            attach.append(f"symbols lines {symbols} (before the ready line?), expected [{want_symbols}]")
+        # the runner was given a token of the run's own in a 0700 folder (its own checks refuse a file others can read),
+        # which qclr-run deletes once the runner has read it
+        pid = ctx.remote.out(f"head -1 {app}/run.pid 2>/dev/null").strip()
+        argv = ctx.remote.out(f"tr '\\000' '\\n' < /proc/{pid}/cmdline 2>/dev/null").splitlines() if pid.isdigit() else []
+        given = argv[argv.index("--debug-token-file") + 1] if "--debug-token-file" in argv[:-1] else ""
+        if not re.fullmatch(rf"{re.escape(app)}/\.qclr-debug/token-[0-9a-f]{{32}}", given):
+            attach.append(f"the runner's --debug-token-file is {given!r} (argv {argv})")
+        if not ctx.remote.out(f"ls -ldn {app}/.qclr-debug 2>/dev/null").startswith("drwx------"):
+            attach.append("the token folder isn't mode 0700")
+        deadline = time.monotonic() + 10
+        while token_problems(ctx, app) and time.monotonic() < deadline:
+            time.sleep(0.5)
+        attach += [f"after the ready line: {p}" for p in token_problems(ctx, app)]
+        c = None
+        try:
+            c = nfd.Client(int(m[1]))
+            result = nfd.authenticate(c, secret.encode("ascii"))
+            resumed = c.request(nfd.CHANGE_CONDITIONS, struct.pack("<II", 0, nfd.STOPPED))
+            if result != nfd.AUTH_OK or not (resumed and resumed[0]):
+                attach.append(f"authenticate {result}, resume {resumed}")
+                r.p.stdin.close()
+        except Exception as e:  # a protocol failure is this check's problem, reported with the run
+            attach.append(f"debugger client: {e!r}")
+            r.p.stdin.close()
+        rc = r.finish(120)
+        if c:
+            c.close()
+        if rc != 0 or not all(t in r.text("out") for t in TICKER_LINES):
+            attach.append(f"exit {rc} or the ticks missing")
+    attach = ([] if not attach else attach + [r.brief()]) + token_problems(ctx, app) + ctx.leftovers()
+
+    # deployed-run-sh: the debug run (on the debugger build) left the deployed app's run.sh and deployed line as
+    # they were, so a boot run.sh keeps the build without the debugger
+    if not deployed_kept:
+        after_sh, after_deployed = ctx.remote.out(f"cat {script}"), ctx.deployed()
+        if after_sh != run_sh or after_deployed != deployed:
+            deployed_kept.append(f"run.sh or deployed changed: {run_sh!r} -> {after_sh!r}, {deployed} -> {after_deployed}")
+
+    # wrong-token-stop: a client with another token is refused; closing stdin while the program is held stops the run
+    r = nano_debug_run(ctx, "nano-debug-wrong-token", token)
+    m = r.wait_for(NANO_READY, "err", 300)
+    wrong = [] if m else ["no ready line"]
+    if m:
+        c = None
+        try:
+            c = nfd.Client(int(m[1]))
+            result = nfd.authenticate(c, b"not-the-token")
+            info = c.request(nfd.TARGET_INFO)
+            if result != nfd.AUTH_FAILED or info is None or info[0]:
+                wrong.append(f"a wrong token: authenticate {result}, TargetInfo {info}")
+        except Exception as e:
+            wrong.append(f"debugger client: {e!r}")
+        finally:
+            if c:
+                c.close()
+    r.p.stdin.close()
+    rc = r.finish(60)
+    left = ctx.remote.out(f"ls {app}/run.pid 2>/dev/null").strip()
+    locked = ctx.lock_exists()
+    if rc != 130 or left or locked:
+        wrong.append(f"exit {rc}, run.pid {left!r}, lock left {locked}")
+    wrong = ([] if not wrong else wrong + [r.brief()]) + token_problems(ctx, app) + ctx.leftovers()
+
+    # timeout: qclr-run itself with --debug-timeout 5 and nobody attaching; the runner ends with 1 and says so
+    r = ctx.qclr("nano-debug-timeout", *ctx.run_args("ticker", "--debug", "0", "--debug-timeout", "5",
+                                                     "--debug-token-file", str(token), "--debug-interpreter",
+                                                     ctx.debug_interpreter), timeout=240)
+    app_cli = f"{ctx.phys}/apps/ticker-nanoclr"
+    timeout = ([] if r.rc == 1 and "no debugger attached within 5 s" in r.err and re.search(NANO_READY, r.err, re.M)
+               else [r.brief()]) + token_problems(ctx, app_cli) + ctx.leftovers()
+
+    # normal-after: right after that run on the debugger build, a run of the same app without the debugger works on
+    # the build without it
+    r = ctx.qclr("nano-debug-normal-after", *ctx.run_args("ticker", "-v"), timeout=240)
+    normal = ([] if r.rc == 0 and [l for l in r.lines if l in TICKER_LINES] == TICKER_LINES and
+              "Debugger listening" not in r.out else [r.brief()]) + ctx.leftovers()
+
+    # no-debugger-build: the run build as --debug-interpreter (same native contracts) rejects --debug-listen: QCLR1053,
+    # the tool's exit code, and no ready line
+    r = ctx.qclr("nano-debug-off-build", *ctx.run_args("ticker", "--debug", "0", "--debug-token-file", str(token),
+                                                       "--debug-interpreter", ctx.interpreter), timeout=240)
+    off = ([] if r.rc == 125 and "error QCLR1053:" in r.err and not re.search(NANO_READY, r.err, re.M)
+           else [r.brief()]) + token_problems(ctx, app_cli) + ctx.leftovers()
+    return attach, deployed_kept, wrong, timeout, normal, off
+
+
 def free_local_port():
     """A port free on this PC's 127.0.0.1 a moment ago."""
     with socket.socket() as s:
@@ -2020,6 +2171,7 @@ def main():
     ap.add_argument("--known-hosts", type=Path, required=True)
     ap.add_argument("--identity", type=Path, default=DEFAULT_IDENTITY)
     ap.add_argument("--interpreter", default=str(DEFAULT_INTERPRETER))
+    ap.add_argument("--debug-interpreter", default=str(DEFAULT_DEBUG_INTERPRETER))
     ap.add_argument("--mono-runtime")
     ap.add_argument("--allow-mono-skip", action="store_true")
     ap.add_argument("--sdp", type=Path)
@@ -2033,6 +2185,7 @@ def main():
     a.corelib, a.mdp, a.known_hosts, a.identity = (a.corelib.resolve(), a.mdp.resolve(), a.known_hosts.resolve(),
                                                    a.identity.expanduser().resolve())
     a.interpreter = str(Path(a.interpreter).resolve())
+    a.debug_interpreter = str(Path(a.debug_interpreter).resolve())
     a.sdp = a.sdp.resolve() if a.sdp else None
     a.linux_lib = a.linux_lib.resolve()
     for f in [*(a.corelib / f"mscorlib.{e}" for e in ("dll", "pe", "pdbx")), a.mdp / sdk.MDP_DLL, a.known_hosts,
@@ -2051,6 +2204,11 @@ def main():
     for f in (real / "bin" / RUNNER, real / "lib" / "nanoFramework.nanoCLR.so"):
         if not f.is_file():
             fail(f"missing {f} (--interpreter)")
+    debug_build = Path(ctx.debug_interpreter.replace("{arch}", ctx.arch))
+    for f in (debug_build / "bin" / RUNNER, debug_build / "lib" / "nanoFramework.nanoCLR.so",
+              debug_build / "native_assemblies.json"):
+        if not f.is_file():
+            fail(f"missing {f} (--debug-interpreter)")
     if a.mono_runtime:
         mono = Path(a.mono_runtime.replace("{arch}", ctx.arch)).resolve()
         if not (mono / MONO).is_file() or not (mono / ".qclr-mono-runtime").is_file():
@@ -2152,6 +2310,8 @@ def main():
                     check.skip(name, ctx.mono_skip)
             else:
                 run(names, func, ctx)
+        run(("nanodebug/attach", "nanodebug/deployed-run-sh", "nanodebug/wrong-token-stop", "nanodebug/timeout",
+             "nanodebug/normal-after", "nanodebug/no-debugger-build"), check_nano_debug, ctx)
         run("sdk/run-sh-boot", check_run_sh_boot, ctx)  # after the Mono checks: its clean --apps empties apps/
         run("sdk/deploy-dir-boot", check_deploy_dir_boot, ctx)  # its clean --runtimes prunes the Mono runtime too
         run(("hygiene/decoy", "hygiene/nothing-left", "hygiene/deploy-dir-gone", "hygiene/clean-all"),

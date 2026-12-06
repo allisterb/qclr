@@ -217,6 +217,93 @@ public sealed class StartupFilterTests
         Assert.Equal(["hi", "there"], Run(["hi", "there"]));
     }
 
+    // A debug run (task 0014): the transport's lines (WireProtocol_HAL_Interface.cpp, printf with \n) and Debugger.cpp's
+    // discovery loop (CLR_Debug::Printf with \r\n) come before the program's first line
+
+    private const string Listening = "Debugger listening on 127.0.0.1:40123 (token required)";
+
+    private static readonly string[] debugLines =
+    [
+        Listening, "Debugger connected.", "Debugger disconnected.", "Debugger found. Resuming boot sequence.", "No debugger found...",
+    ];
+
+    // The banner and Loaded: lines, the listening line, then the startup dump with a client attaching before Ready.
+    private static readonly string[] debugStartup =
+    [
+        .. nonRtmStartup[..6], Listening, .. nonRtmStartup[6..^1], "No debugger found...\r", "Debugger connected.",
+        "Debugger found. Resuming boot sequence.\r", "Ready.\r",
+    ];
+
+    [Fact]
+    public void DebugTranscript_HidesTheDebuggerLinesBeforeTheProgram()
+    {
+        var output = Run([.. debugStartup, "tick 1\r", "Done.\r", "Exiting.\r"]);
+
+        Assert.Equal(["tick 1"], output);
+    }
+
+    [Fact]
+    public void ListeningLine_DoesNotEndTheFilter_SoTheRestOfTheDumpIsHidden()
+    {
+        var output = Run([.. rtmStartup[..6], Listening, .. rtmStartup[6..], "tick"]);
+
+        Assert.Equal(["tick"], output);
+    }
+
+    [Theory]
+    [InlineData(Listening)]
+    [InlineData("Debugger listening on /tmp/qclr/nanoclr.sock")]
+    [InlineData("Debugger connected.")]
+    [InlineData("Debugger connected.\r")]
+    [InlineData("Debugger disconnected.")]
+    [InlineData("Debugger found. Resuming boot sequence.\r")]
+    [InlineData("No debugger found...\r")]
+    public void DebuggerLine_BeforeTheProgram_IsHidden(string line)
+    {
+        var filter = new StartupFilter();
+
+        Assert.Empty(filter.Push(line));
+        Assert.Equal(["first"], filter.Push("first"));
+    }
+
+    [Fact]
+    public void DebuggerLines_AfterTheFirstProgramLine_AreShown()
+    {
+        var output = Run([.. debugStartup, "hello", .. debugLines, "bye"]);
+
+        Assert.Equal(["hello", .. debugLines, "bye"], output);
+    }
+
+    [Fact]
+    public void DebuggerDisconnectedAtTheEnd_IsShownBeforeTheTrailingPairIsDropped()
+    {
+        var output = Run([.. debugStartup, "hello", "Debugger disconnected.", "Done.\r", "Exiting.\r"]);
+
+        Assert.Equal(["hello", "Debugger disconnected."], output);
+    }
+
+    [Fact]
+    public void DebugRunEndingBeforeTheProgram_ShowsEverything()
+    {
+        // e.g. --debug-attach-timeout ran out: the runner's own lines are all there is to see
+        string[] lines = [.. nonRtmStartup[..6], Listening, "No debugger found...\r"];
+
+        Assert.Equal(lines.Select(l => l.TrimEnd('\r')), Run(lines));
+    }
+
+    [Theory]
+    [InlineData("Debugger connected")]
+    [InlineData("Debugger connected. Hello")]
+    [InlineData("Debugger found.")]
+    [InlineData("No debugger found.")]
+    [InlineData("Debugger listening")]
+    [InlineData("debugger connected.")]
+    [InlineData("Debugger reconnected.")]
+    public void LinesThatOnlyResembleDebuggerLines_EndTheFilter(string line)
+    {
+        Assert.Equal([line, "next"], Run([.. debugStartup, line, "next"]));
+    }
+
     [Theory]
     [InlineData("Ready")]
     [InlineData("Ready. go")]

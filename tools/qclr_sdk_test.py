@@ -90,8 +90,10 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    Arch="arm": the response-file task's QCLR1050, one per bad item (logged against the rsp, not
                    QClr.Mono.targets), stops it, and the old rsp isn't rewritten
   debug-*          (task 0013) debug-rsp: -p:QClrDebugPort=0 -p:QClrStopOnStdin=true put "--debug 0" and
-                   "--stop-on-stdin" in a net10.0 App's run rsp, and neither is there without them; debug-qclr1052:
-                   QClrDebugPort 70000 or "abc", any value on the netnano1.0 leg, and any value with QClrRunLocal=true
+                   "--stop-on-stdin" in a net10.0 App's run rsp, and neither is there without them; debug-rsp-nano
+                   (task 0014): with QClrDebugTokenFile and QClrDebugInterpreterBuild too, the two-framework App's
+                   netnano1.0 rsp has --debug 0, --debug-token-file and --debug-interpreter, its net10.0 rsp only
+                   --debug 0; debug-qclr1052: QClrDebugPort 70000 or "abc", and any value with QClrRunLocal=true
                    are QCLR1052 from dotnet run; an App whose Mono leg has a ProjectReference gets exactly one
   projectref       App -> Lib ProjectReference: Lib's .pe/.pdbx in App's output; QClrGetDeployFiles returns exactly
                    mscorlib.pe, SpikeLib.pe and SpikeApp.pe there
@@ -151,9 +153,9 @@ REFUSED_TEXT = "lacks QClr.Qnx or QClr.Device"
 PE_MARKER, PE_HASH, PE_STRINGS = 0, 0x14, 0x22
 WARNING = re.compile(r":\s*warning\s*([A-Za-z]*[0-9]*)\s*:")
 ERROR_CODE = re.compile(r":\s*error\s*([A-Za-z]*[0-9]*)\s*:")
-EXPECTED = 54  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
+EXPECTED = 55  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
 #                deployfiles-mono-references, 4 run-arguments, deploy-unicode, clean-response-files, 5 native-*,
-#                2 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean
+#                3 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean
 
 MAIN_CS = """namespace QClr.SdkTest
 {
@@ -1546,16 +1548,46 @@ def check_debug_rsp(ctx):
     return problems
 
 
+def check_debug_rsp_nano(ctx, multi):
+    """(task 0014) dotnet run -p:QClrDebugPort=0 with QClrDebugTokenFile and QClrDebugInterpreterBuild on the
+    two-framework App: the netnano1.0 leg's rsp has '--debug 0', '--debug-token-file <file>' and '--debug-interpreter
+    <folder>'; the net10.0 leg's has '--debug 0' and neither of the others (a debug adapter passes them on every
+    launch, before it knows the runtime)."""
+    token = ctx.work / "debug-token.txt"
+    token.write_text("t" * 64, encoding="ascii")
+    interpreter = ctx.work / "dbg-{arch}"
+    props = ["-p:QClrDebugPort=0", f"-p:QClrDebugTokenFile={token}", f"-p:QClrDebugInterpreterBuild={interpreter}"]
+    problems = []
+    # the last: the netnano1.0 leg with the token and debugger build but no QClrDebugPort gets none of the three
+    for label, framework, nano, extra in (("debug-rsp-nano", NANO, True, props),
+                                          ("debug-rsp-mono-token", NET, False, props),
+                                          ("debug-rsp-nano-no-port", NANO, False, props[1:])):
+        rsp = multi.parent / "obj" / "Debug" / framework / "qclr-run.rsp"
+        r = dotnet_run(ctx, label, multi, "-f", framework, *extra)
+        lines = rsp.read_text(encoding="utf-8").split("\n") if rsp.is_file() else []
+        if not rsp.is_file() or re.search(r"error\s+(QCLR|CS|MSB)", r.out):
+            problems.append(f"{label}: dotnet run didn't get as far as the rsp (exit {r.rc}, errors {r.errors}, log {r.log})")
+            continue
+        pairs = set(zip(lines, lines[1:]))
+        has_port = extra is props
+        want = ({("--debug", "0")} if has_port else set()) | \
+            ({("--debug-token-file", str(token)), ("--debug-interpreter", str(interpreter))} if nano else set())
+        unwanted = set() if nano else {p for p in pairs if p[0] in ("--debug-token-file", "--debug-interpreter")}
+        unwanted |= set() if has_port else {p for p in pairs if p[0] == "--debug"}
+        if not want <= pairs or unwanted:
+            problems.append(f"{label}: expected {sorted(want)} and nothing else of the debugger's in {rsp}: {lines[:16]}")
+    return problems
+
+
 def check_debug_qclr1052(ctx, multi):
-    """QClrDebugPort is QCLR1052 from dotnet run for a value outside 0 and 1024-65535 (Mono leg), for the netnano1.0
-    leg of the two-framework App, and with QClrRunLocal=true. It comes from the response-file task, not a build target,
-    since -p: also reaches referenced projects: the two-framework App's Mono leg, which has a ProjectReference, gets
-    exactly one distinct QCLR1052, logged against its own rsp."""
+    """QClrDebugPort is QCLR1052 from dotnet run for a value outside 0 and 1024-65535 (Mono leg) and with
+    QClrRunLocal=true. It comes from the response-file task, not a build target, since -p: also reaches referenced
+    projects: the two-framework App's Mono leg, which has a ProjectReference, gets exactly one distinct QCLR1052, logged
+    against its own rsp. (The netnano1.0 leg is no longer refused since task 0014: check_debug_rsp_nano.)"""
     mono = ctx.plain / UNICODE_FOLDER / "DebugApp" / "DebugApp.csproj"
     problems = []
     for label, proj, extra in (("debug-1052-range", mono, ["-p:QClrDebugPort=70000"]),
                                ("debug-1052-text", mono, ["-p:QClrDebugPort=abc"]),
-                               ("debug-1052-nano", multi, ["-f", NANO, "-p:QClrDebugPort=0"]),
                                ("debug-1052-run-local", mono, ["-p:QClrDebugPort=0", "-p:QClrRunLocal=true"]),
                                ("debug-1052-projectref", multi, ["-f", NET, "-p:QClrDebugPort=abc"])):
         r = dotnet_run(ctx, label, proj, *extra)
@@ -1749,6 +1781,7 @@ def main():
     run("native-multi", check_native_multi, ctx, natives)
     run("native-no-build", check_native_no_build, ctx)  # edits native-rsp's App: after it
     run("debug-rsp", check_debug_rsp, ctx)
+    run("debug-rsp-nano", check_debug_rsp_nano, ctx, multi)
     run("debug-qclr1052", check_debug_qclr1052, ctx, multi)  # uses debug-rsp's App
     lib, app = app_projects(ctx)
     run("projectref", check_projectref, ctx, lib, app)

@@ -28,10 +28,17 @@
                                  $(MSBuildThisFileDirectory): a relative one resolves against the project, and a wildcard
                                  that matches nothing is no error); a referenced project's items don't reach the app. A
                                  netnano1.0 build ignores them.
-         QClrDebugPort           dotnet run only, Mono only (task 0013): starts the program under Mono's soft-debugger
-                                 agent, which waits for a debugger, forwarded to 127.0.0.1:N on this PC (0: a free
-                                 port); qclr-run prints "[qclr-run] debugger: 127.0.0.1:N" once the program is
-                                 starting (the agent listens a moment later: a debugger retries its handshake).
+         QClrDebugPort           dotnet run only: starts the program held for a debugger, forwarded to 127.0.0.1:N on
+                                 this PC (0: a free port). Mono runs under its soft-debugger agent (task 0013), and
+                                 qclr-run prints "[qclr-run] debugger: 127.0.0.1:N" once the program is starting (the
+                                 agent listens a moment later: a debugger retries its handshake). nanoCLR runs under its
+                                 wire-protocol debugger (task 0014): qclr-run prints "[qclr-run] symbols: DIR" lines,
+                                 then "[qclr-run] debugger: 127.0.0.1:N nanoclr" once the runner listens.
+         QClrDebugTokenFile      nanoCLR, with QClrDebugPort: a file of 1 to 64 bytes; the debugger takes only a client
+                                 that authenticates with its content (debug adapters write one per session).
+         QClrDebugInterpreterBuild nanoCLR, with QClrDebugPort: the posix nanoCLR build with the debugger
+                                 (NANO_POSIX_ENABLE_DEBUGGER); its native_assemblies.json must match
+                                 QClrInterpreterBuild's. {arch} as there. In this repository: posix-qnx-{arch}-ipc-dbgon.
          QClrStopOnStdin         true: a "stop" line or the end of stdin stops the run as Ctrl+C does (for debug adapters).
          QClrRunVerbose          true shows qclr-run's progress and nanoCLR's startup output.
          QClrRunLocal            true runs a net10.0 build on this PC instead (not possible for nanoCLR).
@@ -74,6 +81,7 @@
     <QClrRunTool Condition="'$(QClrRunTool)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRunDebug)</QClrRunTool>
     <QClrRunTool Condition="'$(QClrRunTool)' == ''">$(MSBuildThisFileDirectory)tools\QClr.Run\qclr-run.dll</QClrRunTool>
     <QClrInterpreterBuild Condition="'$(QClrInterpreterBuild)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)ext\nf-interpreter\build\posix-qnx-{arch}-ipc\</QClrInterpreterBuild>
+    <QClrDebugInterpreterBuild Condition="'$(QClrDebugInterpreterBuild)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)ext\nf-interpreter\build\posix-qnx-{arch}-ipc-dbgon\</QClrDebugInterpreterBuild>
     <_QClrDotnet>$(DOTNET_HOST_PATH)</_QClrDotnet>
     <_QClrDotnet Condition="'$(_QClrDotnet)' == ''">dotnet</_QClrDotnet>
   </PropertyGroup>
@@ -151,6 +159,7 @@
                            Target="$(QClrTarget)" Arch="$(QClrArch)" InterpreterBuild="$(QClrInterpreterBuild)" MonoRuntime="$(QClrMonoRuntime)"
                            TargetsFile="$(QClrTargetsFile)" Verbose="$(QClrRunVerbose)" Environment="@(QClrRunEnvironment)"
                            NativeLibraries="@(QClrNativeLibrary)" DebugPort="$(QClrDebugPort)" StopOnStdin="$(QClrStopOnStdin)"
+                           DebugTokenFile="$(QClrDebugTokenFile)" DebugInterpreterBuild="$(QClrDebugInterpreterBuild)"
                            Files="@(QClrDeployFile)" />
     <PropertyGroup>
       <RunCommand>$(_QClrDotnet)</RunCommand>
@@ -235,6 +244,8 @@
       <Environment ParameterType="Microsoft.Build.Framework.ITaskItem[]" />
       <NativeLibraries ParameterType="Microsoft.Build.Framework.ITaskItem[]" />
       <DebugPort ParameterType="System.String" />
+      <DebugTokenFile ParameterType="System.String" />
+      <DebugInterpreterBuild ParameterType="System.String" />
       <StopOnStdin ParameterType="System.String" />
       <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
     </ParameterGroup>
@@ -255,15 +266,24 @@
         option("--targets-file", TargetsFile);
         option("--deploy-dir", DeployDir);
         if (string.Equals(Verbose, "true", StringComparison.OrdinalIgnoreCase)) lines.Add("-v");
-        // QClrDebugPort (task 0013): checked here, not in a build target, since -p: also reaches referenced projects
+        // QClrDebugPort (tasks 0013 and 0014): checked here, not in a build target, since -p: also reaches referenced
+        // projects. The token file and debugger build are nanoCLR's only: a debug adapter passes them on every launch,
+        // before it knows the runtime.
         if (!string.IsNullOrEmpty(DebugPort))
         {
             int port;
-            if (Runtime != "mono")
-                Log.LogError(null, "QCLR1052", null, File, 0, 0, 0, 0, "QClrDebugPort is for Mono (net10.0) builds: nanoCLR is debugged with the nanoFramework extension.");
-            else if (!int.TryParse(DebugPort, out port) || (port != 0 && (port < 1024 || port > 65535)))
+            if (!int.TryParse(DebugPort, out port) || (port != 0 && (port < 1024 || port > 65535)))
                 Log.LogError(null, "QCLR1052", null, File, 0, 0, 0, 0, "QClrDebugPort '" + DebugPort + "' must be 0 (a free port) or a port number from 1024 to 65535.");
-            else { lines.Add("--debug"); lines.Add(DebugPort); }
+            else
+            {
+                lines.Add("--debug");
+                lines.Add(DebugPort);
+                if (Runtime == "nanoclr")
+                {
+                    option("--debug-token-file", DebugTokenFile);
+                    option("--debug-interpreter", DebugInterpreterBuild);
+                }
+            }
         }
         if (string.Equals(StopOnStdin, "true", StringComparison.OrdinalIgnoreCase)) lines.Add("--stop-on-stdin");
         foreach (var e in Environment ?? new Microsoft.Build.Framework.ITaskItem[0])

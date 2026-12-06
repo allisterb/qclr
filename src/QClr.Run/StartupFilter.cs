@@ -8,7 +8,9 @@ using System.Text.RegularExpressions;
 /// Hides the posix nanoCLR runner's own output (task 0011, "Running"): the banner and assembly dump before the
 /// program's first line, and <c>Done.</c>/<c>Exiting.</c> when they are the last two lines. The first line that isn't
 /// startup output ends the filter, so <c>BUILD_RTM</c> runners (no <c>Ready.</c>) work too. If the runner exits
-/// before the program printed anything, everything is shown. Not used for Mono, nor with <c>-v</c>.
+/// before the program printed anything, everything is shown. Not used for Mono, nor with <c>-v</c>. A debugger's
+/// connect and disconnect lines are hidden only before the program's first line: after it, the program could print the
+/// same text.
 /// </summary>
 public sealed partial class StartupFilter
 {
@@ -48,8 +50,10 @@ public sealed partial class StartupFilter
         return rest;
     }
 
-    // The startup lines printed by CLRStartup.cpp and the posix host's main.cpp (spike 0002's transcript)
+    // The startup lines printed by CLRStartup.cpp and the posix host's main.cpp (spike 0002's transcript), and those of
+    // a debug run before the program starts (task 0014: the transport's, and Debugger.cpp's discovery loop)
     [GeneratedRegex(@"^(\.NET nanoFramework nanoCLR .*|Copyright .*|Loaded: .*|Loading nanoCLR v.*|Loading Assemblies\.|" +
+                    @"Debugger listening on .*|Debugger (connected|disconnected)\.|Debugger found\. Resuming boot sequence\.|No debugger found\.\.\.|" +
                     @"Loading Deployment Assemblies\.|\.\.\.|Created EE\.|Started Hardware\.|Resolving\.|Ready\.|Total: \(.*|" +
                     @"\s+Assembly: .*|\s+[A-Za-z][A-Za-z ]*=\s+\d+ bytes.*|\s*)$")]
     private static partial Regex StartupLine();
