@@ -1,6 +1,7 @@
-// QCLR Debugger (task 0013): fills in a launch configuration's project, so F5 works in a folder without a launch.json,
-// and offers one configuration per project in Run and Debug's list. Plain JavaScript on VS Code's own API: no packages
-// and no build step. The debugging itself is the qclr-debug adapter (bin/), which VS Code runs with dotnet.
+// QCLR Debugger (tasks 0013, 0014): fills in a launch configuration's project, so F5 works in a folder without a
+// launch.json, offers one configuration per project in Run and Debug's list, and makes relative paths absolute. Plain
+// JavaScript on VS Code's own API: no packages and no build step. The debugging itself is the qclr-debug adapter (bin/),
+// which VS Code runs with dotnet.
 'use strict';
 
 const path = require('path');
@@ -73,12 +74,18 @@ const provider = {
         return { ...config, project };
     },
 
-    // after ${...} substitution: qclr-debug needs an absolute path
+    // after ${...} substitution: qclr-debug needs absolute paths (it doesn't run in the workspace folder): a launch's
+    // project, an attach's tokenFile and symbols folders (task 0014)
     resolveDebugConfigurationWithSubstitutedVariables(folder, config) {
-        if (config.request === 'launch' && typeof config.project === 'string' && !path.isAbsolute(config.project) && folder) {
-            return { ...config, project: path.resolve(folder.uri.fsPath, config.project) };
-        }
-        return config;
+        if (!folder) return config;
+        const absolute = p =>
+            typeof p === 'string' && p && !path.isAbsolute(p) ? path.resolve(folder.uri.fsPath, p) : p;
+        if (config.request === 'launch') return { ...config, project: absolute(config.project) };
+        return {
+            ...config,
+            ...(config.tokenFile !== undefined && { tokenFile: absolute(config.tokenFile) }),
+            ...(Array.isArray(config.symbols) && { symbols: config.symbols.map(absolute) })
+        };
     }
 };
 

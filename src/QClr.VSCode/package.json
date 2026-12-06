@@ -1,8 +1,8 @@
 {
   "name": "qclr-debug",
   "displayName": "QCLR Debugger (QNX)",
-  "description": "Debug C# apps running on Mono on a QNX target: builds, deploys and starts the app with dotnet run, then debugs it over SSH.",
-  "version": "0.1.0",
+  "description": "Debug C# apps running on Mono or nanoCLR on a QNX target: builds, deploys and starts the app with dotnet run, then debugs it over SSH.",
+  "version": "0.2.0",
   "publisher": "qclr",
   "license": "MIT",
   "repository": {
@@ -18,6 +18,8 @@
   "keywords": [
     "qnx",
     "mono",
+    "nanoclr",
+    "nanoframework",
     "c#",
     "debug",
     "qclr"
@@ -41,7 +43,7 @@
     "debuggers": [
       {
         "type": "qclr",
-        "label": "QCLR (Mono on QNX)",
+        "label": "QCLR (Mono or nanoCLR on QNX)",
         "languages": [
           "csharp"
         ],
@@ -52,7 +54,7 @@
             "properties": {
               "project": {
                 "type": "string",
-                "description": "The app's .csproj (an SDK-style project using QClr.Sdk, with a net10.0 target). If it is left out, the workspace's QClr.Sdk project is used, or you pick one. A relative path is taken from the workspace folder.",
+                "description": "The app's .csproj (an SDK-style project using QClr.Sdk, with a net10.0 (Mono) or netnano1.0 (nanoCLR) target). If it is left out, the workspace's QClr.Sdk project is used, or you pick one. A relative path is taken from the workspace folder.",
                 "default": "${workspaceFolder}/App.csproj"
               },
               "target": {
@@ -61,7 +63,7 @@
               },
               "framework": {
                 "type": "string",
-                "description": "Passed to dotnet run as -f. Needed only for a multi-targeted project; must be its Mono (net10.0) leg."
+                "description": "Passed to dotnet run as -f. Needed only for a multi-targeted project: its Mono (net10.0) or nanoCLR (netnano1.0) leg."
               },
               "configuration": {
                 "type": "string",
@@ -87,7 +89,7 @@
               },
               "justMyCode": {
                 "type": "boolean",
-                "description": "Steps stay in the app's own assemblies (those outside the Mono runtime's folder, package assemblies included); an exception is skipped only when none of the app's frames is on the stack. Breakpoints are never filtered.",
+                "description": "Steps stay in the app's own assemblies (on Mono those outside the runtime's folder, package assemblies included; on nanoCLR those with source lines, mscorlib aside); with the \"All exceptions\" filter, an exception is skipped when none of the app's frames is on the stack. Breakpoints are never filtered.",
                 "default": true
               }
             }
@@ -97,18 +99,39 @@
               "port"
             ],
             "properties": {
+              "runtime": {
+                "type": "string",
+                "enum": [
+                  "mono",
+                  "nanoclr"
+                ],
+                "description": "The program's runtime: Mono's soft debugger, or nanoCLR's debugger (which needs tokenFile).",
+                "default": "mono"
+              },
               "address": {
                 "type": "string",
-                "description": "Where Mono's debugger agent (or a forward to it) listens.",
+                "description": "Where the debugger (or a forward to it) listens.",
                 "default": "127.0.0.1"
               },
               "port": {
                 "type": "number",
-                "description": "The agent's port: the one in qclr-run's \"[qclr-run] debugger: 127.0.0.1:N\" line from dotnet run -p:QClrDebugPort=0."
+                "description": "The debugger's port: the one in qclr-run's \"[qclr-run] debugger: 127.0.0.1:N\" line (\"... nanoclr\" for nanoCLR) from dotnet run -p:QClrDebugPort=0."
+              },
+              "tokenFile": {
+                "type": "string",
+                "description": "nanoCLR: the token file given to the run (dotnet run -p:QClrDebugTokenFile=..., or the runner's --debug-token-file): the debugger's password, 1 to 64 bytes. Keep it private and out of the project. A relative path is taken from the workspace folder."
+              },
+              "symbols": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "nanoCLR: the folders with the app's .pdbx, .pdb and .exe or .dll files, such as qclr-run's \"[qclr-run] symbols: DIR\" lines (the build's bin/Debug/netnano1.0). Relative paths are taken from the workspace folder. Without them, frames have names but no source.",
+                "default": []
               },
               "justMyCode": {
                 "type": "boolean",
-                "description": "Steps stay in the app's own assemblies (those outside the Mono runtime's folder, package assemblies included); an exception is skipped only when none of the app's frames is on the stack. Breakpoints are never filtered.",
+                "description": "Steps stay in the app's own assemblies (on Mono those outside the runtime's folder, package assemblies included; on nanoCLR those with source lines, mscorlib aside); with the \"All exceptions\" filter, an exception is skipped when none of the app's frames is on the stack. Breakpoints are never filtered.",
                 "default": true
               }
             }
@@ -133,6 +156,22 @@
               "name": "QCLR: attach to Mono on QNX",
               "address": "127.0.0.1",
               "port": "^${1:55555}"
+            }
+          },
+          {
+            "label": "QCLR: attach to nanoCLR on QNX",
+            "description": "Attach to a nanoCLR app started with dotnet run -p:QClrDebugPort=0 -p:QClrDebugTokenFile=FILE.",
+            "body": {
+              "type": "qclr",
+              "request": "attach",
+              "name": "QCLR: attach to nanoCLR on QNX",
+              "runtime": "nanoclr",
+              "address": "127.0.0.1",
+              "port": "^${1:55555}",
+              "tokenFile": "^\"\\${env:TEMP}/${2:qclr-token.txt}\"",
+              "symbols": [
+                "${3:bin/Debug/netnano1.0}"
+              ]
             }
           }
         ]
