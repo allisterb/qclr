@@ -24,8 +24,10 @@ public static class Program
         // since debugger-libs writes to it (DebuggerLoggingService, Connection's receiver thread). Without --log, nothing
         // is kept: a host may never read the adapter's stderr
         var dapOut = Console.OpenStandardOutput();
+        // an IDE can't pass --log: QCLR_DEBUG_LOG names the file instead
+        var logPath = args is [_, var path] ? path : Environment.GetEnvironmentVariable(LogVariable) is { Length: > 0 } env ? env : null;
         TextWriter logWriter;
-        try { logWriter = args is [_, var logPath] ? TextWriter.Synchronized(new StreamWriter(logPath, append: false) { AutoFlush = true }) : TextWriter.Null; }
+        try { logWriter = logPath is not null ? TextWriter.Synchronized(new StreamWriter(logPath, append: false) { AutoFlush = true }) : TextWriter.Null; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             Console.Error.WriteLine($"qclr-debug: can't write the log: {e.Message}");
@@ -76,6 +78,8 @@ public static class Program
     #region Fields
     private static readonly TimeSpan ReaderGrace = TimeSpan.FromSeconds(3);
 
+    private const string LogVariable = "QCLR_DEBUG_LOG";
+
     private const string Usage = """
         qclr-debug [--log FILE]: a Debug Adapter Protocol adapter for QCLR's Mono and nanoCLR apps on QNX targets
         (tasks 0013, 0014). VS Code and Visual Studio start it and speak DAP on its stdin/stdout. A launch configuration
@@ -83,7 +87,8 @@ public static class Program
         "noBuild" and "assemblyName"; the app runs through dotnet run -p:QClrDebugPort=0 -p:QClrStopOnStdin=true
         -p:QClrDebugTokenFile=..., and qclr-run's ready line names the runtime. An attach configuration gives "address"
         and "port" of a running agent, and for nanoCLR "runtime": "nanoclr", "tokenFile" and "symbols" (folders).
-        --log writes the DAP traffic and the debugger's log to FILE.
+        --log writes the DAP traffic and the debugger's log to FILE; without it, the QCLR_DEBUG_LOG environment variable
+        names the file (for a session an IDE starts).
         """;
     #endregion
 }

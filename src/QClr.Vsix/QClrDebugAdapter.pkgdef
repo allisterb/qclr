@@ -12,6 +12,8 @@
 "ExceptionConditions"=dword:00000000
 "Name"="QCLR (QNX)"
 "Language"="C#"
+; the C# language service (VS's Microsoft.VisualStudio.LanguageServices.CSharp.pkgdef): maps .cs source for the host
+"LanguageId"="{694DD9B6-B865-4C5B-AD85-86356E9C88DC}"
 "Adapter"="$PackageFolder$\adapter\qclr-debug.exe"
 "LocalsScopeName"="Locals"
 ; the adapter's exception filters, shown in the Exception Settings window
