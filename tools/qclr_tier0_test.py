@@ -1,4 +1,4 @@
-"""On-target test matrix for QCLR's Tier 0 runtime (task 0017, step 1).
+"""On-target test matrix for QCLR's Tier 0 runtime (task 0017, steps 1 and 2).
 
 Usage: python -I tools/qclr_tier0_test.py [--arch x86_64|aarch64 ...] [--work DIR] [--sdp DIR] [--identity KEY]
                                           [--host-x86_64 HOST --known-hosts-x86_64 FILE]
@@ -8,7 +8,8 @@ Builds each program in tests/tier0 once per architecture with tools/qclr_native_
 ILCompiler, qcc), copies the executables to /tmp/qclr-tier0 on that architecture's target over SSH (keys pinned by
 the known_hosts file) and runs every case, one at a time. A run case passes when the process exits with the expected
 code; a fail-fast case must also print "qclr: fail-fast <reason>:" on stderr, and a success case must print every
-expected "[T0] check name=..." line with pass=1. A link case passes when the link fails naming the symbol. --arch
+expected "[T0] check name=..." line with pass=1 (Loop's case also its "[T0LOOP]" line: every requested sample, none
+missed, median lateness under 500 us; its numbers go in the PASS line). A link case passes when the link fails naming the symbol. --arch
 (repeatable) limits the architectures, default both. An architecture without a host is built only: its run cases are
 reported SKIP and fail the run unless --build-only is given. Prints one line per case and a summary; exit 0 only if
 every case passed. /tmp/qclr-tier0 is removed on each target at the start and the end; a core file a case's program
@@ -32,9 +33,23 @@ HELLO_CHECKS = ("span", "preinit_array", "string_literal", "eager_cctor", "struc
 CHECKS_CHECKS = ("generic_sum_int", "generic_sum_long", "generic_sizeof", "generic_struct", "constrained_call",
                  "inline_array", "ref_struct", "function_pointer", "unmanaged_callers_only", "pinvoke_return",
                  "pinvoke_int", "generic_box_elided", "eager_cctor_reference")
+LOOP_CHECKS = ("samples_arg", "cycles_per_second", "monotonic_clock", "sporadic_set", "sporadic_priority_at_set_info",
+               "sporadic_priority_after_period", "fifo_set", "fifo_priority", "pin_cpu0", "channel_create", "connect",
+               "pulse_send", "pulse_receive", "name_open_missing", "trace_event", "timer_tolerance", "cycles_advance",
+               "loop_rate")
+QNX_ERRORS_CHECKS = ("set_priority_300", "set_priority_300_unchanged", "pin_empty_mask", "timer_tolerance_negative",
+                     "timer_tolerance_after_negative", "timer_tolerance_restore", "timer_tolerance_again","name_open_128", "name_open_127_missing",
+                     "pulse_send_bad_connection", "pulse_send_bad_code", "name_open_control_char",
+                     "disconnect_bad_connection", "sleep_until_negative", "sleep_until_past", "overrun_missed", "overrun_wait_returns", "overrun_next_on_schedule")
+LOOP_SAMPLES = 2000
+# Bound on the 1 kHz loop's median wake-up lateness. With the sub-tick timer tolerance it is ~133 us on the QEMU guest
+# and ~3 us on the Pi 4; without it a wake-up waits for the 1 ms tick (~977 us), so this catches lost high resolution.
+LOOP_MEDIAN_US = 500
 
 # (case name, program, arguments, expectation). Expectations: ("exit", code, checks) for a success run, ("fail", reason)
 # for a fail-fast (QClr.Rt.Runtime.Reason* or a program's own code), ("link", symbol) for a link-time rejection.
+# ("exit", code, checks, samples) also requires Loop's "[T0LOOP]" line: that many samples, none missed, median under
+# LOOP_MEDIAN_US.
 CASES = [
     ("hello", "Hello", [], ("exit", 42, HELLO_CHECKS)),
     ("hello-bounds", "Hello", ["bounds"], ("fail", 64)),
@@ -50,6 +65,11 @@ CASES = [
     ("checks-nullstring", "Checks", ["nullstring"], ("fail", 65)),
     ("spaninit", "SpanInit", [], ("exit", 42, ("stackalloc_int_init", "stackalloc_long_init", "stackalloc_byte_init"))),
     ("spandata", "SpanData", [], ("exit", 42, ("readonly_span_byte_data", "readonly_span_int_data"))),
+    ("loop", "Loop", [str(LOOP_SAMPLES)], ("exit", 42, LOOP_CHECKS, LOOP_SAMPLES)),
+    ("qnx-errors", "QnxErrors", [], ("exit", 42, QNX_ERRORS_CHECKS)),
+    ("qnx-errors-zeroperiod", "QnxErrors", ["zeroperiod"], ("fail", 68)),
+    ("qnx-errors-defaulttimer", "QnxErrors", ["defaulttimer"], ("fail", 70)),
+    ("qnx-errors-nohrtimer", "QnxErrors", ["nohrtimer"], ("fail", 76)),
 ]
 
 SIGNALS = {1: "SIGHUP", 4: "SIGILL", 5: "SIGTRAP", 6: "SIGABRT", 7: "SIGEMT", 8: "SIGFPE", 9: "SIGKILL", 10: "SIGBUS",
@@ -117,13 +137,34 @@ def judge(expect, output):
         problems = ([f"exit {describe(code)}, expected {want}"] if code != want else []) + \
                    ([f"missing checks {','.join(missing)}"] if missing else []) + \
                    ([f"failed checks {','.join(failed)}"] if failed else [])
-        return (not problems), "; ".join(problems) or f"exit {code}, {len(checks)} checks pass"
+        loop = judge_loop(expect[3], output) if len(expect) > 3 else (True, "")
+        problems += [] if loop[0] else [loop[1]]
+        return (not problems), "; ".join(problems) or f"exit {code}, {len(checks)} checks pass" + \
+            (f", {loop[1]}" if loop[1] else "")
     reason = expect[1]
     line = re.search(r"^qclr: fail-fast (\d+): (.*)$", output, re.M)
     if code == reason and line and int(line[1]) == reason:
         return True, f"exit {code}, \"{line[0].strip()}\""
     got = f"exit {describe(code)}" + (f", \"{line[0].strip()}\"" if line else ", no fail-fast line")
     return False, f"{got}; expected fail-fast {reason}"
+
+
+def judge_loop(samples, output):
+    """Checks Loop's "[T0LOOP] key=value ..." line; returns (ok, the line's numbers or the problems)."""
+    line = re.search(r"^\[T0LOOP\] (.*)$", output, re.M)
+    if not line:
+        return False, "no [T0LOOP] line"
+    values = {k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)", line[1])}
+    keys = ("samples", "median_us", "p99_us", "p999_us", "max_ns", "missed", "over_2ms")
+    missing = [k for k in keys if k not in values]
+    if missing:
+        return False, f"[T0LOOP] lacks {','.join(missing)}"
+    problems = ([f"samples {values['samples']}, expected {samples}"] if values["samples"] != samples else []) + \
+               ([f"missed {values['missed']}, expected 0"] if values["missed"] else []) + \
+               ([f"median {values['median_us']} us, expected < {LOOP_MEDIAN_US}"]
+                if values["median_us"] >= LOOP_MEDIAN_US else [])
+    numbers = " ".join(f"{k}={values[k]}" for k in keys)
+    return (not problems), "; ".join(problems + [f"[T0LOOP] {numbers}"]) if problems else f"[T0LOOP] {numbers}"
 
 
 def main():

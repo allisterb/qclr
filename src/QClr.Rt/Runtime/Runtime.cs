@@ -118,6 +118,9 @@ namespace QClr.Rt
         /// <summary>A memory fault away from address 0: a bad pointer in unsafe code, or a stack overflow.</summary>
         public const int ReasonMemoryFault = 75;
 
+        /// <summary>A periodic wait whose sleep the kernel refused (e.g. EPERM for a sub-tick tolerance without the ability).</summary>
+        public const int ReasonTimer = 76;
+
         internal static int argumentCount;
         internal static byte** arguments;
 

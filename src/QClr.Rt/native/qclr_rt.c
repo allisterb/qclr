@@ -3,6 +3,9 @@
  * and the entry points ILCompiler-generated code calls that need no runtime in Tier 0 (no GC, no exception handling, no
  * thread suspension). Linked with the ILCompiler object and qclr_rt_<arch>.S by tools/qclr_native_build.py.
  */
+#include <errno.h>
+#include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -156,6 +159,120 @@ void RhpRethrow(void)
 void RhDebugBreak(void)
 {
     __builtin_trap();
+}
+
+/* ---- QClr.Rt.Qnx helpers: what libc offers only as inline functions, macros or structures. ---- */
+
+#include <sys/neutrino.h>
+#include <sys/syspage.h>
+
+/* errno, read by managed code right after the call that set it (DllImport SetLastError isn't supported). */
+int qclr_rt_errno(void)
+{
+    return errno;
+}
+
+/* ClockCycles() is an inline function (RDTSC / CNTVCT_EL0), synchronized across cores on QNX 8. */
+uint64_t qclr_rt_clock_cycles(void)
+{
+    return ClockCycles();
+}
+
+uint64_t qclr_rt_cycles_per_second(void)
+{
+    return SYSPAGE_ENTRY(qtime)->cycles_per_sec;
+}
+
+/* The calling thread's policy and priority (SCHED_FIFO, SCHED_RR, SCHED_OTHER). Errno. */
+int qclr_rt_set_scheduling(int policy, int priority)
+{
+    struct sched_param param;
+    memset(&param, 0, sizeof(param));
+    param.sched_priority = priority;
+    return pthread_setschedparam(pthread_self(), policy, &param);
+}
+
+/* SCHED_SPORADIC: priority while it has budget, lowPriority once the budget is spent; budgetNs replenished every
+   periodNs, at most maxReplenishments pending. Errno. */
+int qclr_rt_set_sporadic(int priority, int lowPriority, int64_t budgetNs, int64_t periodNs, int maxReplenishments)
+{
+    struct sched_param param;
+    memset(&param, 0, sizeof(param));
+    param.sched_priority = priority;
+    param.sched_ss_low_priority = lowPriority;
+    param.sched_ss_init_budget.tv_sec = budgetNs / 1000000000;
+    param.sched_ss_init_budget.tv_nsec = budgetNs % 1000000000;
+    param.sched_ss_repl_period.tv_sec = periodNs / 1000000000;
+    param.sched_ss_repl_period.tv_nsec = periodNs % 1000000000;
+    param.sched_ss_max_repl = maxReplenishments;
+    return pthread_setschedparam(pthread_self(), SCHED_SPORADIC, &param);
+}
+
+/* Sleeps until CLOCK_MONOTONIC reaches deadlineNs. A tolerance below the tick (1 ms) makes the wake-up high-resolution;
+   it is set right before each _NTO_TIMEOUT_NANOSLEEP, as the TimerTimeout docs advise. Measured on QEMU (task 0017
+   step 2): clock_nanosleep with only procmgr_timer_tolerance(1000) set stayed tick-bound (1 kHz loop median 977 us);
+   per-call TIMER_TOLERANCE gave 133 us. Below the tick needs PROCMGR_AID_HIGH_RESOLUTION_TIMER (EPERM without).
+   0 keeps tick timing. Signals resume the sleep. Errno. */
+int qclr_rt_sleep_until(int64_t deadlineNs, uint64_t toleranceNs)
+{
+    if (deadlineNs < 0)
+    {
+        return EINVAL;
+    }
+
+    for (;;)
+    {
+        if (toleranceNs != 0 && TimerTimeout(CLOCK_MONOTONIC, TIMER_TOLERANCE, NULL, &toleranceNs, NULL) == -1)
+        {
+            return errno;
+        }
+
+        uint64_t deadline = (uint64_t)deadlineNs;
+        if (TimerTimeout(CLOCK_MONOTONIC, TIMER_ABSTIME | _NTO_TIMEOUT_NANOSLEEP, NULL, &deadline, NULL) != -1 ||
+            errno == ETIMEDOUT)
+        {
+            return 0;
+        }
+
+        if (errno != EINTR)
+        {
+            return errno;
+        }
+    }
+}
+
+/* The calling thread's priority now (inherited included), or -1. */
+int qclr_rt_current_priority(void)
+{
+    struct sched_param param;
+    return SchedGet(0, 0, &param) == -1 ? -1 : param.sched_curpriority;
+}
+
+/* Pins the calling thread to the CPUs in mask (bit n: CPU n). Errno. */
+int qclr_rt_set_runmask(uint32_t mask)
+{
+    return ThreadCtl(_NTO_TCTL_RUNMASK, (void *)(uintptr_t)mask) == -1 ? errno : 0;
+}
+
+/* Waits for a pulse on chid. Errno; code and value get the pulse's. */
+int qclr_rt_receive_pulse(int chid, int *code, int *value)
+{
+    struct _pulse pulse;
+    for (;;)
+    {
+        if (MsgReceivePulse(chid, &pulse, sizeof(pulse), NULL) == -1)
+        {
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            return errno;
+        }
+
+        *code = pulse.code;
+        *value = pulse.value.sival_int;
+        return 0;
+    }
 }
 
 /*
