@@ -45,6 +45,12 @@ namespace QClrNoGcTest
             CheckStats();
             CheckResetPauses();
             CheckProfileSwitch();
+            CheckMmuErrors();
+            CheckMmuAfterReset();
+            CheckMmuAfterCollect();
+            CheckFeasibility();
+            CheckResetCycles();
+            CheckBatchCycles();
 
             _churn = false;
             churn.Join();
@@ -301,6 +307,230 @@ namespace QClrNoGcTest
                    "original=" + ((int)original).ToString() + " batch_steps=" + batchSteps.ToString() +
                        " lowlatency_steps=" + lowSteps.ToString() + " lowlatency_cycles=" + lowCycles.ToString() +
                        " read_back=" + (readBack ? "1" : "0"));
+        }
+
+        private static void CheckMmuErrors()
+        {
+            bool zero = false, negative = false;
+
+            try
+            {
+                GcPolicy.GetMinimumMutatorUtilization(0);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                zero = true;
+            }
+
+            try
+            {
+                GcPolicy.GetMinimumMutatorUtilization(-1);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                negative = true;
+            }
+
+            Report("mmu_errors", zero && negative,
+                   "zero=" + (zero ? "1" : "0") + " negative=" + (negative ? "1" : "0"));
+        }
+
+        // An empty pause log has an MMU of exactly 1. Stop-the-world after a collection, with the churn paused, so no
+        // GC work runs between the reset and the reads; the MMU is read before GetStats, which allocates.
+        private static void CheckMmuAfterReset()
+        {
+            GcProfile original = GcPolicy.Profile;
+            QuietBatch();
+            GC.Collect();
+            GcPolicy.ResetPauseStats();
+            double mmu = GcPolicy.GetMinimumMutatorUtilization(1000);
+            GcStats s = GcPolicy.GetStats();
+            GcPolicy.Profile = original;
+            _churnPaused = false;
+            Report("mmu_after_reset", s.PauseLogPauses == 0 && s.PauseLogDropped == 0 && mmu == 1.0,
+                   "pauses=" + s.PauseLogPauses.ToString() + " dropped=" + s.PauseLogDropped.ToString() + " mmu_1ms=" +
+                       mmu.ToString() + " log_us=" + s.PauseLogMicroseconds.ToString());
+        }
+
+        // GC.Collect in the run's own profile logs at least one pause, longer than 1 us: a 1 us window inside it has
+        // no mutator time, and any window holding it has less than all (the MMU is floored to parts per million).
+        private static void CheckMmuAfterCollect()
+        {
+            _churnPaused = true;
+            Thread.Sleep(20);
+            GcPolicy.ResetPauseStats();
+            GC.Collect();
+
+            // Spin (no sleep, no allocation) so the log's interval is well past 4x the pause and the 4m window below is
+            // found by the sliding search, not cut to the whole interval.
+            DateTime spinUntil = DateTime.UtcNow.AddMilliseconds(20);
+            while (DateTime.UtcNow < spinUntil)
+            {
+            }
+
+            double mmu1us = GcPolicy.GetMinimumMutatorUtilization(1);
+            double mmu10s = GcPolicy.GetMinimumMutatorUtilization(10000000);
+            GcStats s = GcPolicy.GetStats();
+
+            // The longest pause, m us (floored), is logged: the main thread stayed ready since the reset, so none of the
+            // GC work ran idle (idle pauses count in MaxPauseMicroseconds but not in the log). A window of m fits inside
+            // it (MMU 0; up to 2/m allowed for rounding), and a window of 4m holding it is at least a quarter paused
+            // (MMU <= 0.75; 0.8 allowed). Pauses after the stats read only lower both.
+            long m = s.MaxPauseMicroseconds;
+            double mmuM = m >= 2 ? GcPolicy.GetMinimumMutatorUtilization((int)m) : -1;
+            double mmu4M = m >= 2 ? GcPolicy.GetMinimumMutatorUtilization((int)(m * 4)) : -1;
+            _churnPaused = false;
+
+            Report("mmu_after_collect",
+                   s.PauseLogPauses >= 1 && s.PauseLogDropped == 0 && mmu1us == 0.0 && mmu10s >= 0.0 && mmu10s < 1.0 &&
+                       s.MaxPauseMicroseconds <= s.PauseLogMicroseconds,
+                   "pauses=" + s.PauseLogPauses.ToString() + " dropped=" + s.PauseLogDropped.ToString() + " mmu_1us=" +
+                       mmu1us.ToString() + " mmu_10s=" + mmu10s.ToString() + " max_us=" +
+                       s.MaxPauseMicroseconds.ToString() + " log_us=" + s.PauseLogMicroseconds.ToString());
+            Report("mmu_pause_window", m >= 2 && mmuM >= 0.0 && mmuM <= 2.0 / m && mmu4M >= 0.0 && mmu4M <= 0.8,
+                   "max_us=" + m.ToString() + " mmu_max=" + mmuM.ToString() + " limit_max=" + (2.0 / m).ToString() +
+                       " mmu_4max=" + mmu4M.ToString() + " limit_4max=0.8");
+        }
+
+        private const int GarbageBytes = 1024;
+        private const int GarbageBurst = 64; // 64 KB between 1 ms sleeps
+        private const int GarbageMinBursts = 500;
+        private static int _garbageBursts = GarbageMinBursts; // CheckFeasibility's volume, reused by CheckBatchCycles
+
+        // Short-lived garbage with a small live set: a 256-slot ring of 1 KB arrays.
+        private static void Garbage(object[] ring, int bursts)
+        {
+            for (int b = 0; b < bursts; b++)
+            {
+                for (int i = 0; i < GarbageBurst; i++)
+                {
+                    ring[(b * GarbageBurst + i) % ring.Length] = new byte[GarbageBytes];
+                }
+
+                Thread.Sleep(1);
+            }
+        }
+
+        // Incremental profiles: garbage until several cycles have finished and one started after the reset has been
+        // swept (or 20 s), then the per-cycle figures against the run's own counts, and the tracked MMU against the log.
+        private static void CheckFeasibility()
+        {
+            if (GcPolicy.Profile == GcProfile.Batch)
+            {
+                Debug.WriteLine("[NOGC] info name=feasibility skipped=batch_profile");
+                return;
+            }
+
+            _churnPaused = true;
+            Thread.Sleep(20);
+            object[] ring = new object[256];
+            // Snapshot, then reset: a measured cycle starts after the reset, so its allocation and completion both fall
+            // after the snapshot, with no window between the reset and the snapshot (GetStats allocates) to race in.
+            GcStats before = GcPolicy.GetStats();
+            GcPolicy.ResetPauseStats();
+            GcStats s = GcPolicy.GetStats();
+            DateTime deadline = DateTime.UtcNow.AddSeconds(20);
+            int bursts = 0;
+
+            while ((s.CyclesCompleted - before.CyclesCompleted < 3 || s.CyclesMeasured < 1) && DateTime.UtcNow < deadline)
+            {
+                Garbage(ring, 16);
+                bursts += 16;
+                s = GcPolicy.GetStats();
+            }
+
+            // The tracked 1 ms window (NANOCLR_GC_MMU=1) against 1.001 ms, always from the log: over the same interval
+            // they differ by at most about 1 us of pause per ms. Read before the churn resumes; GetStats after, since
+            // the dropped count only grows.
+            double mmuTracked = GcPolicy.GetMinimumMutatorUtilization(1000);
+            double mmuLog = GcPolicy.GetMinimumMutatorUtilization(1001);
+            GcStats m = GcPolicy.GetStats();
+
+            _sink = ring;
+            _churnPaused = false;
+            _garbageBursts = bursts > GarbageMinBursts ? bursts : GarbageMinBursts;
+
+            // Every measured cycle allocated (by the runtime's figure, at most everything) between the snapshots and
+            // completed between them; the live set (runtime and static data; the ring arrays a cycle allocated are left
+            // out) is non-zero and the heap holds it.
+            long cycles = s.CyclesCompleted - before.CyclesCompleted;
+            long allocated = s.AllocatedBytes - before.AllocatedBytes;
+            bool ok = cycles > 0 && s.CyclesMeasured >= 1 && s.CyclesMeasured <= cycles &&
+                      s.MaxCycleAllocatedBytes > 0 && s.MaxCycleAllocatedBytes <= allocated &&
+                      s.MaxCycleLiveBytes > 0 && s.MaxCycleLiveBytes <= s.HeapBytes;
+            Report("feasibility", ok,
+                   "cycles_completed=" + cycles.ToString() + " cycles_measured=" + s.CyclesMeasured.ToString() +
+                       " allocated=" + allocated.ToString() +
+                       " bursts=" + bursts.ToString() + " heap=" + s.HeapBytes.ToString() + " last_live=" +
+                       s.LastCycleLiveBytes.ToString() + " last_alloc=" + s.LastCycleAllocatedBytes.ToString() +
+                       " max_live=" + s.MaxCycleLiveBytes.ToString() + " max_alloc=" +
+                       s.MaxCycleAllocatedBytes.ToString() + " headroom=" + s.FeasibilityHeadroomBytes.ToString() +
+                       " recommended_heap=" + s.RecommendedHeapBytes.ToString() + " feasible=" +
+                       (s.IsFeasible ? "1" : "0") + " aborted=" + (s.CyclesAborted - before.CyclesAborted).ToString());
+
+            string mmuDetails = "mmu_1000us=" + mmuTracked.ToString() + " mmu_1001us=" + mmuLog.ToString() + " pauses=" +
+                                m.PauseLogPauses.ToString() + " dropped=" + m.PauseLogDropped.ToString() + " log_us=" +
+                                m.PauseLogMicroseconds.ToString();
+
+            // Overwritten pauses: the tracked window covers the whole run, the log only its end, so they may differ.
+            if (m.PauseLogDropped != 0)
+            {
+                Debug.WriteLine("[NOGC] info name=mmu_tracked skipped=log_dropped " + mmuDetails);
+                return;
+            }
+
+            double diff = mmuTracked - mmuLog;
+            Report("mmu_tracked", mmuTracked >= 0.0 && mmuTracked <= 1.0 && diff <= 0.01 && diff >= -0.01, mmuDetails);
+        }
+
+        // ResetPauseStats clears the per-cycle figures and the pause log. Stop-the-world after a collection, so no
+        // cycle can be swept and no pause logged between the reset and the read. Under an incremental profile
+        // CheckFeasibility has just measured cycles, so the reset has something to clear.
+        private static void CheckResetCycles()
+        {
+            GcProfile original = GcPolicy.Profile;
+            GcStats before = GcPolicy.GetStats();
+            QuietBatch();
+            GC.Collect();
+            GcPolicy.ResetPauseStats();
+            GcStats s = GcPolicy.GetStats();
+            GcPolicy.Profile = original;
+            _churnPaused = false;
+
+            bool measured = original == GcProfile.Batch || before.CyclesMeasured >= 1;
+            Report("reset_cycles",
+                   measured && s.CyclesMeasured == 0 && s.LastCycleLiveBytes == 0 && s.LastCycleAllocatedBytes == 0 &&
+                       s.MaxCycleLiveBytes == 0 && s.MaxCycleAllocatedBytes == 0 && s.PauseLogPauses == 0 &&
+                       s.PauseLogDropped == 0 && !s.IsFeasible,
+                   "measured_before=" + before.CyclesMeasured.ToString() + " max_live_before=" +
+                       before.MaxCycleLiveBytes.ToString() + " max_alloc_before=" + before.MaxCycleAllocatedBytes.ToString() +
+                       " measured_after=" + s.CyclesMeasured.ToString() + " max_live_after=" +
+                       s.MaxCycleLiveBytes.ToString() + " max_alloc_after=" + s.MaxCycleAllocatedBytes.ToString() +
+                       " pauses_after=" + s.PauseLogPauses.ToString());
+        }
+
+        // Stop-the-world measures no cycles, however much is allocated, so feasibility is never claimed.
+        private static void CheckBatchCycles()
+        {
+            GcProfile original = GcPolicy.Profile;
+            QuietBatch();
+            object[] ring = new object[256];
+            GcPolicy.ResetPauseStats();
+            GcStats before = GcPolicy.GetStats();
+            Garbage(ring, _garbageBursts);
+            GcStats s = GcPolicy.GetStats();
+            _sink = ring;
+            GcPolicy.Profile = original;
+            _churnPaused = false;
+
+            long allocated = s.AllocatedBytes - before.AllocatedBytes;
+            Report("batch_cycles",
+                   s.CyclesMeasured == 0 && !s.IsFeasible && s.MaxCycleLiveBytes == 0 && s.MaxCycleAllocatedBytes == 0 &&
+                       allocated >= (long)_garbageBursts * GarbageBurst * GarbageBytes,
+                   "bursts=" + _garbageBursts.ToString() + " allocated=" + allocated.ToString() + " collections=" +
+                       (s.Collections - before.Collections).ToString() + " steps=" +
+                       (s.IncrementalSteps - before.IncrementalSteps).ToString() + " cycles_measured=" +
+                       s.CyclesMeasured.ToString() + " feasible=" + (s.IsFeasible ? "1" : "0"));
         }
 
         private const int Chunk = 64 * 1024;

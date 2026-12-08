@@ -55,9 +55,32 @@ namespace QClr.Device
             return new GcStats(values);
         }
 
-        /// <summary>Resets the last, maximum and total pause, e.g. at the start of a measurement phase.</summary>
+        /// <summary>
+        /// Resets the last, maximum and total pause, the pause log behind
+        /// <see cref="GetMinimumMutatorUtilization"/> and the per-cycle figures behind
+        /// <see cref="GcStats.IsFeasible"/>, e.g. at the start of a measurement phase.
+        /// </summary>
         [MethodImpl(MethodImplOptions.InternalCall)]
         public static extern void ResetPauseStats();
+
+        /// <summary>
+        /// Minimum mutator utilization: the smallest share, 0 to 1, of any <paramref name="windowMicroseconds"/> window
+        /// left to managed code by GC pauses, over the last 32,768 pauses (<see cref="GcStats.PauseLogMicroseconds"/>);
+        /// the call takes time in proportion to them. With <c>NANOCLR_GC_MMU=1</c> (or <c>NANOCLR_GC_MMU_REPORT=1</c>),
+        /// windows of 1, 2, 5, 10, 20, 50, 100, 200, 500 and 1,000 ms cover the whole time since
+        /// <see cref="ResetPauseStats"/> or the program's start instead, kept up at a small cost per pause. GC work run
+        /// while no thread was ready is not counted. A window longer than the time covered is cut to it.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="windowMicroseconds"/> is not positive.</exception>
+        public static double GetMinimumMutatorUtilization(int windowMicroseconds)
+        {
+            if (windowMicroseconds <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(windowMicroseconds));
+            }
+
+            return NativeGetMmu(windowMicroseconds) / 1000000.0;
+        }
 
         /// <summary>
         /// Collects (with compaction), runs pending finalizers, then starts a no-GC region if at least
@@ -103,6 +126,10 @@ namespace QClr.Device
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void NativeGetStats(long[] values);
+
+        // Parts per million
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern int NativeGetMmu(int windowMicroseconds);
 
         #endregion
     }
