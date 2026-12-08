@@ -1,0 +1,17 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Restores the ahead-of-time compiler host (ilc.exe and the JITs for x64 and arm64 targets) for QCLR's Tier 0
+       (docs/internal/agent/tasks/0017-tier0-native-runtime.md). Tier 0 brings its own system module (QClr.Rt), so
+       only the host package is needed, not Microsoft.DotNet.ILCompiler's targets or runtime packages. It compiles
+       nothing of its own; the lock file pins the package like every other dependency in the repository. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="runtime.win-x64.Microsoft.DotNet.ILCompiler" Version="10.0.15" />
+  </ItemGroup>
+
+</Project>

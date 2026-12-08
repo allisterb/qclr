@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- QClr.Rt: the system module of QCLR's Tier 0 (docs/internal/agent/tasks/0017-tier0-native-runtime.md). Programs
+       compile against it instead of a BCL, and ILCompiler (tests/tier0/Ilc.csproj) compiles both, with QClr.Rt as the system module, into a native QNX executable with no GC, no exception handling and no runtime threads.
+       Its native layer is native/ (C and assembly); tools/qclr_native_build.py drives the whole build. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>QClr.Rt</AssemblyName>
+    <RootNamespace>QClr.Rt</RootNamespace>
+    <!-- It is the core library: no reference to any other. -->
+    <NoStdLib>true</NoStdLib>
+    <NoConfig>true</NoConfig>
+    <NoCompilerStandardLib>true</NoCompilerStandardLib>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <RuntimeMetadataVersion>v4.0.30319</RuntimeMetadataVersion>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <!-- The core library defines System.* itself; these warnings are about that. -->
+    <NoWarn>$(NoWarn);CS0169;CS0649;CS0660;CS0661;CS8500;CS8981;CS0436</NoWarn>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="**\*.cs" Exclude="bin\**;obj\**" />
+  </ItemGroup>
+
+</Project>
