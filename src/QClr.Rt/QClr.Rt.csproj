@@ -1,10 +1,22 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project>
+  <!-- The SDK is imported explicitly, so this project's RunResolvePackageDependencies (below) comes after the SDK's -->
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
 
   <!-- QClr.Rt: the system module of QCLR's Tier 0 (docs/internal/agent/tasks/0017-tier0-native-runtime.md). Programs
        compile against it instead of a BCL, and ILCompiler (tests/tier0/Ilc.csproj) compiles both, with QClr.Rt as the system module, into a native QNX executable with no GC, no exception handling and no runtime threads.
        Its native layer is native/ (C and assembly); tools/qclr_native_build.py drives the whole build. -->
+  <!-- netrt10, Tier 0's own framework (QClr.Sdk's Sdk.targets explains the identifier), so Tier 0 programs can
+       reference this project: NuGet refuses a net10.0 one (NU1201). The empty reference layout is QClr.Sdk's. -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>netrt10</TargetFramework>
+    <TargetFrameworkIdentifier>netrt10</TargetFrameworkIdentifier>
+    <TargetFrameworkVersion>v0.0</TargetFrameworkVersion>
+    <TargetFrameworkMoniker>netrt10,Version=v0.0</TargetFrameworkMoniker>
+    <TargetFrameworkRootPath>$(MSBuildThisFileDirectory)..\QClr.Sdk\Sdk\ref\</TargetFrameworkRootPath>
+    <SkipResolvePackageAssets>true</SkipResolvePackageAssets>
+    <RestoreEnablePackagePruning>false</RestoreEnablePackagePruning>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
     <OutputType>Library</OutputType>
     <AssemblyName>QClr.Rt</AssemblyName>
     <RootNamespace>QClr.Rt</RootNamespace>
@@ -30,5 +42,11 @@
   <ItemGroup>
     <Compile Include="**\*.cs" Exclude="bin\**;obj\**" />
   </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+
+  <!-- Replaces the SDK's, as QClr.Sdk's QClr.Native.targets does: the SDK can't find netrt10 in the restore output
+       (NETSDK1005) -->
+  <Target Name="RunResolvePackageDependencies" />
 
 </Project>

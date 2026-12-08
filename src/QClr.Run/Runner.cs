@@ -50,6 +50,7 @@ public sealed partial class Runner
     public static string Exec(RunRequest request, string app, string runtime, int? agentPort = null, string? tokenPath = null)
     {
         var debug = request.Debug is { } d && agentPort is { } p ? (Options: d, Port: p) : ((DebugOptions Options, int Port)?)null;
+        if (request.Runtime == "native") return NativeExec(app, request.AppName, request.Environment, request.ProgramArguments);
         return request.Runtime == "mono"
             ? MonoExec(app, runtime, request.AppName, request.Environment, request.ProgramArguments, request.Natives is { Count: > 0 },
                        debug is { } m ? m.Options.AgentOptions(m.Port) : null)
@@ -64,7 +65,27 @@ public sealed partial class Runner
     public static string TokenPath(string app, string id) => RemoteShell.Join(app, DebugFolder, TokenPrefix + id);
 
     /// <summary>The program a runtime folder starts, relative to it.</summary>
-    public static string ProgramOf(string runtime) => runtime == "mono" ? MonoRunner : NanoClrRunner;
+    public static string ProgramOf(string runtime) => runtime switch
+    {
+        "mono" => MonoRunner,
+        "nanoclr" => NanoClrRunner,
+        _ => throw new ArgumentException($"{runtime} has no runtime folder program", nameof(runtime))
+    };
+
+    /// <summary>
+    /// The absolute path of the process a run starts: the runtime's program, or a Tier 0 program's own executable in
+    /// the app folder (task 0017), which has no runtime folder.
+    /// </summary>
+    public static string ExePath(RunRequest request, string app, string runtime) =>
+        request.Runtime == "native" ? RemoteShell.Join(app, request.AppName) : RemoteShell.Join(runtime, ProgramOf(request.Runtime));
+
+    /// <summary>
+    /// Execs a Tier 0 program (task 0017) by absolute path, with the user's variables and its arguments. It needs no
+    /// search paths: the executable is static apart from libc.
+    /// </summary>
+    public static string NativeExec(string app, string appName, IEnumerable<KeyValuePair<string, string>> environment, IEnumerable<string> arguments) =>
+        $"exec env {string.Concat(environment.Select(e => $"{e.Key}={RemoteShell.Quote(e.Value)} "))}{RemoteShell.Quote(RemoteShell.Join(app, appName))}" +
+        string.Concat(arguments.Select(a => " " + RemoteShell.Quote(a)));
 
     /// <summary>
     /// Execs mono-sgen by absolute path on <c>&lt;app&gt;/&lt;name&gt;.dll</c>. The app folder comes first in MONO_PATH, so its
@@ -161,10 +182,20 @@ public sealed partial class Runner
     /// the posix nanoCLR runner takes none.
     /// </summary>
     public static string StartScript(RunRequest request, string app, string runtime) =>
-        $"#!/bin/sh\n# Starts {request.AppName} on {(request.Runtime == "mono" ? "Mono" : "nanoCLR")}. Written by qclr-run deploy; a redeploy rewrites it.\n" +
+        $"#!/bin/sh\n# Starts {request.AppName} {request.Runtime switch { "mono" => "on Mono", "native" => "(Tier 0)", _ => "on nanoCLR" }}. Written by qclr-run deploy; a redeploy rewrites it.\n" +
         $"cd {RemoteShell.Quote(app)} || exit 1\n" +
-        $"{{ printf '%s\\n' \"$$\" {RemoteShell.Quote(RemoteShell.Join(runtime, ProgramOf(request.Runtime)))} {RemoteShell.Quote(app)} > .run.pid.$$ && mv -f .run.pid.$$ run.pid; }} 2>/dev/null || rm -f .run.pid.$$\n" +
-        $"{Exec(request with { ProgramArguments = [] }, app, runtime)}{(request.Runtime == "mono" ? " \"$@\"" : "")}\n";
+        $"{{ printf '%s\\n' \"$$\" {RemoteShell.Quote(ExePath(request, app, runtime))} {RemoteShell.Quote(app)} > .run.pid.$$ && mv -f .run.pid.$$ run.pid; }} 2>/dev/null || rm -f .run.pid.$$\n" +
+        $"{Exec(request with { ProgramArguments = [] }, app, runtime)}{(request.Runtime == "nanoclr" ? "" : " \"$@\"")}\n";
+
+    // A Tier 0 program has no runtime folder: its executable is the app's own file, made executable after an upload
+    private string EnsureRuntimeOrNone(Deployer deployer, RunRequest request, string? forFolder, CancellationToken cancel) =>
+        request.Runtime == "native" ? "" : deployer.EnsureRuntime(request.Runtime, request.Arch, request.RuntimeFiles, forFolder: forFolder, cancel: cancel);
+
+    private void MakeExecutable(RunRequest request, string app)
+    {
+        if (request.Runtime == "native")
+            session.Checked($"chmod 700 {RemoteShell.Quote(RemoteShell.Join(app, request.AppName))}", "making the Tier 0 program executable");
+    }
 
     /// <summary>
     /// Uploads the runtime and the app (to <c>apps/&lt;name&gt;-&lt;runtime&gt;</c>, or <paramref name="deployFolder"/>,
@@ -184,10 +215,11 @@ public sealed partial class Runner
         using (TargetLock.Acquire(session, physicalRoot, log, cancel: cancel))
         {
             var app = folder ?? deployer.AppFolder($"{request.AppName}-{request.Runtime}");
-            var runtime = deployer.EnsureRuntime(request.Runtime, request.Arch, request.RuntimeFiles, forFolder: app, cancel: cancel);
+            var runtime = EnsureRuntimeOrNone(deployer, request, app, cancel);
             cancel.ThrowIfCancellationRequested();
             if (folder is null) deployer.UploadApp($"{request.AppName}-{request.Runtime}", request.AppFiles);
             else deployer.UploadTo(folder, request.AppFiles);
+            MakeExecutable(request, app);
             cancel.ThrowIfCancellationRequested();
             WriteStartScript(deployer, request, app, runtime);
             log($"uploaded {deployer.UploadedBytes / 1024} KiB");
@@ -207,7 +239,7 @@ public sealed partial class Runner
     private void WriteStartScript(Deployer deployer, RunRequest request, string app, string runtime)
     {
         session.WriteText(RemoteShell.Join(app, "run.sh"), StartScript(request, app, runtime), 700);
-        deployer.RecordDeployed(runtime[(runtime.LastIndexOf('/') + 1)..], app);
+        deployer.RecordDeployed(request.Runtime == "native" ? NativeRuntimeName : runtime[(runtime.LastIndexOf('/') + 1)..], app);
     }
 
     /// <summary>The tool's exit code for a finished run (task 0011, "Exit codes").</summary>
@@ -239,9 +271,10 @@ public sealed partial class Runner
                 var separate = deployedHere && request.Runtime == "nanoclr" && request.Debug is not null;
                 if (separate) name += DebugFolderSuffix;
                 var deployed = deployedHere && !separate;
-                var runtime = deployer.EnsureRuntime(request.Runtime, request.Arch, request.RuntimeFiles, forFolder: deployed ? normal : null, cancel: cancel.Token);
+                var runtime = EnsureRuntimeOrNone(deployer, request, deployed ? normal : null, cancel.Token);
                 cancel.Token.ThrowIfCancellationRequested();
                 var app = deployer.UploadApp(name, request.AppFiles);
+                MakeExecutable(request, app);
                 if (deployed) WriteStartScript(deployer, request, app, runtime);
                 log($"uploaded {deployer.UploadedBytes / 1024} KiB");
                 cancel.Token.ThrowIfCancellationRequested();
@@ -279,7 +312,7 @@ public sealed partial class Runner
                 } : null;
                 // nanoCLR's own startup output is filtered; Mono prints none. nanoCLR's ready line waits for its
                 // "Debugger listening" line, so it never comes for a runner that failed to start its debugger.
-                await StartAsync(Command(request, app, runtime, agentPort, tokenPath), RemoteShell.Join(runtime, ProgramOf(request.Runtime)), app,
+                await StartAsync(Command(request, app, runtime, agentPort, tokenPath), ExePath(request, app, runtime), app,
                                  request.Runtime == "nanoclr" && !request.Verbose ? new StartupFilter() : null,
                                  request.Runtime == "nanoclr" ? ready : null);
                 // Mono's agent starts listening a moment later, so a client retries its handshake for a few seconds
@@ -569,6 +602,12 @@ public sealed partial class Runner
     public const string NanoClrRunner = "nanoFramework.nanoCLR.test";
 
     public const string MonoRunner = "mono-sgen";
+
+    /// <summary>
+    /// The runtime name a Tier 0 app's <c>deployed</c> line carries: it has no runtime folder, and no runtime folder is
+    /// named this (theirs are kind-arch-hash), so the line keeps none from pruning.
+    /// </summary>
+    public const string NativeRuntimeName = "native";
 
     /// <summary>The start of the line on stderr that says the debugger can attach, followed by <c>127.0.0.1:PORT</c> (task 0013).</summary>
     public const string ReadyPrefix = "[qclr-run] debugger: ";

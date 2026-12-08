@@ -60,7 +60,10 @@ public sealed class Deployer
         catch (Exception e) when (e is SshException or IOException or ToolException) { throw UploadFailed(e); }
     }
 
-    /// <summary>The run recorded in <paramref name="app"/>'s <c>run.pid</c>, if it names that folder and a runtime under this root.</summary>
+    /// <summary>
+    /// The run recorded in <paramref name="app"/>'s <c>run.pid</c>, if it names that folder and a runtime under this root,
+    /// or the folder's own Tier 0 executable.
+    /// </summary>
     public AppRun? ReadRun(string app) => AppRun.Read(session, app, RuntimesFolder);
 
     private string UploadRuntime(string kind, string arch, IReadOnlyList<DeployFile> files, string? forFolder, CancellationToken cancel)
@@ -350,9 +353,10 @@ public sealed class Deployer
 }
 
 /// <summary>
-/// A run recorded in an app folder's <c>run.pid</c>: the PID, the program's path (the runner or mono-sgen) and the
-/// app folder. It is live only while that PID runs that program with an argument inside the app folder, so a
-/// recycled PID is never mistaken for it (task 0011, "Leftover runs").
+/// A run recorded in an app folder's <c>run.pid</c>: the PID, the program's path (the runner, mono-sgen, or a Tier 0
+/// app's own executable in the app folder) and the app folder. It is live only while that PID runs that program, with
+/// an argument inside the app folder for a runtime's program, so a recycled PID is never mistaken for it (task 0011,
+/// "Leftover runs").
 /// </summary>
 public sealed record AppRun(string Pid, string Exe, string App)
 {
@@ -361,17 +365,22 @@ public sealed record AppRun(string Pid, string Exe, string App)
 
     /// <summary>
     /// Reads <paramref name="app"/>'s <c>run.pid</c>. It is ignored unless it names <paramref name="app"/> itself and a
-    /// program under <paramref name="runtimesFolder"/>, so a malformed file can't match an unrelated process.
+    /// program under <paramref name="runtimesFolder"/> or directly in <paramref name="app"/>, so a malformed file can't
+    /// match an unrelated process.
     /// </summary>
     public static AppRun? Read(TargetSession session, string app, string runtimesFolder) =>
         Parse(session.ReadText(PathIn(app)), app, runtimesFolder);
 
-    /// <summary>A <c>run.pid</c>'s text as a run of <paramref name="app"/>, or null unless it names that folder and a program under <paramref name="runtimesFolder"/>.</summary>
+    /// <summary>
+    /// A <c>run.pid</c>'s text as a run of <paramref name="app"/>, or null unless it names that folder and a program
+    /// under <paramref name="runtimesFolder"/>, or a Tier 0 executable directly in <paramref name="app"/> (task 0017).
+    /// </summary>
     public static AppRun? Parse(string? text, string app, string runtimesFolder)
     {
         var lines = (text ?? "").Split('\n', StringSplitOptions.TrimEntries);
         return lines.Length >= 3 && lines[0].Length > 0 && lines[0].All(char.IsAsciiDigit) && lines[2] == app
-               && lines[1].StartsWith(runtimesFolder + "/", StringComparison.Ordinal) && RemoteShell.IsAbsolutePath(lines[1])
+               && (lines[1].StartsWith(runtimesFolder + "/", StringComparison.Ordinal) || IsOwnExecutable(lines[1], app))
+               && RemoteShell.IsAbsolutePath(lines[1])
             ? new(lines[0], lines[1], lines[2]) : null;
     }
 
@@ -386,9 +395,16 @@ public sealed record AppRun(string Pid, string Exe, string App)
 
     public bool IsLive(TargetSession session) => session.Process(Pid) is { } p && Matches(p.Exe, p.Args);
 
-    /// <summary>Whether a process with this executable and arguments is this run.</summary>
+    /// <summary>
+    /// Whether a process with this executable and arguments is this run: a runtime's program with an argument in the app
+    /// folder, or the app folder's own Tier 0 executable, whose path alone names the app.
+    /// </summary>
     public bool Matches(string exe, IReadOnlyList<string> args) =>
-        exe == Exe && args.Skip(1).Any(a => a.StartsWith(App + "/", StringComparison.Ordinal));
+        exe == Exe && (IsOwnExecutable(Exe, App) || args.Skip(1).Any(a => a.StartsWith(App + "/", StringComparison.Ordinal)));
+
+    // A file directly in the app folder: a Tier 0 program's executable
+    private static bool IsOwnExecutable(string exe, string app) =>
+        exe.StartsWith(app + "/", StringComparison.Ordinal) && exe.IndexOf('/', app.Length + 1) < 0 && exe.Length > app.Length + 1;
 
     /// <summary>
     /// Stops this run if it is live: SIGTERM, up to <paramref name="graceSeconds"/> to exit, then SIGKILL. Returns

@@ -85,6 +85,59 @@ public sealed class RunPidTests
         Assert.Equal(run, AppRun.Parse($"{run.Pid}\n{run.Exe}\n{run.App}\n", run.App, Runtimes));
     }
 
+    // A Tier 0 program (task 0017) runs its own executable, directly in the app folder
+
+    private const string NativeApp = "/tmp/qclr/apps/Loop-native";
+
+    [Theory]
+    [InlineData("Loop")]
+    [InlineData("Other.Name")]
+    [InlineData("a")]
+    public void Parse_ExecutableDirectlyInTheAppFolder_IsTheRun(string name) =>
+        Assert.Equal(new AppRun("4242", NativeApp + "/" + name, NativeApp), AppRun.Parse(RunPid(NativeApp, exe: NativeApp + "/" + name), NativeApp, Runtimes));
+
+    [Theory]
+    [InlineData(NativeApp + "/bin/Loop")]
+    [InlineData(NativeApp + "/native/Loop")]
+    [InlineData(NativeApp + "/a/b/Loop")]
+    public void Parse_ExecutableInASubfolderOfTheApp_IsNull(string exe) =>
+        Assert.Null(AppRun.Parse(RunPid(NativeApp, exe: exe), NativeApp, Runtimes));
+
+    [Theory]
+    [InlineData("/tmp/qclr/apps/Other-native/Loop")]
+    [InlineData(NativeApp + "2/Loop")]
+    [InlineData("/tmp/qclr/apps/Loop")]
+    [InlineData("/tmp/qclr/Loop-native/Loop")]
+    public void Parse_ExecutableInAnotherFolder_IsNull(string exe) =>
+        Assert.Null(AppRun.Parse(RunPid(NativeApp, exe: exe), NativeApp, Runtimes));
+
+    [Fact]
+    public void Parse_ExecutableInAnotherAppsFolder_IsNullEvenWhenThatAppIsRecordedToo() =>
+        Assert.Null(AppRun.Parse(RunPid("/tmp/qclr/apps/Other-native", exe: "/tmp/qclr/apps/Other-native/Loop"), NativeApp, Runtimes));
+
+    [Theory]
+    [InlineData(NativeApp + "/")]
+    [InlineData(NativeApp)]
+    [InlineData(NativeApp + "//Loop")]
+    [InlineData(NativeApp + "/..")]
+    [InlineData(NativeApp + "/.")]
+    [InlineData(NativeApp + "/-x")]
+    [InlineData(NativeApp + "/a b")]
+    public void Parse_EmptyOrNonNameExecutable_IsNull(string exe) =>
+        Assert.Null(AppRun.Parse(RunPid(NativeApp, exe: exe), NativeApp, Runtimes));
+
+    [Fact]
+    public void Parse_ExecutableInTheAppFolder_StillNeedsTheAppLine() =>
+        Assert.Null(AppRun.Parse(RunPid("/tmp/qclr/apps/Other-native", exe: NativeApp + "/Loop"), NativeApp, Runtimes));
+
+    [Fact]
+    public void ParseRuns_ATier0Run_IsRead()
+    {
+        var output = $"@@ {NativeApp}\n{RunPid(NativeApp, "7", NativeApp + "/Loop")}\n@@ /data/b\n{RunPid("/data/b", "8", "/data/b/sub/Loop")}\n";
+
+        Assert.Equal([new AppRun("7", NativeApp + "/Loop", NativeApp)], Deployer.ParseRuns(output, Runtimes));
+    }
+
     // Deployer.ReadRunsCommand
 
     [Fact]

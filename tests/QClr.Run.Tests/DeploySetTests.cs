@@ -114,6 +114,34 @@ public sealed class DeploySetTests
         Assert.Equal([app, other], Program.DeploySet([app, other, app]));
     }
 
+    // A Tier 0 executable (task 0017), deployed at the top level under the app's name
+
+    [Fact]
+    public void Tier0Executable_ListedAgainWithTheSameContent_IsKeptOnceInFirstSeenOrder()
+    {
+        var data = File("data/table.bin", "C:/obj/table.bin", shaA);
+        var exe = File("Loop", "C:/bin/qnx/x86_64/Loop", shaB);
+
+        Assert.Equal([data, exe], Program.DeploySet([data, exe, exe with { Local = "C:/copy/Loop" }]));
+    }
+
+    [Fact]
+    public void Tier0Executable_AndADifferentFileAtItsName_IsRefused()
+    {
+        var e = Assert.Throws<ToolException>(() => Program.DeploySet(
+            [File("Loop", "C:/obj/Loop.txt", shaA), File("Loop", "C:/bin/qnx/x86_64/Loop", shaB)]));
+
+        Assert.Equal("the deploy set has different files at Loop: C:/obj/Loop.txt, C:/bin/qnx/x86_64/Loop", e.Message);
+    }
+
+    [Fact]
+    public void Tier0Executable_NamedLikeAReservedFile_IsRefused()
+    {
+        var e = Assert.Throws<ToolException>(() => Program.DeploySet([File("data.bin", "C:/obj/data.bin", shaA), File("run.sh", "C:/bin/qnx/x86_64/run.sh", shaB)]));
+
+        Assert.Equal("the deploy set has run.sh (C:/bin/qnx/x86_64/run.sh), a name qclr-run keeps for its own file in the app folder", e.Message);
+    }
+
     // The token folder of a nanoCLR debug run (task 0014)
 
     [Theory]

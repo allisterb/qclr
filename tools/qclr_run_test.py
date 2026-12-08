@@ -2,7 +2,7 @@
 
 Usage: python -I tools/qclr_run_test.py --host HOST --known-hosts FILE [--identity KEY] [--interpreter DIR]
                                         [--debug-interpreter DIR] [--mono-runtime DIR [--allow-mono-skip]] [--sdp DIR]
-                                        [--linux-lib FILE] [--corelib DIR] [--mdp DIR] [--work DIR]
+                                        [--linux-lib FILE] [--corelib DIR] [--mdp DIR] [--work DIR] [--only tier0]
 
   --host           the target (logged in as root); --known-hosts pins its host key (never modified: the test copies it)
   --identity       SSH key (default ~/.ssh/qflat_qnx_vm)
@@ -15,7 +15,7 @@ Usage: python -I tools/qclr_run_test.py --host HOST --known-hosts FILE [--identi
                    it the Mono checks are reported as skipped. If it is given and the target's /tmp lacks room for it,
                    they are skipped too, but the run fails unless --allow-mono-skip is given
   --sdp            QNX SDP root, for the mkqnx6fs that formats the out-of-space check's RAM disk (the target images
-                   have none); without it that check is reported as skipped
+                   have none), and for linking the Tier 0 programs; without it those checks are reported as skipped
   --linux-lib      a glibc shared library for native/linux-warns (default the linux-x64 runtime pack's
                    libSystem.Native.so under D:\\qflat-runtime-build\\packages); that check is skipped, and says so at the
                    start, when the file is absent or the target isn't x86_64
@@ -142,6 +142,22 @@ Checks, one "[RUN] check <section>/<name>: ok|FAIL ...|skipped ..." line each:
              runtime and keeps the one live apps use, clean --apps drops its deployed line and keeps the live deploy
              folder's), clean-all (the last deploy folder deleted too: clean --all leaves no runtime and no deployed
              line)
+  tier0/     (task 0017; last, on the root hygiene/clean-all emptied) skipped without --sdp, or without ILCompiler
+             10.0.15's ilc.exe in this user's NuGet cache. T0Ticker (inline here: "tick N" every 500 ms up to argument
+             1, exit 42; "args" prints its other arguments in brackets) and T0Checks (tests/tier0/Checks) are built as
+             netrt10 (no QClrRuntime), with QClrIlc and QClrQnxSdp in the project. run (dotnet run -- 3: three ticks and
+             exit 42; the app folder holds only the target architecture's executable, byte for byte, mode -rwx------,
+             and the manifest; no runtime folder appears), args (MONO_ARGS verbatim), checks (Checks with no argument:
+             42, its eager static constructor ran, no failed check), fail-fast (Checks divide: exit 67),
+             run-replaces-run (a second qclr-run run stops the first, which exits 143; Ctrl+Break ends the second,
+             130), deploy-run-sh (QClrDeploy writes a "native" deployed line; run.sh started detached records run.pid as
+             pid, <app>/T0Ticker, <app>; clean --apps keeps the live folder), replace (a qclr-run CLI run of the app,
+             both --executable lines, stops it: "stopping the previous run ... (pid N)"), ctrl-break (130, the
+             program gone, the tool out within 1 s), clean-all (deletes the app and its deployed line; no runtime to
+             delete). Processes are stopped by qnx_procs.kill_from over <root>/apps/T0Ticker-native only, and
+             kill_ours also covers <root>/apps/*-native
+
+--only tier0 runs the setup and then only the tier0 section (9 checks expected).
 
 "[RUN] measure" lines give figures behind the checks: runs/first-line-delay (500 ms less the first tick gap),
 updates/killed-upload-sftp-left (whether the killed tool's sftp-server outlived its connection, holding its .part file
@@ -149,7 +165,8 @@ open; the test ends it after the rerun) and updates/killed-upload-space (free sp
 
 Every command's output is saved under --work/logs. Exits 0 only if no check failed and every expected check passed or
 was skipped: the Mono and native checks without --mono-runtime (or with it and --allow-mono-skip), out-of-space without
---sdp or devb-loopback, native/linux-warns on an aarch64 target or without --linux-lib's file.
+--sdp or devb-loopback, native/linux-warns on an aarch64 target or without --linux-lib's file, tier0/* without --sdp or
+ilc.exe.
 """
 import argparse, json, os, re, shlex, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
 import uuid, zipfile
@@ -168,7 +185,7 @@ DEFAULT_INTERPRETER = REPO / "ext" / "nf-interpreter" / "build" / "posix-qnx-{ar
 DEFAULT_IDENTITY = Path.home() / ".ssh" / "qflat_qnx_vm"
 DEFAULT_WORK = Path(tempfile.gettempdir()) / "qclr-runtest"
 MARKER_FILE = ".qclr-runtest"  # --work is emptied only when it holds this (or is empty)
-NANO, NET = sdk.NANO, sdk.NET
+NANO, NET, RT = sdk.NANO, sdk.NET, sdk.RT
 RUNNER, MONO = "nanoFramework.nanoCLR.test", "mono-sgen"
 TARGET = "runtest"
 ROOT = "/tmp/qclr-runtest"
@@ -189,8 +206,8 @@ FIRST_GAP_TOLERANCE = 50  # ms around 500 for the first tick gap (the later ones
 # decoy's copy of it, and the app folders
 MONO_MARGIN = 3 * 1024
 SECTIONS = {"targets": 5, "hostkeys": 3, "runs": 9, "locks": 7, "errors": 5, "roots": 5, "updates": 4, "sdk": 17,
-            "sdk-errors": 11, "mono": 12, "native": 11, "debug": 5, "nanodebug": 6, "hygiene": 4}
-EXPECTED = sum(SECTIONS.values())  # 104
+            "sdk-errors": 11, "mono": 12, "native": 11, "debug": 5, "nanodebug": 6, "hygiene": 4, "tier0": 9}
+EXPECTED = sum(SECTIONS.values())  # 113
 DEBUG_READY = r"^\[qclr-run\] debugger: 127\.0\.0\.1:(\d+)$"
 NANO_READY = r"^\[qclr-run\] debugger: 127\.0\.0\.1:(\d+) nanoclr$"
 DEFAULT_DEBUG_INTERPRETER = REPO / "ext" / "nf-interpreter" / "build" / "posix-qnx-{arch}-ipc-dbgon"
@@ -300,6 +317,67 @@ static class Program
 }
 """
 EXTRA_LIBS = "/data/extra-libs"
+# Tier 0 (task 0017): a static QNX executable per architecture, built by QClr.Sdk with ILCompiler and the SDP. T0Ticker
+# writes "tick N" every 500 ms, N up to argument 1 (default 120), then exits 42; with "args" first it prints the
+# other arguments, each in brackets, and exits 42. T0Checks is tests/tier0/Checks (fail-fast codes, eager cctor).
+T0_TICKER_CS = """using System;
+using QClr.Rt;
+using QClr.Rt.Qnx;
+
+static class Program
+{
+    static int Main()
+    {
+        if (Runtime.ArgumentCount > 1 && Is(Runtime.Argument(1), "args"))
+        {
+            for (int i = 2; i < Runtime.ArgumentCount; i++)
+            {
+                Runtime.Write("[");
+                Runtime.Write(Runtime.Argument(i));
+                Runtime.Write("]");
+            }
+            Runtime.Write("\\n");
+            return 42;
+        }
+
+        int count = Runtime.ArgumentCount > 1 ? Parse(Runtime.Argument(1)) : 120;
+        long next = Clock.MonotonicNanoseconds;
+        for (int i = 1; i <= count; i++)
+        {
+            Runtime.Write("tick ");
+            Runtime.Write(i);
+            Runtime.Write("\\n");
+            next += 500000000;
+            Clock.SleepUntil(next);
+        }
+        Runtime.WriteLine("t0 ticker done");
+        return 42;
+    }
+
+    private static bool Is(ReadOnlySpan<byte> argument, string name)
+    {
+        if (argument.Length != name.Length) return false;
+        for (int i = 0; i < name.Length; i++)
+        {
+            if (argument[i] != (byte)name[i]) return false;
+        }
+        return true;
+    }
+
+    private static int Parse(ReadOnlySpan<byte> text)
+    {
+        int result = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] < (byte)'0' || text[i] > (byte)'9') return -1;
+            result = result * 10 + (text[i] - '0');
+        }
+        return result;
+    }
+}
+"""
+T0_APP = "T0Ticker"
+T0_FOLDER = f"{ROOT}/apps/{T0_APP}-native"  # where dotnet run and QClrDeploy put it
 
 
 def fail(msg):
@@ -627,6 +705,9 @@ case "$(pidin -p {monitor} -F '%n' | tail -1)" in *sshd-session*) kill -TERM {mo
     def kill_ours(self):
         """SIGKILL to everything run from the test's own remote folders (runtimes, its sleep, the decoy)."""
         folders = [f"{ROOT}/runtimes/{n}" for n in self.ls(f"{ROOT}/runtimes") if qnx_procs.FOLDER.fullmatch(f"/{n}")]
+        # a Tier 0 program runs its own executable, from its app folder (task 0017)
+        folders += [f"{ROOT}/apps/{n}" for n in self.ls(f"{ROOT}/apps")
+                    if n.endswith("-native") and qnx_procs.FOLDER.fullmatch(f"/{n}")]
         folders += [f"{ROOT}-bin", f"{ROOT}-decoy"]
         self.remote.run(qnx_procs.kill_from("KILL", *folders))
 
@@ -2109,6 +2190,163 @@ def check_nano_debug(ctx):
     return attach, deployed_kept, wrong, timeout, normal, off
 
 
+# --- Tier 0 (task 0017) ----------------------------------------------------------------------------------------------
+
+def tier0_skip_reason(a):
+    """Why the Tier 0 checks can't run here (no SDP or no ILCompiler), or None."""
+    if not a.sdp:
+        return "no --sdp (Tier 0 links with the SDP's qcc)"
+    a.ilc = sdk.default_ilc()
+    return sdk.tier0_skip_reason(a)
+
+
+def tier0_exe(ctx, name, arch):
+    return ctx.projects / name / "bin" / "Debug" / RT / "qnx" / arch / name
+
+
+def kill_tier0(ctx):
+    """SIGKILL to whatever runs from the Tier 0 app folder (only this test's: kill_from skips a folder it doesn't
+    own or that is a symlink)."""
+    ctx.remote.run(qnx_procs.kill_from("KILL", T0_FOLDER))
+
+
+def check_tier0_runs(ctx):
+    """Builds T0Ticker and T0Checks (netrt10, with QClrIlc and QClrQnxSdp in the project), then dotnet runs:
+    the ticker with an argument (3 ticks, exit 42; the app folder holds only the target's executable, mode 700, and its
+    manifest; no runtime folder is uploaded), its "args" mode (MONO_ARGS come through verbatim), Checks with no argument
+    (42, no failed check: its eager static constructor ran) and Checks "divide" (the fail-fast reason 67)."""
+    if why := tier0_skip_reason(ctx.a):
+        raise Skip(why)
+    props = dict(QClrIlc=str(ctx.a.ilc), QClrQnxSdp=str(ctx.a.sdp))
+    sdk.write_project(ctx.projects / T0_APP, T0_APP, dict(OutputType="Exe", TargetFramework=RT, **props), [],
+                      {"Program.cs": T0_TICKER_CS})
+    sdk.write_project(ctx.projects / "T0Checks", "T0Checks", dict(OutputType="Exe", TargetFramework=RT, **props), [],
+                      {"Program.cs": (sdk.TIER0_TESTS / "Checks" / "Program.cs").read_text(encoding="utf-8-sig")})
+    for name in (T0_APP, "T0Checks"):
+        r = ctx.dotnet(f"tier0-build-{name}", "build", name, "-nologo", "-tl:off", "-v:q")
+        if r.rc:
+            raise RuntimeError(f"building {name} failed: {r.brief(1500)}")
+    runtimes = ctx.runtimes()
+    r = ctx.dotnet("tier0-run", "run", "--project", T0_APP, "--", "3")
+    run = [] if r.rc == 42 and r.lines[-4:] == ["tick 1", "tick 2", "tick 3", "t0 ticker done"] else [r.brief()]
+    listing = ctx.remote.out(f"ls -la {T0_FOLDER}").splitlines()
+    files = sorted(l.split()[-1] for l in listing if l and l[0] in "-dl" and l.split()[-1] not in (".", ".."))
+    mode = next((l.split()[0] for l in listing if l.endswith(f" {T0_APP}")), None)
+    if files != [".qclr-manifest", T0_APP] or mode != "-rwx------":
+        run.append(f"{T0_FOLDER} holds {files}, {T0_APP} mode {mode}: expected only the executable (-rwx------) and "
+                   f"the manifest")
+    elif ctx.remote.fetch(f"{T0_FOLDER}/{T0_APP}") != tier0_exe(ctx, T0_APP, ctx.arch).read_bytes():
+        run.append(f"the uploaded {T0_APP} isn't the {ctx.arch} build")
+    if (now := ctx.runtimes()) != runtimes:
+        run.append(f"a Tier 0 run changed the runtimes: {sorted(runtimes)} -> {sorted(now)}")
+    r = ctx.dotnet("tier0-args", "run", "--project", T0_APP, "--", "args", *MONO_ARGS)
+    want = "".join(f"[{x}]" for x in MONO_ARGS)
+    args = [] if r.rc == 42 and r.lines[-1:] == [want] else [f"expected {want!r}", r.brief()]
+    r = ctx.dotnet("tier0-checks", "run", "--project", "T0Checks")
+    checks = [] if r.rc == 42 and "check name=eager_cctor_reference pass=1" in r.out and "pass=0" not in r.out \
+        else [r.brief(1000)]
+    r = ctx.dotnet("tier0-fail-fast", "run", "--project", "T0Checks", "--", "divide")
+    fail_fast = [] if r.rc == 67 and "not reached" not in r.out else [f"expected exit 67", r.brief()]
+    return run, args, checks, fail_fast + ctx.leftovers()
+
+
+def check_tier0_boot(ctx):
+    """QClrDeploy of T0Ticker writes run.sh and a "native" deployed line; run.sh started detached, as at boot, records
+    run.pid naming <app>/T0Ticker, and clean --apps keeps that live folder. A qclr-run run of the same app (the CLI, with
+    both --executable lines) then replaces it ("stopping the previous run", through AppRun.Matches on the app's own
+    executable), and Ctrl+Break stops that run: 130, the program gone within 1 s."""
+    if why := tier0_skip_reason(ctx.a):
+        raise Skip(why)
+    if not tier0_exe(ctx, T0_APP, ctx.arch).is_file():
+        raise RuntimeError("no T0Ticker build from tier0/run")
+    pid = None
+    try:
+        r = ctx.dotnet("tier0-deploy", "build", T0_APP, "-t:QClrDeploy", "-nologo")
+        folder, script = deploy_folder(r)
+        line = deployed_line(ctx, folder) if folder else []
+        if r.rc or not script or line != [("native", folder)]:
+            return [f"deployed lines {line}", r.brief()], ["no deploy"], ["no deploy"]
+        pid = ctx.remote.out(f"{script} 600 </dev/null >/dev/null 2>&1 & echo $!").strip()
+        time.sleep(2)
+        recorded = ctx.remote.out(f"cat {folder}/run.pid").splitlines()
+        exe = ctx.remote.out(f"tr -d '\\000' < /proc/{pid}/exefile 2>/dev/null").strip() if pid.isdigit() else ""
+        boot = [] if pid.isdigit() and ctx.remote.alive(pid) and recorded == [pid, f"{folder}/{T0_APP}", folder] and \
+            exe == f"{folder}/{T0_APP}" else [f"run.sh's pid {pid!r} (exefile {exe!r}), run.pid {recorded}"]
+        c = ctx.qclr("tier0-clean-apps", "clean", TARGET, "--apps")
+        if c.rc or f"deleted app {T0_APP}-native" in c.out or not ctx.remote.alive(pid):
+            boot += [f"clean --apps deleted or stopped the running {T0_APP}", c.brief()]
+        p = ctx.qclr_live("tier0-replace", "run", "--runtime", "native", "--app-name", T0_APP, "-v",
+                          *[x for arch in ("x86_64", "aarch64")
+                            for x in ("--executable", f"{arch}|{tier0_exe(ctx, T0_APP, arch)}")], "--", "600")
+        stopped = p.wait_for(rf"stopping the previous run of {T0_APP} on {TARGET} \(pid {pid}\)", "err", 120)
+        started = p.wait_for(STARTED.pattern, "err", 60)
+        tick = p.wait_for(r"^tick 2$", "out", 30)
+        replace = [] if stopped and started and tick and not ctx.remote.alive(pid) else \
+            [f"the boot copy (pid {pid}) is {'alive' if ctx.remote.alive(pid) else 'gone'}", p.brief()]
+        t_break = time.monotonic()
+        p.brk()
+        rc = p.finish(60)
+        seconds = p.ended - t_break
+        stop = [] if rc == 130 and started else [p.brief()]
+        if started and ctx.remote.alive(started[1]):
+            stop.append(f"pid {started[1]} still alive after the tool exited")
+        if seconds > 1:
+            stop.append(f"the tool took {seconds:.1f}s to exit after Ctrl+Break, not within 1 s")
+        return boot, replace, stop + ctx.leftovers()
+    finally:
+        kill_tier0(ctx)  # never left running, whatever happened above
+
+
+def check_tier0_run_replaces_run(ctx):
+    """Two qclr-run runs of the Tier 0 app: the second, started once the first's PID is known, stops the first (exit
+    143, "stopping the previous run ... (pid N)", its program gone); Ctrl+Break then stops the second (130)."""
+    if why := tier0_skip_reason(ctx.a):
+        raise Skip(why)
+    if not tier0_exe(ctx, T0_APP, ctx.arch).is_file():
+        raise RuntimeError("no T0Ticker build from tier0/run")
+    args = ["run", "--runtime", "native", "--app-name", T0_APP, "-v",
+            *[x for arch in ("x86_64", "aarch64") for x in ("--executable", f"{arch}|{tier0_exe(ctx, T0_APP, arch)}")],
+            "--", "600"]
+    try:
+        a = ctx.qclr_live("tier0-run-older", *args)
+        ma = a.wait_for(STARTED.pattern, "err", 60)
+        if not ma:
+            a.kill()
+            a.finish()
+            return [f"the first run didn't start: {a.brief()}"]
+        b = ctx.qclr_live("tier0-run-newer", *args)
+        rc_a = a.finish(60)
+        mb = b.wait_for(STARTED.pattern, "err", 60)
+        b.wait_for(r"^tick 1$", "out", 30)
+        b.brk()
+        rc_b = b.finish(60)
+        problems = [] if rc_a == 143 and rc_b == 130 and mb and \
+            re.search(rf"stopping the previous run of {T0_APP} on {TARGET} \(pid {ma[1]}\)", b.text("err")) \
+            else [f"older {a.brief()}", f"newer {b.brief()}"]
+        problems += [f"pid {m[1]} is alive" for m in (ma, mb) if m and ctx.remote.alive(m[1])]
+        return problems + ctx.leftovers()
+    finally:
+        kill_tier0(ctx)
+
+
+def check_tier0_clean_all(ctx):
+    """After hygiene/clean-all, with only the Tier 0 app deployed: clean --all deletes its folder and its deployed
+    line, and there is no runtime to delete (Tier 0 never uploads one)."""
+    if why := tier0_skip_reason(ctx.a):
+        raise Skip(why)
+    r = ctx.qclr("tier0-clean-all", "clean", TARGET, "--all")
+    names, rest, apps = ctx.runtimes(), ctx.deployed(), ctx.ls(f"{ctx.phys}/apps")
+    return [] if r.rc == 0 and f"deleted app {T0_APP}-native" in r.out and "deleted runtime" not in r.out and \
+        not names and not rest and not apps else [f"runtimes {sorted(names)}, deployed {rest}, apps {sorted(apps)}",
+                                                  r.brief()]
+
+
+TIER0_CHECKS = [(("tier0/run", "tier0/args", "tier0/checks", "tier0/fail-fast"), check_tier0_runs),
+                ("tier0/run-replaces-run", check_tier0_run_replaces_run),
+                (("tier0/deploy-run-sh", "tier0/replace", "tier0/ctrl-break"), check_tier0_boot),
+                ("tier0/clean-all", check_tier0_clean_all)]
+
+
 def free_local_port():
     """A port free on this PC's 127.0.0.1 a moment ago."""
     with socket.socket() as s:
@@ -2186,6 +2424,7 @@ def main():
     ap.add_argument("--corelib", type=Path, default=sdk.DEFAULT_CORELIB)
     ap.add_argument("--mdp", type=Path, default=sdk.DEFAULT_MDP)
     ap.add_argument("--work", type=Path, default=DEFAULT_WORK)
+    ap.add_argument("--only", choices=["tier0"], help="after the setup, run only this section's checks")
     a = ap.parse_args()
     if os.name != "nt":
         fail("Windows only (CTRL_BREAK_EVENT, taskkill)")
@@ -2264,73 +2503,89 @@ def main():
         start_decoy(ctx)
         print(f"setup: QClr.Sdk {ctx.version}, target {a.host} ({ctx.arch}, /tmp -> {ctx.tmp_phys}, {free} KiB "
               f"free), decoy pid {ctx.decoy_pid}, {time.monotonic() - started:.0f} s", flush=True)
-        run(("targets/add-known", "targets/add-unknown", "targets/add-wrong-key", "targets/add-pinned", "targets/list"),
-            check_targets, ctx)
-        run(("hostkeys/changed", "hostkeys/revoked", "hostkeys/unknown-host"), check_hostkeys, ctx)
-        run(("runs/first-upload", "runs/filtered", "runs/rerun"), check_first_runs, ctx)
-        run(("runs/live-output", "runs/ctrl-break"), check_ctrl_break, ctx)
-        run("runs/replace", check_replace, ctx)
-        run(("runs/killed-chatty", "runs/killed-silent"), check_killed, ctx)
-        run("runs/reused-pid", check_reused_pid, ctx)
-        run(("locks/stale-dead", "locks/stale-recycled"), check_stale_locks, ctx)
-        run(("locks/live-wait", "locks/holder-gone"), check_live_lock, ctx)
-        run("locks/contention", check_contention, ctx)
-        run("locks/same-app", check_same_app, ctx)
-        run("locks/unlock", check_unlock, ctx)
-        run(("errors/args-nanoclr", "errors/env-name", "errors/no-interpreter", "errors/unknown-target",
-             "errors/no-target"), check_errors, ctx)
-        run(("roots/symlink", "roots/group-writable", "roots/other-owner", "roots/unmarked", "roots/slash"),
-            check_roots, ctx)
-        run("updates/changed-file", check_changed_file, ctx)
-        run("updates/out-of-space", check_out_of_space, ctx)
-        run("updates/killed-upload", check_killed_upload, ctx)
-        run("updates/prune-back", check_prune_back, ctx)
-        run(("sdk/run", "sdk/rsp-env", "sdk/verbose"), check_sdk_runs, ctx)
-        run(("sdk/deploy", "sdk/run-sh-env", "sdk/deployed-once"), check_sdk_deploy, ctx)
-        run("sdk/clean-runtimes", check_clean_runtimes, ctx)
-        run(("sdk/deploy-dir", "sdk/deploy-dir-inside"), check_deploy_dir, ctx)
-        run("sdk/deploy-dir-user-part", check_deploy_dir_user_part, ctx)
-        run(("sdk/redeploy-interpreter", "sdk/run-rewrites-deployed"), check_sdk_redeploys, ctx)
-        run(("sdk/multi-nano", "sdk/run-local"), check_sdk_misc, ctx)
-        run("sdk/changed-source", check_changed_source, ctx)
-        run(("sdk-errors/args", "sdk-errors/unknown-target", "sdk-errors/run-local-nano", "sdk-errors/no-run-tool",
-             "sdk-errors/no-interpreter", "sdk-errors/deploy-error", "sdk-errors/deploy-dir-multi",
-             "sdk-errors/env-include", "sdk-errors/deploy-library", "sdk-errors/no-mono-runtime",
-             "sdk-errors/mono-runtime-unset"), check_sdk_errors, ctx)
-        mono_checks = [(("mono/run", "mono/stderr", "mono/cwd", "mono/rerun", "mono/search-paths", "mono/exit-code",
-                         "mono/exception"), check_mono_runs), (("mono/ctrl-break", "mono/killed-silent"), check_mono_stops),
-                       ("mono/deploy-run-sh", check_mono_deploy), ("mono/multi-alternate", check_multi_alternate),
-                       ("mono/runtime-change", check_mono_runtime_change),
-                       # native libraries need Mono; after runtime-change, on the runtime it left on the target
-                       (("native/run", "native/user-ld-path", "native/missing-needed"), check_native_loads),
-                       (("native/wrong-machine", "native/other-arch-only", "native/executable-refused"),
-                        check_native_refusals),
-                       ("native/rpath-warns", check_native_rpath),
-                       (("native/deploy-run-sh", "native/redeploy-drops"), check_native_deploy),
-                       ("native/symlinked-native", check_native_symlinked),
-                       ("native/linux-warns", check_native_linux),
-                       (("debug/attach", "debug/stdin-stop", "debug/timeout", "debug/busy-port"), check_debug),
-                       ("debug/remote-port-busy", check_debug_remote_port)]
-        for names, func in mono_checks:
-            if ctx.mono_skip:
-                for name in (names,) if isinstance(names, str) else names:
-                    check.skip(name, ctx.mono_skip)
-            else:
-                run(names, func, ctx)
-        run(("nanodebug/attach", "nanodebug/deployed-run-sh", "nanodebug/wrong-token-stop", "nanodebug/timeout",
-             "nanodebug/normal-after", "nanodebug/no-debugger-build"), check_nano_debug, ctx)
-        run("sdk/run-sh-boot", check_run_sh_boot, ctx)  # after the Mono checks: its clean --apps empties apps/
-        run("sdk/deploy-dir-boot", check_deploy_dir_boot, ctx)  # its clean --runtimes prunes the Mono runtime too
-        run(("hygiene/decoy", "hygiene/nothing-left", "hygiene/deploy-dir-gone", "hygiene/clean-all"),
-            check_hygiene, ctx)
+        if a.only == "tier0":  # the targets/ section's target add, as setup: the Tier 0 checks use that target
+            shutil.copy(a.known_hosts, ctx.known)
+            r = ctx.qclr("target-add", *add_args(ctx, TARGET, ctx.known))
+            if r.rc:
+                fail(f"qclr-run target add failed: {r.brief()}")
+        if a.only != "tier0":  # --only tier0: the setup, then the Tier 0 checks alone
+            run(("targets/add-known", "targets/add-unknown", "targets/add-wrong-key", "targets/add-pinned", "targets/list"),
+                check_targets, ctx)
+            run(("hostkeys/changed", "hostkeys/revoked", "hostkeys/unknown-host"), check_hostkeys, ctx)
+            run(("runs/first-upload", "runs/filtered", "runs/rerun"), check_first_runs, ctx)
+            run(("runs/live-output", "runs/ctrl-break"), check_ctrl_break, ctx)
+            run("runs/replace", check_replace, ctx)
+            run(("runs/killed-chatty", "runs/killed-silent"), check_killed, ctx)
+            run("runs/reused-pid", check_reused_pid, ctx)
+            run(("locks/stale-dead", "locks/stale-recycled"), check_stale_locks, ctx)
+            run(("locks/live-wait", "locks/holder-gone"), check_live_lock, ctx)
+            run("locks/contention", check_contention, ctx)
+            run("locks/same-app", check_same_app, ctx)
+            run("locks/unlock", check_unlock, ctx)
+            run(("errors/args-nanoclr", "errors/env-name", "errors/no-interpreter", "errors/unknown-target",
+                 "errors/no-target"), check_errors, ctx)
+            run(("roots/symlink", "roots/group-writable", "roots/other-owner", "roots/unmarked", "roots/slash"),
+                check_roots, ctx)
+            run("updates/changed-file", check_changed_file, ctx)
+            run("updates/out-of-space", check_out_of_space, ctx)
+            run("updates/killed-upload", check_killed_upload, ctx)
+            run("updates/prune-back", check_prune_back, ctx)
+            run(("sdk/run", "sdk/rsp-env", "sdk/verbose"), check_sdk_runs, ctx)
+            run(("sdk/deploy", "sdk/run-sh-env", "sdk/deployed-once"), check_sdk_deploy, ctx)
+            run("sdk/clean-runtimes", check_clean_runtimes, ctx)
+            run(("sdk/deploy-dir", "sdk/deploy-dir-inside"), check_deploy_dir, ctx)
+            run("sdk/deploy-dir-user-part", check_deploy_dir_user_part, ctx)
+            run(("sdk/redeploy-interpreter", "sdk/run-rewrites-deployed"), check_sdk_redeploys, ctx)
+            run(("sdk/multi-nano", "sdk/run-local"), check_sdk_misc, ctx)
+            run("sdk/changed-source", check_changed_source, ctx)
+            run(("sdk-errors/args", "sdk-errors/unknown-target", "sdk-errors/run-local-nano", "sdk-errors/no-run-tool",
+                 "sdk-errors/no-interpreter", "sdk-errors/deploy-error", "sdk-errors/deploy-dir-multi",
+                 "sdk-errors/env-include", "sdk-errors/deploy-library", "sdk-errors/no-mono-runtime",
+                 "sdk-errors/mono-runtime-unset"), check_sdk_errors, ctx)
+            mono_checks = [(("mono/run", "mono/stderr", "mono/cwd", "mono/rerun", "mono/search-paths", "mono/exit-code",
+                             "mono/exception"), check_mono_runs), (("mono/ctrl-break", "mono/killed-silent"), check_mono_stops),
+                           ("mono/deploy-run-sh", check_mono_deploy), ("mono/multi-alternate", check_multi_alternate),
+                           ("mono/runtime-change", check_mono_runtime_change),
+                           # native libraries need Mono; after runtime-change, on the runtime it left on the target
+                           (("native/run", "native/user-ld-path", "native/missing-needed"), check_native_loads),
+                           (("native/wrong-machine", "native/other-arch-only", "native/executable-refused"),
+                            check_native_refusals),
+                           ("native/rpath-warns", check_native_rpath),
+                           (("native/deploy-run-sh", "native/redeploy-drops"), check_native_deploy),
+                           ("native/symlinked-native", check_native_symlinked),
+                           ("native/linux-warns", check_native_linux),
+                           (("debug/attach", "debug/stdin-stop", "debug/timeout", "debug/busy-port"), check_debug),
+                           ("debug/remote-port-busy", check_debug_remote_port)]
+            for names, func in mono_checks:
+                if ctx.mono_skip:
+                    for name in (names,) if isinstance(names, str) else names:
+                        check.skip(name, ctx.mono_skip)
+                else:
+                    run(names, func, ctx)
+            run(("nanodebug/attach", "nanodebug/deployed-run-sh", "nanodebug/wrong-token-stop", "nanodebug/timeout",
+                 "nanodebug/normal-after", "nanodebug/no-debugger-build"), check_nano_debug, ctx)
+            run("sdk/run-sh-boot", check_run_sh_boot, ctx)  # after the Mono checks: its clean --apps empties apps/
+            run("sdk/deploy-dir-boot", check_deploy_dir_boot, ctx)  # its clean --runtimes prunes the Mono runtime too
+            run(("hygiene/decoy", "hygiene/nothing-left", "hygiene/deploy-dir-gone", "hygiene/clean-all"),
+                check_hygiene, ctx)
+        # Tier 0 last: it needs no runtime, so it runs on the root hygiene/clean-all emptied, and its own clean --all
+        # must find no runtime to delete
+        for names, func in TIER0_CHECKS:
+            run(names, func, ctx)
     finally:
         cleanup(ctx)
+    finish(a, ctx, check, section_times, started, work, {"tier0": SECTIONS["tier0"]} if a.only == "tier0" else SECTIONS)
 
-    for section, expected in SECTIONS.items():
+
+def finish(a, ctx, check, section_times, started, work, sections):
+    """Prints the section and summary lines and exits: 0 only if every expected check of sections passed or was
+    skipped as allowed."""
+    expected_total = sum(sections.values())
+    for section, expected in sections.items():
         print(f"[RUN] section {section}: pass={check.count('ok', section)} fail={check.count('fail', section)} "
               f"skip={check.count('skip', section)} expected={expected} time={section_times.get(section, 0):.0f}s")
     passed, failed, skipped = check.count("ok"), check.count("fail"), check.count("skip")
-    print(f"[RUN] summary pass={passed} fail={failed} skip={skipped} expected={EXPECTED} "
+    print(f"[RUN] summary pass={passed} fail={failed} skip={skipped} expected={expected_total} "
           f"time={time.monotonic() - started:.0f}s")
     # Mono checks skipped although --mono-runtime was given (no room on the target) fail the run unless allowed
     mono_skip_fails = bool(a.mono_runtime and ctx.mono_skip and not a.allow_mono_skip)
@@ -2338,7 +2593,8 @@ def main():
         print(f"[RUN] the Mono checks were skipped although --mono-runtime was given ({ctx.mono_skip}): exit 1 "
               f"(--allow-mono-skip accepts that)")
     print(f"output: {work}")
-    sys.exit(0 if failed == 0 and passed + skipped == len(check.results) == EXPECTED and not mono_skip_fails else 1)
+    sys.exit(0 if failed == 0 and passed + skipped == len(check.results) == expected_total and not mono_skip_fails
+             else 1)
 
 
 if __name__ == "__main__":

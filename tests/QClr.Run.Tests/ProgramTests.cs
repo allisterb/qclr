@@ -484,6 +484,392 @@ public sealed class ProgramTests : IDisposable
         Assert.Contains("has no key in", error);
     }
 
+    // --runtime native and --executable (task 0017); the targets here are x86_64
+
+    private string X64Executable() => temp.File(Path.Combine("qnx", "x86_64", "App"), "x86_64 executable");
+
+    private string Arm64Executable() => temp.File(Path.Combine("qnx", "aarch64", "App"), "aarch64 executable");
+
+    private async Task<(int Code, string Out, string Error)> RunNative(string command, params string[] extra)
+    {
+        AddTarget("pi", isDefault: true);
+        return await RunTool([command, "--runtime", "native", "--app-name", "App", .. extra]);
+    }
+
+    private static ToolException ExecutableError(params string[] specs) =>
+        Assert.Throws<ToolException>(() => Program.Executable(specs, "x86_64", "App"));
+
+    [Fact]
+    public void Executable_PicksTheTargetArchitecturesFile_DeployedAsTheAppName()
+    {
+        var x64 = X64Executable();
+
+        var file = Program.Executable(["aarch64|" + Arm64Executable(), "x86_64|" + x64], "x86_64", "Loop");
+
+        Assert.Equal(DeployFile.Of(x64, "Loop"), file);
+        Assert.Equal("Loop", file.Relative);
+        Assert.Equal(x64, file.Local);
+    }
+
+    [Fact]
+    public void Executable_Aarch64Target_PicksTheAarch64File()
+    {
+        var arm = Arm64Executable();
+
+        var file = Program.Executable(["x86_64|" + X64Executable(), "aarch64|" + arm], "aarch64", "App");
+
+        Assert.Equal(arm, file.Local);
+        Assert.Equal("App", file.Relative);
+    }
+
+    [Fact]
+    public void Executable_AnotherArchitecturesFileIsNotRead()
+    {
+        var x64 = X64Executable();
+
+        var file = Program.Executable(["aarch64|" + temp.Combine("never-built"), "x86_64|" + x64], "x86_64", "App");
+
+        Assert.Equal(x64, file.Local);
+    }
+
+    [Theory]
+    [InlineData("x86_64")]
+    [InlineData("C:/obj/App")]
+    [InlineData("|C:/obj/App")]
+    [InlineData("")]
+    public void Executable_SpecWithoutArchAndFile_IsQclr1043(string spec)
+    {
+        var e = ExecutableError(spec);
+
+        Assert.Equal("QCLR1043", e.Code);
+        Assert.Equal($"--executable '{spec}' must be ARCH|FILE", e.Message);
+    }
+
+    [Theory]
+    [InlineData("arm")]
+    [InlineData("X86_64")]
+    [InlineData("x64")]
+    [InlineData("arm64")]
+    public void Executable_UnknownArchitecture_IsQclr1043(string arch)
+    {
+        var e = ExecutableError(arch + "|C:/obj/App");
+
+        Assert.Equal("QCLR1043", e.Code);
+        Assert.Equal($"--executable '{arch}|C:/obj/App': the architecture must be one of {string.Join(", ", Target.Architectures)}", e.Message);
+    }
+
+    [Fact]
+    public void Executable_UnknownArchitecture_IsRefusedEvenBesideAGoodSpec()
+    {
+        var e = ExecutableError("x86_64|" + X64Executable(), "riscv64|C:/obj/App");
+
+        Assert.Equal("QCLR1043", e.Code);
+        Assert.Contains("riscv64", e.Message);
+    }
+
+    [Fact]
+    public void Executable_NoneForTheArchitecture_IsQclr1054()
+    {
+        var e = Assert.Throws<ToolException>(() => Program.Executable(["aarch64|" + Arm64Executable()], "x86_64", "App"));
+
+        Assert.Equal("QCLR1054", e.Code);
+        Assert.StartsWith("no Tier 0 executable for x86_64, the target's architecture", e.Message);
+    }
+
+    [Fact]
+    public void Executable_NoSpecs_IsQclr1054()
+    {
+        var e = Assert.Throws<ToolException>(() => Program.Executable([], "aarch64", "App"));
+
+        Assert.Equal("QCLR1054", e.Code);
+        Assert.StartsWith("no Tier 0 executable for aarch64", e.Message);
+    }
+
+    [Fact]
+    public void Executable_TwoForTheArchitecture_IsQclr1043()
+    {
+        var e = ExecutableError("x86_64|" + X64Executable(), "x86_64|" + temp.File("other", "another executable"));
+
+        Assert.Equal("QCLR1043", e.Code);
+        Assert.Equal("more than one Tier 0 executable for x86_64", e.Message);
+    }
+
+    [Fact]
+    public void Executable_TheSameFileTwice_IsStillADuplicate()
+    {
+        var x64 = X64Executable();
+
+        Assert.Equal("QCLR1043", ExecutableError("x86_64|" + x64, "x86_64|" + x64).Code);
+    }
+
+    [Fact]
+    public void Executable_MissingFile_IsQclr1054NamingIt()
+    {
+        var missing = temp.Combine("qnx", "x86_64", "Gone");
+
+        var e = ExecutableError("x86_64|" + missing);
+
+        Assert.Equal("QCLR1054", e.Code);
+        Assert.Equal($"Tier 0 executable {missing} doesn't exist: build the project", e.Message);
+    }
+
+    [Fact]
+    public void Executable_EmptyFile_IsTheMissingFileError()
+    {
+        var e = ExecutableError("x86_64|");
+
+        Assert.Equal("QCLR1054", e.Code);
+        Assert.Equal("Tier 0 executable  doesn't exist: build the project", e.Message);
+    }
+
+    [Fact]
+    public async Task Run_NativeExecutableNotBuilt_IsQclr1054()
+    {
+        var missing = temp.Combine("qnx", "x86_64", "App");
+
+        var (code, _, error) = await RunNative("run", "--executable", "x86_64|" + missing);
+
+        Assert.Equal(125, code);
+        Assert.Equal($"qclr-run : error QCLR1054: Tier 0 executable {missing} doesn't exist: build the project", error.Trim());
+    }
+
+    // Through the command line: a valid native request reaches TargetSession.Connect ("has no key")
+
+    [Fact]
+    public async Task Run_Native_GoesOnToConnect()
+    {
+        var (code, _, error) = await RunNative("run", "--executable", "x86_64|" + X64Executable(), "--executable", "aarch64|" + Arm64Executable());
+
+        Assert.Equal(125, code);
+        Assert.Contains("has no key in", error);
+    }
+
+    [Fact]
+    public async Task Run_NativeWithProgramArguments_GoesOnToConnect()
+    {
+        var (_, _, error) = await RunNative("run", "--executable", "x86_64|" + X64Executable(), "--", "2000", "a b");
+
+        Assert.Contains("has no key in", error);
+    }
+
+    [Fact]
+    public async Task Run_NativeWithAppFilesBesideTheExecutable_GoesOnToConnect()
+    {
+        var (_, _, error) = await RunNative("run", "--executable", "x86_64|" + X64Executable(), temp.File("data.bin", "data") + "|data/data.bin");
+
+        Assert.Contains("has no key in", error);
+    }
+
+    [Fact]
+    public async Task Run_NativeWithoutAnExecutable_IsQclr1054()
+    {
+        var (code, _, error) = await RunNative("run");
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1054: no Tier 0 executable for x86_64", error);
+    }
+
+    [Fact]
+    public async Task Run_NativeWithOnlyTheOtherArchitecture_IsQclr1054()
+    {
+        var (_, _, error) = await RunNative("run", "--executable", "aarch64|" + Arm64Executable());
+
+        Assert.StartsWith("qclr-run : error QCLR1054: no Tier 0 executable for x86_64", error);
+    }
+
+    [Fact]
+    public async Task Run_NativeArchOption_ChoosesTheExecutable()
+    {
+        var (_, _, error) = await RunNative("run", "--arch", "aarch64", "--executable", "aarch64|" + Arm64Executable(),
+                                            "--executable", "x86_64|" + temp.Combine("never-read"));
+
+        Assert.Contains("has no key in", error);
+    }
+
+    [Theory]
+    [InlineData("x86_64")]
+    [InlineData("arm|C:/obj/App")]
+    public async Task Run_NativeBadExecutableSpec_IsQclr1043(string spec)
+    {
+        var (code, _, error) = await RunNative("run", "--executable", spec);
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1043: --executable '", error);
+    }
+
+    [Fact]
+    public async Task Run_NativeDuplicateExecutable_IsQclr1043()
+    {
+        var x64 = X64Executable();
+
+        var (_, _, error) = await RunNative("run", "--executable", "x86_64|" + x64, "--executable", "x86_64|" + temp.File("again", "x"));
+
+        Assert.Equal("qclr-run : error QCLR1043: more than one Tier 0 executable for x86_64", error.Trim());
+    }
+
+    [Theory]
+    [InlineData("nanoclr")]
+    [InlineData("mono")]
+    public async Task Run_ExecutableWithAnotherRuntime_IsQclr1043BeforeConnecting(string runtime)
+    {
+        AddTarget("pi", isDefault: true);
+        string[] files = runtime == "mono" ? ["--mono-runtime", MonoRuntime(), temp.File("App.dll", "dll")] : ["--interpreter", Interpreter(), AppFile()];
+
+        var (code, _, error) = await RunTool(["run", "--runtime", runtime, "--app-name", "App", "--executable", "x86_64|" + X64Executable(), .. files]);
+
+        Assert.Equal(125, code);
+        Assert.Equal("qclr-run : error QCLR1043: --executable is for Tier 0 (--runtime native) programs", error.Trim());
+    }
+
+    [Fact]
+    public async Task Deploy_ExecutableWithNanoClr_IsQclr1043Too()
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (_, _, error) = await RunTool("deploy", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), AppFile(),
+                                          "--executable", "x86_64|" + X64Executable());
+
+        Assert.StartsWith("qclr-run : error QCLR1043: --executable is for Tier 0", error);
+    }
+
+    [Fact]
+    public async Task Run_NativeFileWithNative_IsQclr1043()
+    {
+        var (code, _, error) = await RunNative("run", "--executable", "x86_64|" + X64Executable(),
+                                               "--native-file", "x86_64|" + Fixtures.Path("x86_64", "libqclrb.so.1"));
+
+        Assert.Equal(125, code);
+        Assert.Equal("qclr-run : error QCLR1043: --native-file is for Mono apps: a Tier 0 program is one static executable", error.Trim());
+    }
+
+    [Fact]
+    public async Task Run_NativeFileWithNanoClr_KeepsItsOwnReason()
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (_, _, error) = await RunTool("run", "--runtime", "nanoclr", "--app-name", "App", "--interpreter", Interpreter(), AppFile(),
+                                          "--native-file", "x86_64|" + Fixtures.Path("x86_64", "libqclrb.so.1"));
+
+        Assert.Equal("qclr-run : error QCLR1043: --native-file is for Mono apps: the nanoCLR runner has no P/Invoke", error.Trim());
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("5555")]
+    public async Task Run_DebugWithNative_IsQclr1043BeforeConnecting(string port)
+    {
+        var (code, _, error) = await RunNative("run", "--executable", "x86_64|" + X64Executable(), "--debug", port);
+
+        Assert.Equal(125, code);
+        Assert.Equal("qclr-run : error QCLR1043: --debug is for nanoCLR and Mono apps: a Tier 0 program has no debugger", error.Trim());
+    }
+
+    [Fact]
+    public async Task Run_DebugWithNativeAndNoExecutable_IsTheDebugError()
+    {
+        var (_, _, error) = await RunNative("run", "--debug", "0");
+
+        Assert.StartsWith("qclr-run : error QCLR1043: --debug is for nanoCLR and Mono apps", error);
+    }
+
+    [Fact]
+    public void Debug_NativeWithoutDebug_IsNull() => Assert.Null(Debug("native"));
+
+    [Fact]
+    public void Debug_NativeWithDebug_IsQclr1043() =>
+        Assert.Equal("--debug is for nanoCLR and Mono apps: a Tier 0 program has no debugger", DebugError("native", "--debug", "0"));
+
+    [Fact]
+    public async Task Run_StopOnStdinWithNative_IsAFlag()
+    {
+        var (_, _, error) = await RunNative("run", "--stop-on-stdin", "--executable", "x86_64|" + X64Executable());
+
+        Assert.Contains("has no key in", error);
+    }
+
+    [Fact]
+    public async Task Deploy_Native_GoesOnToConnect()
+    {
+        var (_, _, error) = await RunNative("deploy", "--executable", "x86_64|" + X64Executable());
+
+        Assert.Contains("has no key in", error);
+    }
+
+    [Fact]
+    public async Task Deploy_NativeWithProgramArguments_IsQclr1043()
+    {
+        var (_, _, error) = await RunNative("deploy", "--executable", "x86_64|" + X64Executable(), "--", "2000");
+
+        Assert.StartsWith("qclr-run : error QCLR1043: deploy takes no program arguments", error);
+    }
+
+    [Fact]
+    public async Task Deploy_NativeWithDebug_IsTheRunOnlyError()
+    {
+        var (_, _, error) = await RunNative("deploy", "--executable", "x86_64|" + X64Executable(), "--debug", "0");
+
+        Assert.StartsWith("qclr-run : error QCLR1043: --debug is for run, not deploy", error);
+    }
+
+    [Fact]
+    public async Task Run_NativeAppFileAtTheExecutablesName_IsADeploySetConflict()
+    {
+        var x64 = X64Executable();
+        var other = temp.File("other", "not the executable");
+
+        var (code, _, error) = await RunNative("run", "--executable", "x86_64|" + x64, other + "|App");
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error: the deploy set has different files at App: ", error);
+        Assert.Contains(other, error);
+        Assert.Contains(x64, error);
+    }
+
+    [Fact]
+    public async Task Run_NativeExecutableAlsoListedAsAnAppFile_IsKeptOnce()
+    {
+        var x64 = X64Executable();
+
+        var (_, _, error) = await RunNative("run", "--executable", "x86_64|" + x64, x64 + "|App");
+
+        Assert.Contains("has no key in", error);
+    }
+
+    [Theory]
+    [InlineData("run.sh")]
+    [InlineData("run.pid")]
+    [InlineData(".qclr-manifest")]
+    public async Task Run_NativeAppNamedLikeAReservedFile_IsRefused(string name)
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (code, _, error) = await RunTool("run", "--runtime", "native", "--app-name", name, "--executable", "x86_64|" + X64Executable());
+
+        Assert.Equal(125, code);
+        Assert.StartsWith($"qclr-run : error: the deploy set has {name} (", error);
+    }
+
+    [Fact]
+    public async Task Run_UnknownRuntime_ListsNative()
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (code, _, error) = await RunTool("run", "--runtime", "aot", "--app-name", "App", AppFile());
+
+        Assert.Equal(125, code);
+        Assert.Equal("qclr-run : error: --runtime must be nanoclr, mono or native, not 'aot'", error.Trim());
+    }
+
+    [Fact]
+    public async Task Help_DescribesTheNativeRuntime()
+    {
+        var (_, output, _) = await RunTool("--help");
+
+        Assert.Contains("--runtime nanoclr|mono|native", output);
+        Assert.Contains("--executable ARCH|FILE", output);
+        Assert.Contains("--runtime native runs a Tier 0 program", output);
+    }
+
     // --debug, --debug-timeout and --stop-on-stdin (task 0013)
 
     // --debug on nanoCLR (task 0014): a token file, and optionally a debugger build whose native contracts match

@@ -1,0 +1,270 @@
+<Project>
+  <!-- QClr.Sdk, Tier 0 (netrt10; task 0017): the program compiles against QClr.Rt alone, then for
+       each architecture ILCompiler (the vetted runtime.win-x64.Microsoft.DotNet.ILCompiler host package) compiles it,
+       with QClr.Rt as the system module, into an object, and the QNX SDP's qcc links that with QClr.Rt's native layer
+       into a static executable: bin/<config>/netrt10/qnx/<arch>/<name>. dotnet run deploys the target's and runs it.
+       netrt10 is a framework of its own, so NuGet refuses ordinary .NET packages (NU1202) and net10.0 projects
+       (NU1201) at restore.
+
+       Properties a project may set:
+         QClrQnxSdp               QNX SDP root (holds host/ and target/); else the QNX_HOST and QNX_TARGET variables.
+         QClrIlc                  ilc.exe (default: the ILCompiler 10.0.15 host package in the NuGet cache; in the QCLR
+                                  repository, restore tests/tier0/Ilc.csproj to get it).
+         QClrArch                 x86_64 or aarch64: build only that one (default both; dotnet run uses the target's).
+         QClrRtDir                QClr.Rt's folder (QClr.Rt.dll and native/); default the SDK's, or src/QClr.Rt in the
+                                  repository.
+
+       What the language subset rules out shows at build time: an escaping `new` or a box links to RhpNewFast, which
+       Tier 0 doesn't have (QCLR1063, naming the map to find the method in). A static constructor ILCompiler can't
+       pre-initialize runs at start-up, before Main (QClr.Rt has no lazy class-constructor runner, so none runs on first
+       use inside a loop); the build lists those types. -->
+
+  <PropertyGroup>
+    <QClrRtDir Condition="'$(QClrRtDir)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)src\QClr.Rt\</QClrRtDir>
+    <QClrRtDir Condition="'$(QClrRtDir)' == ''">$(MSBuildThisFileDirectory)tools\QClr.Rt\</QClrRtDir>
+    <QClrRtDir>$([MSBuild]::EnsureTrailingSlash('$(QClrRtDir)'))</QClrRtDir>
+    <_QClrNuGetRoot>$(NuGetPackageRoot)</_QClrNuGetRoot>
+    <_QClrNuGetRoot Condition="'$(_QClrNuGetRoot)' == '' and '$(NUGET_PACKAGES)' != ''">$(NUGET_PACKAGES)</_QClrNuGetRoot>
+    <_QClrNuGetRoot Condition="'$(_QClrNuGetRoot)' == ''">$(UserProfile)\.nuget\packages\</_QClrNuGetRoot>
+    <QClrIlc Condition="'$(QClrIlc)' == ''">$([MSBuild]::EnsureTrailingSlash('$(_QClrNuGetRoot)'))runtime.win-x64.microsoft.dotnet.ilcompiler\10.0.15\tools\ilc.exe</QClrIlc>
+    <_QClrQnxHost Condition="'$(QClrQnxSdp)' != ''">$([MSBuild]::EnsureTrailingSlash('$(QClrQnxSdp)'))host\win64\x86_64</_QClrQnxHost>
+    <_QClrQnxTarget Condition="'$(QClrQnxSdp)' != ''">$([MSBuild]::EnsureTrailingSlash('$(QClrQnxSdp)'))target\qnx</_QClrQnxTarget>
+    <_QClrQnxHost Condition="'$(_QClrQnxHost)' == ''">$(QNX_HOST)</_QClrQnxHost>
+    <_QClrQnxTarget Condition="'$(_QClrQnxTarget)' == ''">$(QNX_TARGET)</_QClrQnxTarget>
+    <_QClrQnxConfiguration>$(QNX_CONFIGURATION)</_QClrQnxConfiguration>
+    <_QClrQnxConfiguration Condition="'$(_QClrQnxConfiguration)' == ''">$(UserProfile)\.qnx</_QClrQnxConfiguration>
+    <_QClrNativeArchitectures>$(QClrArch)</_QClrNativeArchitectures>
+    <_QClrNativeArchitectures Condition="'$(_QClrNativeArchitectures)' == ''">x86_64;aarch64</_QClrNativeArchitectures>
+    <_QClrReportArch>$(_QClrNativeArchitectures)</_QClrReportArch>
+    <_QClrReportArch Condition="$(_QClrNativeArchitectures.Contains(';'))">$(_QClrNativeArchitectures.Substring(0, $(_QClrNativeArchitectures.IndexOf(';'))))</_QClrReportArch>
+    <_QClrNativeOut>$(TargetDir)qnx\</_QClrNativeOut>
+    <_QClrReferencesFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-references.rsp'))</_QClrReferencesFile>
+    <_QClrReferencesStamp>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-references.ok'))</_QClrReferencesStamp>
+    <_QClrNativeObj>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qnx'))</_QClrNativeObj>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(QClrRtDir)QClr.Rt.csproj" Condition="'$(_QClrInRepo)' == 'true' and Exists('$(QClrRtDir)QClr.Rt.csproj')" />
+    <Reference Include="QClr.Rt" Condition="!('$(_QClrInRepo)' == 'true' and Exists('$(QClrRtDir)QClr.Rt.csproj'))">
+      <HintPath>$(QClrRtDir)QClr.Rt.dll</HintPath>
+    </Reference>
+    <_QClrRtNativeSource Include="$(QClrRtDir)native\*.c;$(QClrRtDir)native\*.S;$(QClrRtDir)native\*.h" />
+    <_QClrNativeArch Include="$(_QClrNativeArchitectures)" />
+    <_QClrNativeArch Update="x86_64" IlcArch="x64" QccVariant="gcc_ntox86_64" Stubs="qclr_rt_x64.S" />
+    <_QClrNativeArch Update="aarch64" IlcArch="arm64" QccVariant="gcc_ntoaarch64le" Stubs="qclr_rt_arm64.S" />
+  </ItemGroup>
+  <!-- a program's executables; the native layer and ilc change no assembly, so VS's fast up-to-date check must see them
+       itself. A Tier 0 library is only an assembly: the programs that use it compile it. -->
+  <ItemGroup Condition="'$(OutputType)' == 'Exe'">
+    <UpToDateCheckBuilt Include="@(_QClrNativeArch->'$(_QClrNativeOut)%(Identity)\$(TargetName)')" />
+    <UpToDateCheckInput Include="@(_QClrRtNativeSource);$(QClrIlc)" />
+  </ItemGroup>
+
+  <!-- Replaces Microsoft.NET.Sdk's (a later definition wins): its CheckForTargetInAssetsFile looks netrt10 up in the
+       restore output by parsing the short name, which NuGet can't map back to netrt10's entry (NETSDK1005). Restore
+       has already checked the packages; Tier 0 takes none (SkipResolvePackageAssets, Sdk.targets). -->
+  <Target Name="RunResolvePackageDependencies" />
+
+  <!-- Replaces Microsoft.NET.Sdk's, which takes transitive project references from the restore output
+       (ResolvePackageAssets, skipped for netrt10): App -> LibA -> LibB would otherwise compile without LibB. Each Tier 0
+       project answers _QClrTier0ProjectClosure with its project references and theirs; QClr.Rt, which doesn't import
+       QClr.Sdk, has no such target and is skipped (it references nothing). -->
+  <Target Name="IncludeTransitiveProjectReferences" Condition="'$(DisableTransitiveProjectReferences)' != 'true' and '@(ProjectReference)' != ''">
+    <MSBuild Projects="@(ProjectReference)" Targets="_QClrTier0ProjectClosure" SkipNonexistentTargets="true"
+             Properties="TargetFramework=netrt10" BuildInParallel="$(BuildInParallel)">
+      <Output TaskParameter="TargetOutputs" ItemName="_QClrTransitiveReference" />
+    </MSBuild>
+    <ItemGroup>
+      <_QClrTransitiveReference Remove="@(ProjectReference->'%(FullPath)')" />
+      <ProjectReference Include="@(_QClrTransitiveReference->Distinct())" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_QClrTier0ProjectClosure" Returns="@(_QClrProjectClosure)">
+    <MSBuild Projects="@(ProjectReference)" Targets="_QClrTier0ProjectClosure" SkipNonexistentTargets="true"
+             Properties="TargetFramework=netrt10" Condition="'@(ProjectReference)' != ''">
+      <Output TaskParameter="TargetOutputs" ItemName="_QClrProjectClosureInner" />
+    </MSBuild>
+    <ItemGroup>
+      <_QClrProjectClosure Include="@(ProjectReference->'%(FullPath)');@(_QClrProjectClosureInner)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_QClrCheckNative" BeforeTargets="BeforeBuild" Condition="'$(TargetFramework)' != ''">
+    <Error Condition="'%(_QClrNativeArch.IlcArch)' == ''" Code="QCLR1060" Text="QClrArch is '$(QClrArch)': Tier 0 builds x86_64 or aarch64." />
+    <Error Condition="'$(OutputType)' == 'Exe' and !Exists('$(QClrIlc)')" Code="QCLR1060"
+           Text="ILCompiler not found at '$(QClrIlc)'. Restore runtime.win-x64.Microsoft.DotNet.ILCompiler 10.0.15 (in the QCLR repository: dotnet restore tests/tier0/Ilc.csproj; elsewhere, a project of your own with a PackageDownload of that exact version), or set QClrIlc to its ilc.exe." />
+    <Error Condition="!('$(_QClrInRepo)' == 'true' and Exists('$(QClrRtDir)QClr.Rt.csproj')) and !Exists('$(QClrRtDir)QClr.Rt.dll')" Code="QCLR1060"
+           Text="QClr.Rt.dll isn't at '$(QClrRtDir)' (set QClrRtDir)." />
+    <Error Condition="'$(OutputType)' == 'Exe' and ('$(_QClrQnxHost)' == '' or !Exists('$(_QClrQnxHost)\usr\bin\qcc.exe') or '$(_QClrQnxTarget)' == '')" Code="QCLR1061"
+           Text="No QNX SDP: set QClrQnxSdp to the SDP's root (its host\win64\x86_64\usr\bin\qcc.exe is used), or set QNX_HOST and QNX_TARGET." />
+    <Error Condition="'$(OutputType)' == 'Exe' and !Exists('$(QClrRtDir)native\qclr_rt.c')" Code="QCLR1060" Text="QClr.Rt's native layer isn't at '$(QClrRtDir)native' (set QClrRtDir)." />
+    <!-- restore refuses packages with a lib folder for another framework (NU1202); one it accepts (analyzers only, or
+         lib/netrt10) still contributes nothing, since Tier 0 reads no package assets -->
+    <Warning Condition="'@(PackageReference)' != ''" Code="QCLR1066"
+             Text="Tier 0 (netrt10) uses no package assets, so @(PackageReference->'%(Identity)', ', ') add nothing to the build (analyzers included). Reference Tier 0 libraries as projects." />
+  </Target>
+
+  <!-- NuGet's restore errors and warnings (NU1202 for an ordinary package, NU1201 for a net10.0 project): the SDK
+       replays them from the assets file in ResolvePackageAssets, which netrt10 skips, and stops the build. dotnet build
+       stops on a failed restore and prints them itself; Visual Studio restores apart from the build (its NuGet may also
+       list them), and its build reported none. qclr-run prints them as MSBuild lines, which Exec logs with their codes;
+       only when the file records any (NuGet writes "logs" only then), so a clean build starts no process. Early, as
+       the SDK's (before project references build), not while cleaning; in design-time builds too, without stopping
+       them, so IntelliSense keeps its references. -->
+  <Target Name="_QClrReportRestoreLog" BeforeTargets="AssignProjectConfiguration;ResolveAssemblyReferencesDesignTime"
+          Condition="'$(TargetFramework)' != '' and '$(_CleaningWithoutRebuilding)' != 'true' and Exists('$(ProjectAssetsFile)')">
+    <PropertyGroup>
+      <_QClrRestoreLogged>$([System.IO.File]::ReadAllText('$(ProjectAssetsFile)').Contains('&quot;logs&quot;'))</_QClrRestoreLogged>
+    </PropertyGroup>
+    <Error Condition="'$(_QClrRestoreLogged)' == 'True' and !Exists('$(QClrRunTool)')" Code="QCLR1047"
+           Text="qclr-run not found at '$(QClrRunTool)'; Tier 0 builds use it to report restore errors. Set QClrRunTool to qclr-run.dll (inside the QCLR repository, build src/QClr.Run first)." />
+    <Exec Condition="'$(_QClrRestoreLogged)' == 'True'"
+          Command="&quot;$(_QClrDotnet)&quot; exec &quot;$(QClrRunTool)&quot; restore-log &quot;$(ProjectAssetsFile)&quot; &quot;$(MSBuildProjectFullPath)&quot; &quot;$(TargetFrameworkMoniker)&quot;"
+          IgnoreExitCode="true" EchoOff="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ExitCode" PropertyName="_QClrRestoreLogExit" />
+    </Exec>
+    <!-- an error Exec only logs doesn't stop the build: this one does, before references, csc, ilc and qcc -->
+    <Error Condition="'$(_QClrRestoreLogExit)' == '1' and '$(DesignTimeBuild)' != 'true'" Code="QCLR1068"
+           Text="NuGet's restore failed (errors above): Tier 0 (netrt10) takes no ordinary .NET packages or projects. Remove them and restore again." />
+    <Error Condition="'$(_QClrRestoreLogExit)' != '' and '$(_QClrRestoreLogExit)' != '0' and '$(_QClrRestoreLogExit)' != '1'" Code="QCLR1047"
+           Text="qclr-run at '$(QClrRunTool)' failed reading the restore log (exit $(_QClrRestoreLogExit)); inside the QCLR repository, rebuild src/QClr.Run." />
+  </Target>
+
+  <!-- dotnet publish would copy the IL assembly and QClr.Rt.dll, which run nowhere -->
+  <Target Name="_QClrRefusePublish" BeforeTargets="PrepareForPublish" Condition="'$(TargetFramework)' != ''">
+    <Error Code="QCLR1067"
+           Text="dotnet publish doesn't apply to Tier 0 (netrt10): the program is bin/$(Configuration)/$(TargetFramework)/qnx/&lt;arch&gt;/$(TargetName). Deploy it with dotnet run or -t:QClrDeploy." />
+  </Target>
+
+  <!-- Every compile reference must be Tier 0's: QClr.Rt, or a library whose own references stay inside this set. A
+       .NET assembly (a plain Reference to a DLL, which NuGet never sees) is built on System.Runtime, mscorlib or
+       netstandard, and would fail at its first use with a puzzling CS0012 or CS0518; this names it at once (QCLR1065).
+       qclr-run reads the metadata: it runs on .NET 10, which has System.Reflection.Metadata, wherever MSBuild runs. -->
+  <!-- Not in design-time builds: a project reference VS hasn't built yet is missing then, and it runs a process each
+       time. Incremental: the stamp is written when every reference passed; the list of references is an input of its
+       own (rewritten only when it changes), since an added DLL is usually older than the stamp. -->
+  <Target Name="_QClrWriteTier0References" AfterTargets="ResolveAssemblyReferences"
+          Condition="'$(TargetFramework)' != '' and '@(ReferencePath)' != '' and '$(DesignTimeBuild)' != 'true'">
+    <!-- existing files only: a missing one is reported by the compiler -->
+    <ItemGroup>
+      <_QClrReferenceLine Include="check-references" />
+      <_QClrReferenceLine Include="@(ReferencePath->'%(FullPath)|project reference')" Condition="'%(ReferencePath.ReferenceSourceTarget)' == 'ProjectReference' and Exists('%(ReferencePath.FullPath)')" />
+      <_QClrReferenceLine Include="@(ReferencePath->'%(FullPath)')" Condition="'%(ReferencePath.ReferenceSourceTarget)' != 'ProjectReference' and Exists('%(ReferencePath.FullPath)')" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_QClrReferencesFile)" Lines="@(_QClrReferenceLine)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+
+  <Target Name="_QClrCheckTier0References" AfterTargets="_QClrWriteTier0References"
+          Condition="'$(TargetFramework)' != '' and '@(ReferencePath)' != '' and '$(DesignTimeBuild)' != 'true'"
+          Inputs="$(_QClrReferencesFile);@(ReferencePath);$(QClrRunTool)" Outputs="$(_QClrReferencesStamp)">
+    <Error Condition="!Exists('$(QClrRunTool)')" Code="QCLR1047"
+           Text="qclr-run not found at '$(QClrRunTool)'; Tier 0 builds use it to check references. Set QClrRunTool to qclr-run.dll (inside the QCLR repository, build src/QClr.Run first)." />
+    <!-- qclr-run's lines become one error here, which stops the build before the compiler runs (an error Exec merely
+         logs from canonical output doesn't) -->
+    <Exec Command="&quot;$(_QClrDotnet)&quot; exec &quot;$(QClrRunTool)&quot; &quot;@$(_QClrReferencesFile)&quot;"
+          IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" EchoOff="true" StandardOutputImportance="low"
+          StandardErrorImportance="low" ConsoleToMSBuild="true">
+      <Output TaskParameter="ExitCode" PropertyName="_QClrReferencesExit" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_QClrReferencesOutput" />
+    </Exec>
+    <PropertyGroup>
+      <_QClrReferencesText>@(_QClrReferencesOutput->Replace('qclr-run : error QCLR1065: ', ''), '%0a')</_QClrReferencesText>
+    </PropertyGroup>
+    <!-- exit 1: findings; anything else is qclr-run itself failing (an old build without check-references, say) -->
+    <Error Condition="'$(_QClrReferencesExit)' == '1'" Code="QCLR1065" Text="$(_QClrReferencesText)" />
+    <Error Condition="'$(_QClrReferencesExit)' != '0' and '$(_QClrReferencesExit)' != '1'" Code="QCLR1047"
+           Text="qclr-run at '$(QClrRunTool)' failed checking references (exit $(_QClrReferencesExit)); inside the QCLR repository, rebuild src/QClr.Run:%0a$(_QClrReferencesText)" />
+    <Touch Files="$(_QClrReferencesStamp)" AlwaysCreate="true" />
+    <ItemGroup>
+      <FileWrites Include="$(_QClrReferencesFile);$(_QClrReferencesStamp)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- after the build output is copied, before IncrementalClean records FileWrites; one batch per architecture, each
+       rebuilt only when its executable is older than an input -->
+  <Target Name="QClrNativeCompile" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(TargetFramework)' != '' and '$(OutputType)' == 'Exe'"
+          Inputs="@(IntermediateAssembly);@(ReferencePath);@(_QClrRtNativeSource);$(QClrIlc)"
+          Outputs="$(_QClrNativeOut)%(_QClrNativeArch.Identity)\$(TargetName)">
+    <PropertyGroup>
+      <_QClrArch>%(_QClrNativeArch.Identity)</_QClrArch>
+      <_QClrArchObj>$(_QClrNativeObj)$(_QClrArch)\</_QClrArchObj>
+      <_QClrObject>$(_QClrArchObj)program.o</_QClrObject>
+      <_QClrMap>$(_QClrArchObj)$(TargetName).map.xml</_QClrMap>
+      <_QClrIlcLog>$(_QClrArchObj)ilc.log</_QClrIlcLog>
+      <_QClrLinkLog>$(_QClrArchObj)link.log</_QClrLinkLog>
+      <_QClrExe>$(_QClrNativeOut)$(_QClrArch)\$(TargetName)</_QClrExe>
+      <_QClrIlcReferences>@(ReferencePath->'-r &quot;%(FullPath)&quot;', ' ')</_QClrIlcReferences>
+    </PropertyGroup>
+    <MakeDir Directories="$(_QClrArchObj);$(_QClrNativeOut)$(_QClrArch)" />
+    <Delete Files="$(_QClrExe)" />
+
+    <!-- the log goes to a file: verbose output (needed for the pre-initialization report) is long -->
+    <Exec Command="&quot;$(QClrIlc)&quot; &quot;@(IntermediateAssembly->'%(FullPath)')&quot; $(_QClrIlcReferences) --systemmodule:QClr.Rt --targetos:linux --targetarch:%(_QClrNativeArch.IlcArch) -O --directpinvoke:libc --map:&quot;$(_QClrMap)&quot; --verbose -o &quot;$(_QClrObject)&quot; &gt; &quot;$(_QClrIlcLog)&quot; 2&gt;&amp;1"
+          IgnoreExitCode="true" EchoOff="true" StandardOutputImportance="low">
+      <Output TaskParameter="ExitCode" PropertyName="_QClrIlcExit" />
+    </Exec>
+    <ReadLinesFromFile File="$(_QClrIlcLog)">
+      <Output TaskParameter="Lines" ItemName="_QClrIlcLine" />
+    </ReadLinesFromFile>
+    <ItemGroup>
+      <_QClrIlcError Include="@(_QClrIlcLine)" Condition="$([System.String]::Copy('%(Identity)').Contains('error'))" />
+      <_QClrEager Include="$([System.Text.RegularExpressions.Regex]::Match('%(_QClrIlcLine.Identity)', &quot;Could not preinitialize '([^']+)'&quot;).Groups[1].Value)"
+                  Condition="$([System.String]::Copy('%(_QClrIlcLine.Identity)').Contains('Could not preinitialize'))" />
+    </ItemGroup>
+    <Error Condition="'$(_QClrIlcExit)' != '0'" Code="QCLR1062"
+           Text="ILCompiler failed on $(TargetFileName) for $(_QClrArch) (exit $(_QClrIlcExit)); log $(_QClrIlcLog):%0a@(_QClrIlcError, '%0a')" />
+    <!-- once, from the first architecture's batch: pre-initialization doesn't depend on the architecture -->
+    <Message Condition="'@(_QClrEager)' != '' and '$(_QClrArch)' == '$(_QClrReportArch)'" Importance="high"
+             Text="$(MSBuildProjectName): static constructors that run at start-up, before Main (not pre-initialized): @(_QClrEager->Distinct(), ', ')" />
+
+    <!-- qcc's driver (cc1, ld) fails on any path with a space, so it links in the object folder with fixed relative
+         names only: the native sources are copied beside the object, and the result is copied out -->
+    <Copy SourceFiles="$(QClrRtDir)native\qclr_rt.c;$(QClrRtDir)native\%(_QClrNativeArch.Stubs)" DestinationFolder="$(_QClrArchObj)" />
+    <Delete Files="$(_QClrArchObj)program" />
+    <Exec Command="&quot;$(_QClrQnxHost)\usr\bin\qcc.exe&quot; -V%(_QClrNativeArch.QccVariant) -O2 -o program program.o qclr_rt.c %(_QClrNativeArch.Stubs) -lm &gt; link.log 2&gt;&amp;1"
+          WorkingDirectory="$(_QClrArchObj)"
+          EnvironmentVariables="QNX_HOST=$(_QClrQnxHost);QNX_TARGET=$(_QClrQnxTarget);QNX_CONFIGURATION=$(_QClrQnxConfiguration);PATH=$(_QClrQnxHost)\usr\bin%3B$(PATH.Replace(';', '%3B'))"
+          IgnoreExitCode="true" EchoOff="true" StandardOutputImportance="low">
+      <Output TaskParameter="ExitCode" PropertyName="_QClrLinkExit" />
+    </Exec>
+    <ReadLinesFromFile File="$(_QClrLinkLog)">
+      <Output TaskParameter="Lines" ItemName="_QClrLinkLine" />
+    </ReadLinesFromFile>
+    <ItemGroup>
+      <_QClrAllocation Include="@(_QClrLinkLine)" Condition="$([System.String]::Copy('%(Identity)').Contains('RhpNew'))" />
+    </ItemGroup>
+    <Error Condition="'$(_QClrLinkExit)' != '0' and '@(_QClrAllocation)' != ''" Code="QCLR1063"
+           Text="$(MSBuildProjectName) allocates on the heap, which Tier 0 doesn't have (an escaping new, a box, or new T[n]); look up the method at the code offset below in $(_QClrMap):%0a@(_QClrAllocation, '%0a')" />
+    <Error Condition="'$(_QClrLinkExit)' != '0'" Code="QCLR1064"
+           Text="Linking $(TargetName) for $(_QClrArch) failed (exit $(_QClrLinkExit)); log $(_QClrLinkLog):%0a@(_QClrLinkLine, '%0a')" />
+    <Copy SourceFiles="$(_QClrArchObj)program" DestinationFiles="$(_QClrExe)" />
+    <Message Importance="normal" Text="$(MSBuildProjectName) -> $(_QClrExe)" />
+  </Target>
+
+  <!-- for Clean: a target of its own with no Inputs or Outputs, so it runs even when QClrNativeCompile is up to date -->
+  <Target Name="_QClrNativeFileWrites" AfterTargets="QClrNativeCompile" Condition="'$(TargetFramework)' != '' and '$(OutputType)' == 'Exe'">
+    <ItemGroup>
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeOut)%(Identity)\$(TargetName)')" />
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\program.o')" />
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\program')" />
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\qclr_rt.c')" />
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\%(Stubs)')" />
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\$(TargetName).map.xml')" />
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\ilc.log')" />
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\link.log')" />
+    </ItemGroup>
+  </Target>
+
+  <!-- the executables (qclr-run deploys the target architecture's as the app's program) and CopyToOutputDirectory items -->
+  <Target Name="QClrGetDeployFiles" DependsOnTargets="GetCopyToOutputDirectoryItems" Returns="@(QClrDeployFile)">
+    <ItemGroup>
+      <_QClrNativeExe Include="@(_QClrNativeArch->'$(_QClrNativeOut)%(Identity)\$(TargetName)')" QClrExecutableArch="%(Identity)" />
+      <QClrDeployFile Include="@(_QClrNativeExe)" Condition="Exists('%(FullPath)')" />
+      <QClrDeployFile Include="@(AllItemsFullPathWithTargetPath)" QClrRelativePath="%(AllItemsFullPathWithTargetPath.TargetPath)" />
+      <QClrDeployFile TargetFramework="$(TargetFramework)" QClrRuntime="$(QClrRuntime)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_QClrInnerDeployFiles" DependsOnTargets="QClrGetDeployFiles" Returns="@(QClrDeployFile)" />
+</Project>

@@ -32,6 +32,13 @@ public static class Program
                 "target" => Target(rest),
                 "unlock" => Unlock(rest),
                 "clean" => Clean(rest),
+                "check-references" => CheckReferences(rest),
+                "restore-log" => rest switch
+                {
+                    [var assets, var project] => RestoreLog.Print(assets, project),
+                    [var assets, var project, var graph] => RestoreLog.Print(assets, project, graph),
+                    _ => throw new ToolException("restore-log ASSETS_FILE PROJECT [TARGET_GRAPH]", "QCLR1043")
+                },
                 var other => throw new ToolException($"unknown command '{other}' (qclr-run --help)")
             };
         }
@@ -129,22 +136,31 @@ public static class Program
     // The options run and deploy share
     private static (Arguments Args, Target Target, RunRequest Request) Request(string[] args, string[] flags, params string[] extra)
     {
-        var a = Arguments.Parse(args, flags).Only([.. extra, "--runtime", "--app-name", "--target", "--arch", "--interpreter", "--mono-runtime", "--env", "--targets-file", "--native-file"]);
+        var a = Arguments.Parse(args, flags).Only([.. extra, "--runtime", "--app-name", "--target", "--arch", "--interpreter", "--mono-runtime", "--env", "--targets-file", "--native-file", "--executable"]);
         var runtime = a.Required("--runtime");
-        if (runtime is not ("nanoclr" or "mono")) throw new ToolException($"--runtime must be nanoclr or mono, not '{runtime}'");
+        if (runtime is not ("nanoclr" or "mono" or "native")) throw new ToolException($"--runtime must be nanoclr, mono or native, not '{runtime}'");
         var target = TargetStore.Load(a.Option("--targets-file")).Resolve(a.Option("--target"));
         var arch = a.Option("--arch") is { Length: > 0 } given ? given : target.Arch;
         if (!QClr.Run.Target.Architectures.Contains(arch)) throw new ToolException($"--arch must be one of {string.Join(", ", QClr.Run.Target.Architectures)}");
-        // native libraries are Mono's: nanoCLR has no P/Invoke (task 0012)
-        if (runtime == "nanoclr" && a.All("--native-file").Count > 0)
-            throw new ToolException("--native-file is for Mono apps: the nanoCLR runner has no P/Invoke", "QCLR1043");
+        // native libraries are Mono's: nanoCLR has no P/Invoke (task 0012), and a Tier 0 program links its code in
+        if (runtime != "mono" && a.All("--native-file").Count > 0)
+            throw new ToolException($"--native-file is for Mono apps: {(runtime == "nanoclr" ? "the nanoCLR runner has no P/Invoke" : "a Tier 0 program is one static executable")}", "QCLR1043");
+        if (runtime != "native" && a.All("--executable").Count > 0)
+            throw new ToolException("--executable is for Tier 0 (--runtime native) programs", "QCLR1043");
         var debug = Debug(a, runtime);
         var specs = a.All("--native-file").Select(NativeFileSpec.Parse).ToList();
         var (natives, warnings) = NativeLibraries.Select(specs, arch);
         foreach (var w in warnings) Console.Error.WriteLine($"[qclr-run] {w}");
-        var request = new RunRequest(runtime, RemoteShell.Name(a.Required("--app-name"), "--app-name"), arch,
-                                     DeploySet(a.Positional.Select(AppFile).Concat(natives.Select(n => n.File))),
-                                     runtime == "nanoclr" ? NanoClrRuntimeFiles(a, arch, debug is not null) : MonoRuntimeFiles(a.Option("--mono-runtime"), arch),
+        var appName = RemoteShell.Name(a.Required("--app-name"), "--app-name");
+        var executable = runtime == "native" ? [Executable(a.All("--executable"), arch, appName)] : Array.Empty<DeployFile>();
+        var request = new RunRequest(runtime, appName, arch,
+                                     DeploySet(a.Positional.Select(AppFile).Concat(natives.Select(n => n.File)).Concat(executable)),
+                                     runtime switch
+                                     {
+                                         "nanoclr" => NanoClrRuntimeFiles(a, arch, debug is not null),
+                                         "mono" => MonoRuntimeFiles(a.Option("--mono-runtime"), arch),
+                                         _ => []
+                                     },
                                      a.All("--env").Select(RemoteShell.EnvironmentVariable).ToList(), a.Program, a.Flag("-v"), natives, debug);
         if (request.AppFiles.Count == 0) throw new ToolException("no files to deploy");
         if (runtime == "mono" && !request.AppFiles.Any(f => f.Relative == request.AppName + ".dll"))
@@ -162,6 +178,8 @@ public static class Program
     public static DebugOptions? Debug(Arguments a, string runtime)
     {
         var debug = DebugOptions.Parse(a.Option("--debug"), a.Option("--debug-timeout"));
+        if (runtime == "native" && debug is not null)
+            throw new ToolException("--debug is for nanoCLR and Mono apps: a Tier 0 program has no debugger", "QCLR1043");
         var (token, interpreter) = (a.Option("--debug-token-file"), a.Option("--debug-interpreter"));
         if (debug is null && (token ?? interpreter) is not null)
             throw new ToolException("--debug-token-file and --debug-interpreter need --debug", "QCLR1043");
@@ -218,6 +236,25 @@ public static class Program
                         .Where(f => Path.GetFileName(f) != MonoRuntimeMarker)
                         .Select(f => DeployFile.Of(f, Path.GetRelativePath(dir, f).Replace('\\', '/')))
                         .OrderBy(f => f.Relative, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>
+    /// A Tier 0 program's executable for <paramref name="arch"/> (task 0017), from <c>--executable ARCH|FILE</c> specs (the
+    /// SDK builds one per architecture): deployed at the app folder's top level as <paramref name="appName"/>.
+    /// </summary>
+    public static DeployFile Executable(IReadOnlyList<string> specs, string arch, string appName)
+    {
+        var parsed = specs.Select(s => s.IndexOf('|') is var bar and > 0
+            ? (Arch: s[..bar], File: s[(bar + 1)..])
+            : throw new ToolException($"--executable '{s}' must be ARCH|FILE", "QCLR1043")).ToList();
+        foreach (var p in parsed.Where(p => !QClr.Run.Target.Architectures.Contains(p.Arch)))
+            throw new ToolException($"--executable '{p.Arch}|{p.File}': the architecture must be one of {string.Join(", ", QClr.Run.Target.Architectures)}", "QCLR1043");
+        return parsed.Where(p => p.Arch == arch).ToList() switch
+        {
+            [var one] => File.Exists(one.File) ? DeployFile.Of(one.File, appName) : throw new ToolException($"Tier 0 executable {one.File} doesn't exist: build the project", "QCLR1054"),
+            [] => throw new ToolException($"no Tier 0 executable for {arch}, the target's architecture: build for it (QClrArch unset builds x86_64 and aarch64)", "QCLR1054"),
+            _ => throw new ToolException($"more than one Tier 0 executable for {arch}", "QCLR1043")
+        };
     }
 
     // "local" or "local|relative": a file of the deploy set, at its file name unless a relative path is given (MSBuild's
@@ -368,6 +405,14 @@ public static class Program
         return 0;
     }
 
+    // QClr.Sdk's Tier 0 reference check (task 0017): QCLR1065 lines, exit 1 if any; needs no target
+    private static int CheckReferences(string[] args)
+    {
+        var errors = Tier0References.Check(args.Where(a => a.Length > 0));
+        foreach (var e in errors) Console.Error.WriteLine(new ToolException(e, "QCLR1065").CanonicalLine);
+        return errors.Count == 0 ? 0 : 1;
+    }
+
     // Warnings always reach stderr; the rest only with -v
     private static Action<string> Logger(bool verbose) =>
         s => { if (verbose || s.StartsWith("warning:")) Console.Error.WriteLine($"[qclr-run] {s}"); };
@@ -386,11 +431,12 @@ public static class Program
     private const string Usage = """
         qclr-run: deploy, run and stop QCLR apps on QNX targets over SSH (task 0011).
 
-          qclr-run run     [@rsp] --runtime nanoclr|mono --app-name NAME (--interpreter DIR | --mono-runtime DIR)
+          qclr-run run     [@rsp] --runtime nanoclr|mono|native --app-name NAME
+                           (--interpreter DIR | --mono-runtime DIR | --executable ARCH|FILE... (native))
                            [--target NAME] [--arch ARCH] [--env NAME=VALUE]... [--native-file ARCH|FILE[|NAME]]... (Mono only)
                            [--debug PORT [--debug-timeout SECONDS]
                             [--debug-token-file FILE [--debug-interpreter DIR]] (nanoCLR)] [--stop-on-stdin]
-                           [-v] FILE[|PATH]... [-- ARGS (Mono only)]
+                           [-v] FILE[|PATH]... [-- ARGS (Mono and native)]
           qclr-run deploy  [@rsp] (the run options but --debug*, --stop-on-stdin) [--deploy-dir /abs/folder]: uploads
                            and writes run.sh, doesn't run
           qclr-run target  add NAME --host HOST --identity KEY [--port 22] [--user root] [--known-hosts FILE]
@@ -398,9 +444,18 @@ public static class Program
           qclr-run target  list | remove NAME | default NAME | resolve [NAME]
           qclr-run unlock  TARGET
           qclr-run clean   TARGET --apps|--runtimes|--all
+          qclr-run check-references [@rsp] FILE[|LABEL]...: QClr.Sdk's Tier 0 check that every reference is built on
+                           QClr.Rt (QCLR1065, exit 1)
+          qclr-run restore-log ASSETS_FILE PROJECT [TARGET_GRAPH]: QClr.Sdk's Tier 0 report of NuGet's restore errors
+                           and warnings (project.assets.json logs, those for TARGET_GRAPH) as MSBuild lines; exit 1 if any
+                           is an error
 
         The target is --target, else QCLR_TARGET, else the default in the targets file (QCLR_TARGETS_FILE or
         --targets-file overrides its location). --interpreter and --mono-runtime may contain {arch}.
+
+        --runtime native runs a Tier 0 program (task 0017): a static QNX executable per architecture, given as
+        --executable ARCH|FILE; the target architecture's goes into the app folder as NAME and runs with no runtime
+        folder. Its exit status is the program's, fail-fast reason codes (64-76) included.
 
         --debug PORT starts the program held for a debugger (for --debug-timeout seconds, default 300) and forwards
         127.0.0.1:PORT (0: a free one) to it over SSH. Mono runs under its soft-debugger agent: the line

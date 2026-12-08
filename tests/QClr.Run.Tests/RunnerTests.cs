@@ -755,6 +755,145 @@ public sealed class RunnerTests
         Assert.Equal("[it's][$HOME][a b][]", output);
     }
 
+    // Tier 0 (task 0017): the app folder's own executable, no runtime folder (EnsureRuntimeOrNone gives "")
+
+    private const string NativeApp = "/data/var/tmp/qclr/apps/Loop-native";
+
+    private static RunRequest NativeRequest(IReadOnlyList<KeyValuePair<string, string>>? environment = null, IReadOnlyList<string>? arguments = null) =>
+        new("native", "Loop", "x86_64", [File("Loop")], [], environment ?? [], arguments ?? [], Verbose: false);
+
+    [Fact]
+    public void NativeExec_NoEnvironmentOrArguments_ExecsTheExecutableByAbsolutePath() =>
+        Assert.Equal($"exec env '{NativeApp}/Loop'", Runner.NativeExec(NativeApp, "Loop", [], []));
+
+    [Fact]
+    public void NativeExec_QuotesHostileEnvironmentValues_AndSetsNoSearchPaths()
+    {
+        var exec = Runner.NativeExec(NativeApp, "Loop", hostileEnvironment, []);
+
+        Assert.Equal($"exec env NANOCLR_HEAP_SIZE='4M' MSG='it'\\''s \"q\" $HOME `id` \\ a;b  c' '{NativeApp}/Loop'", exec);
+        Assert.DoesNotContain("LD_LIBRARY_PATH", exec);
+    }
+
+    [Fact]
+    public void NativeExec_QuotesEveryArgument()
+    {
+        var exec = Runner.NativeExec(NativeApp, "Loop", [], hostileArguments);
+
+        Assert.Equal(
+            $"exec env '{NativeApp}/Loop' 'it'\\''s' '\"q\"' '$HOME' '`id`' 'back\\slash' 'a b' 'line1\nline2' '' '@file' '--'",
+            exec);
+    }
+
+    [Fact]
+    public void NativeExec_EnvironmentGoesBeforeTheExecutable_ArgumentsAfter() =>
+        Assert.Equal($"exec env A='1' B='x y' '{NativeApp}/Loop' '2000' 'it'\\''s'",
+                     Runner.NativeExec(NativeApp, "Loop", [new("A", "1"), new("B", "x y")], ["2000", "it's"]));
+
+    [Fact]
+    public void NativeExec_QuotesTheAppPath() =>
+        Assert.Equal("exec env '/tmp/it'\\''s/Loop'", Runner.NativeExec("/tmp/it's", "Loop", [], []));
+
+    [Fact]
+    public void Exec_NativeRequest_IsNativeExecWithTheRequestsEnvironmentAndArguments() =>
+        Assert.Equal(Runner.NativeExec(NativeApp, "Loop", hostileEnvironment, ["2000", "a b"]),
+                     Runner.Exec(NativeRequest(hostileEnvironment, ["2000", "a b"]), NativeApp, ""));
+
+    [Fact]
+    public void Exec_NativeRequest_IgnoresTheRuntimeFolderDebugAndNatives()
+    {
+        var plain = Runner.Exec(NativeRequest(), NativeApp, "");
+
+        Assert.Equal(plain, Runner.Exec(NativeRequest() with { Debug = debug, Natives = [Native("libqclrb.so.1")] }, NativeApp, Rt, 5555, "/tok"));
+    }
+
+    [Fact]
+    public void Command_Native_GoldenString() =>
+        Assert.Equal($"cd '{NativeApp}' && echo QCLRPID=$$ && exec env '{NativeApp}/Loop' '300'",
+                     Runner.Command(NativeRequest(arguments: ["300"]), NativeApp, ""));
+
+    [Fact]
+    public void ExePath_Native_IsTheAppsOwnExecutable() =>
+        Assert.Equal(NativeApp + "/Loop", Runner.ExePath(NativeRequest(), NativeApp, ""));
+
+    [Fact]
+    public void ExePath_Native_DoesNotUseTheRuntimeFolder() =>
+        Assert.Equal(NativeApp + "/Loop", Runner.ExePath(NativeRequest(), NativeApp + "/", Rt));
+
+    [Theory]
+    [InlineData("nanoclr")]
+    [InlineData("mono")]
+    public void ExePath_Runtimes_IsTheRuntimesProgram(string runtime)
+    {
+        var (request, app, rt) = runtime == "mono" ? (MonoRequest(), MonoApp, MonoRt) : (NanoRequest(), App, Rt);
+
+        Assert.Equal(rt + "/" + Runner.ProgramOf(runtime), Runner.ExePath(request, app, rt));
+    }
+
+    [Theory]
+    [InlineData("native")]
+    [InlineData("")]
+    [InlineData("Mono")]
+    public void ProgramOf_AnythingButMonoOrNanoClr_Throws(string runtime) =>
+        Assert.Throws<System.ArgumentException>(() => Runner.ProgramOf(runtime));
+
+    [Fact]
+    public void NativeRuntimeName_IsNative() => Assert.Equal("native", Runner.NativeRuntimeName);
+
+    [Fact]
+    public void StartScript_Native_GoldenString_PassesItsOwnArgumentsNotTheRequests()
+    {
+        var script = Runner.StartScript(NativeRequest([new("MODE", "fast")], ["baked-in"]), NativeApp, "");
+
+        Assert.Equal(
+            "#!/bin/sh\n" +
+            "# Starts Loop (Tier 0). Written by qclr-run deploy; a redeploy rewrites it.\n" +
+            $"cd '{NativeApp}' || exit 1\n" +
+            RecordLine(NativeApp, NativeApp + "/Loop") +
+            $"exec env MODE='fast' '{NativeApp}/Loop' \"$@\"\n",
+            script);
+        Assert.DoesNotContain("baked-in", script);
+    }
+
+    [Fact]
+    public void StartScript_NativeWithDebug_IsTheSameScript() =>
+        Assert.Equal(Runner.StartScript(NativeRequest(), NativeApp, ""), Runner.StartScript(NativeRequest() with { Debug = debug }, NativeApp, ""));
+
+    [Fact]
+    public void StartScript_Native_RecordLine_WritesARunPidAppRunAccepts()
+    {
+        LocalShell.RequireShell();
+        using var temp = new TempFolder();
+
+        var (text, leftovers) = RunRecordLine(temp, NativeRequest(), NativeApp, "");
+
+        Assert.Empty(leftovers);
+        var lines = text.TrimEnd('\n').Split('\n');
+        Assert.Equal(3, lines.Length);
+        Assert.Matches("^[0-9]+$", lines[0]);
+        Assert.Equal([NativeApp + "/Loop", NativeApp], lines[1..]);
+        // no runtime folder: AppRun takes it as the app folder's own executable
+        Assert.Equal(new AppRun(lines[0], NativeApp + "/Loop", NativeApp), AppRun.Parse(text, NativeApp, "/data/var/tmp/qclr/runtimes"));
+    }
+
+    [Fact]
+    public void StartScript_Native_RecordsThePidThatTheExecdProgramRunsAs_AndForwardsArguments()
+    {
+        LocalShell.RequireShell();
+        using var temp = new TempFolder();
+        var app = LocalShell.ShellPath(temp.Path);
+        // a stand-in executable that prints its own PID and its arguments; exec keeps the shell's PID, which run.sh recorded
+        temp.File("Loop", "#!/bin/sh\necho \"pid=$$\"\nfor a in \"$@\"; do printf '[%s]' \"$a\"; done\n");
+        temp.File("run.sh", Runner.StartScript(NativeRequest(), app, ""));
+
+        var (code, output, error) = LocalShell.Run($"sh '{app}/run.sh' 'it'\\''s' '$HOME' 'a b' ''");
+
+        Assert.True(code == 0, error);
+        var pid = System.IO.File.ReadAllText(temp.Combine("run.pid")).Split('\n');
+        Assert.Equal($"pid={pid[0]}\n[it's][$HOME][a b][]", output.ReplaceLineEndings("\n"));
+        Assert.Equal([$"{app}/Loop", app, ""], pid[1..]);
+    }
+
     [Theory]
     [InlineData(false, 0, null, 0)]
     [InlineData(false, 7, null, 7)]
@@ -814,4 +953,56 @@ public sealed class AppRunTests
 
     [Fact]
     public void PathIn_IsRunPidInTheApp() => Assert.Equal(App + "/run.pid", AppRun.PathIn(App));
+
+    // A Tier 0 run (task 0017): the executable's path alone names the app, so no argument is needed
+
+    private const string NativeApp = "/tmp/qclr/apps/Loop-native";
+
+    private const string NativeExe = NativeApp + "/Loop";
+
+    private static readonly AppRun nativeRun = new("4242", NativeExe, NativeApp);
+
+    [Fact]
+    public void Matches_OwnExecutableWithNoArguments_IsTrue() => Assert.True(nativeRun.Matches(NativeExe, []));
+
+    [Fact]
+    public void Matches_OwnExecutableWithArgumentsOutsideTheApp_IsTrue() =>
+        Assert.True(nativeRun.Matches(NativeExe, [NativeExe, "2000", "/etc/passwd"]));
+
+    [Theory]
+    [InlineData("/proc/boot/sleep")]
+    [InlineData(NativeExe + "2")]
+    [InlineData("/tmp/qclr/apps/Other-native/Loop")]
+    [InlineData(NativeApp + "/bin/Loop")]
+    public void Matches_OwnExecutable_AnotherProcessExe_IsFalse(string exe) =>
+        Assert.False(nativeRun.Matches(exe, [exe, NativeApp + "/data"]));
+
+    [Fact]
+    public void Matches_ExecutableInASubfolderOfTheApp_StillNeedsAnArgumentInTheApp()
+    {
+        var sub = new AppRun("4242", NativeApp + "/bin/Loop", NativeApp);
+
+        Assert.False(sub.Matches(NativeApp + "/bin/Loop", []));
+        Assert.False(sub.Matches(NativeApp + "/bin/Loop", [NativeApp + "/bin/Loop"]));
+        Assert.True(sub.Matches(NativeApp + "/bin/Loop", [NativeApp + "/bin/Loop", NativeApp + "/x"]));
+    }
+
+    [Fact]
+    public void Matches_ExecutableInAnotherAppsFolder_StillNeedsAnArgumentInTheApp()
+    {
+        var other = new AppRun("4242", "/tmp/qclr/apps/Other-native/Loop", NativeApp);
+
+        Assert.False(other.Matches("/tmp/qclr/apps/Other-native/Loop", []));
+    }
+
+    [Fact]
+    public void Matches_EmptyExecutableName_IsNotTheAppsOwn()
+    {
+        var empty = new AppRun("4242", NativeApp + "/", NativeApp);
+
+        Assert.False(empty.Matches(NativeApp + "/", []));
+    }
+
+    [Fact]
+    public void Matches_RuntimeProgram_StillNeedsAnArgumentInTheApp() => Assert.False(run.Matches(Exe, [Exe]));
 }

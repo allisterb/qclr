@@ -3,7 +3,8 @@
   <!-- Packs QClr.Sdk (ADR 0005), an MSBuild project SDK: <Project Sdk="QClr.Sdk/x.y.z">. Everything lives under Sdk/ in
        the package (ref/ and tools/ at the package root have NuGet meanings): Sdk.props/Sdk.targets, the empty
        .NETnanoFramework reference layout (Sdk/ref/), the .NET 10 MetadataProcessor (Sdk/tools/MetadataProcessor/),
-       qclr-run (Sdk/tools/QClr.Run/, task 0011) and the interpreter's native_assemblies.json. The project builds no
+       qclr-run (Sdk/tools/QClr.Run/, task 0011), Tier 0's QClr.Rt and its native layer (Sdk/tools/QClr.Rt/, task 0017)
+       and the interpreter's native_assemblies.json. The project builds no
        code of its own.
 
        dotnet pack src/QClr.Sdk/QClr.Sdk.csproj -o <feed>
@@ -25,7 +26,7 @@
     <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
     <PackageId>QClr.Sdk</PackageId>
     <PackageType>MSBuildSdk</PackageType>
-    <Description>MSBuild project SDK for QCLR: C# programs for QNX on nanoCLR (netnano1.0) and Mono (net10.0).</Description>
+    <Description>MSBuild project SDK for QCLR: C# programs for QNX on nanoCLR (netnano1.0) and Mono (net10.0), and Tier 0 native executables (netrt10).</Description>
     <PackageTags>QCLR;QNX;nanoFramework;MSBuildSdk</PackageTags>
     <!-- QClr.Sdk is MIT; mustache-sharp, which MetadataProcessor uses, is the Unlicense (NOTICE.md) -->
     <PackageLicenseExpression>MIT AND Unlicense</PackageLicenseExpression>
@@ -77,6 +78,27 @@
       <None Include="$(_QClrRunPublishDir)**" Exclude="$(_QClrRunPublishDir)**\*.pdb" Pack="true" PackagePath="Sdk\tools\QClr.Run\" />
     </ItemGroup>
     <Error Condition="!Exists('$(_QClrRunPublishDir)qclr-run.dll')" Text="Publishing qclr-run ($(_QClrRunProject)) gave no qclr-run.dll." />
+  </Target>
+
+  <!-- Tier 0 (task 0017): QClr.Rt (the system module, Release) and its native layer under Sdk/tools/QClr.Rt, which
+       QClr.Native.targets compiles and links with each program -->
+  <Target Name="QClrPackRt" BeforeTargets="_GetPackageFiles">
+    <PropertyGroup>
+      <_QClrRtProject>$(MSBuildThisFileDirectory)..\QClr.Rt\QClr.Rt.csproj</_QClrRtProject>
+      <_QClrRtOut>$([System.IO.Path]::GetFullPath('$(BaseIntermediateOutputPath)qclr-rt\'))</_QClrRtOut>
+      <_QClrRtNotInherited>NoBuild;Version;PackageVersion;VersionPrefix;VersionSuffix;TargetFramework;RuntimeIdentifier;OutputPath;IntermediateOutputPath</_QClrRtNotInherited>
+    </PropertyGroup>
+    <RemoveDir Directories="$(_QClrRtOut)" />
+    <MSBuild Projects="$(_QClrRtProject)" Targets="Restore" RemoveProperties="$(_QClrRtNotInherited)"
+             Properties="Configuration=Release;RestoreLockedMode=true;_QClrRestoreSession=$([System.Guid]::NewGuid())" />
+    <MSBuild Projects="$(_QClrRtProject)" Targets="Build" RemoveProperties="$(_QClrRtNotInherited)"
+             Properties="Configuration=Release;OutDir=$(_QClrRtOut)" />
+    <ItemGroup>
+      <None Include="$(_QClrRtOut)QClr.Rt.dll" Pack="true" PackagePath="Sdk\tools\QClr.Rt\" />
+      <None Include="$(MSBuildThisFileDirectory)..\QClr.Rt\native\*.c;$(MSBuildThisFileDirectory)..\QClr.Rt\native\*.S;$(MSBuildThisFileDirectory)..\QClr.Rt\native\*.h"
+            Pack="true" PackagePath="Sdk\tools\QClr.Rt\native\" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(_QClrRtOut)QClr.Rt.dll')" Text="Building QClr.Rt ($(_QClrRtProject)) gave no QClr.Rt.dll." />
   </Target>
 
   <Target Name="QClrCheckPackInputs" BeforeTargets="GenerateNuspec">

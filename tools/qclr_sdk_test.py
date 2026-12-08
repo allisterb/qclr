@@ -1,6 +1,7 @@
 """Check QCLR's MSBuild project SDK, src/QClr.Sdk (ADR 0005 stage 0), by building fixture projects against it.
 
-Usage: python -I tools/qclr_sdk_test.py [--corelib DIR] [--mdp DIR] [--interpreter-build DIR] [--work DIR]
+Usage: python -I tools/qclr_sdk_test.py [--corelib DIR] [--mdp DIR] [--interpreter-build DIR] [--work DIR] [--sdp DIR]
+                                        [--only tier0]
 
   --corelib            mscorlib.dll, .pe and .pdbx (tools/nf_corelib_build.py's output)
   --mdp                the .NET 10 MetadataProcessor build folder, packed into the SDK
@@ -34,7 +35,8 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    the .dll, and the .pdb when built, tagged net10.0/mono
   root-props       nano and both under a copy of the repo's Directory.Build.props: no warnings, lock files written,
                    .pe identical; LangVersion 13.0 and Nullable disable for both frameworks despite preview/enable
-  symbols          NETNANOFRAMEWORK and NANOFRAMEWORK_1_0 defined for netnano1.0 only
+  symbols          NETNANOFRAMEWORK and NANOFRAMEWORK_1_0 defined for netnano1.0 only; NETRT, NETRT10 and QCLR_TIER0
+                   for neither netnano1.0 nor net10.0
   capability       ProjectCapability QClr for both frameworks
   errors.*         builds that must fail with exactly one error code: QCLR1000 (net472), QCLR1001 (QClrRuntime=mono in
                    a two-framework project), NU1701 (the net472-too package unconditional), QCLR1010 (missing
@@ -108,8 +110,70 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
   incremental      a rebuild skips QClrMetadataProcessor for both projects and still runs QClrCheckInterpreter; after
                    deleting SpikeApp.pe, or only SpikeApp.pdbx, MDP runs for the App only and the file comes back
   clean            -t:Clean removes the App's .pe and .pdbx
+  tier0-*          Tier 0 (TargetFramework netrt10, task 0017), built from the packed SDK, so QClr.Rt.dll comes by HintPath
+                   from Sdk/tools/QClr.Rt and its native layer from the package; programs are tests/tier0/<name>/Program.cs.
+                   Needs ilc.exe of runtime.win-x64.Microsoft.DotNet.ILCompiler 10.0.15 in this user's NuGet cache (passed
+                   as QClrIlc, since the fixtures restore into --work/packages) and the SDP at --sdp (default D:/qnx800,
+                   as QClrQnxSdp); without either, tier0-pack still runs and the other 25 are reported as skipped.
+                   tier0-pack: Sdk/QClr.Native.targets, QClr.Rt.dll and native/*.c, *.S, *.h (byte-identical to
+                   src/QClr.Rt/native) in the package, and netrt10's reference layout, only
+                   Sdk/ref/netrt10/v0.0/RedistList/FrameworkList.xml (byte-identical to src/QClr.Sdk's).
+                   tier0-build: Loop builds without warnings into bin/Debug/netrt10/qnx/<arch>/T0Loop, an ELF64
+                   executable for x86_64 and for aarch64, and the IL assembly bin/Debug/netrt10/T0Loop.dll (no .exe
+                   anywhere in bin/: TargetExt is .dll for netrt10); QClrRtDir is
+                   the restored package's and there is no
+                   ProjectReference; UpToDateCheckInput has the native sources and ilc, UpToDateCheckBuilt the
+                   executables. tier0-spaced-path: the same under a folder named "Tier0 Prüf é" (qcc takes no path
+                   with a space). tier0-arch: QClrArch=aarch64 builds only the aarch64 one, and dotnet run's rsp has
+                   --arch aarch64 and only that --executable. tier0-rsp: dotnet run's rsp is run --runtime native
+                   --app-name T0Loop --target --targets-file, an --executable ARCH|<path> per architecture, a
+                   CopyToOutputDirectory item's <path>|data/settings.txt, and no --interpreter, --mono-runtime,
+                   --native-file or --debug although QClrInterpreterBuild and QClrMonoRuntime are set. These dotnet runs
+                   are --no-build after a build: every Tier 0 build runs QClrRunTool for QCLR1065, and they set it to a
+                   file dotnet exec rejects.
+                   tier0-qclr1001 (QClrRuntime native on netnano1.0), tier0-qclr1001-net (the old form, net10.0 with
+                   QClrRuntime native; nothing compiled), each naming netrt10; tier0-qclr1060 (QClrArch=arm, a
+                   QClrIlc that doesn't exist, and a QClrRtDir with the native layer but no QClr.Rt.dll; nothing
+                   compiled), tier0-qclr1061 (no QClrQnxSdp, QNX_HOST and QNX_TARGET removed from the child's
+                   environment), tier0-qclr1063 (Alloc: names RhpNew and the map; no executable left),
+                   tier0-qclr1041 (QClrRunLocal=true), tier0-nu1202 (a PackageReference to the local feed's net10.0
+                   UnixAsset package: "is not compatible with netrt10 (netrt10,Version=v0.0)"; nothing compiled),
+                   tier0-nu1201 (a ProjectReference to a net10.0 class library; nothing compiled), tier0-qclr1065 (a raw
+                   Reference HintPath to the net10.0 UnixAsset.dll: one error naming it and System.Runtime, not
+                   QClr.Rt.dll and with no "(project reference)" label; no IL assembly or executable;
+                   obj/Debug/netrt10/qclr-references.rsp is check-references, QClr.Rt.dll and UnixAsset.dll): each
+                   exactly that error code.
+                   tier0-library: a netrt10 Library builds without warnings with QClrIlc missing and no SDP
+                   (bin/Debug/netrt10/T0Lib.dll, no qnx/ folder); a program with a ProjectReference to it builds both
+                   executables, its qclr-references.rsp has '<T0Lib.dll>|project reference', and dotnet run's rsp an
+                   --executable per architecture and no library line. tier0-defines: NETRT, NETRT10 and QCLR_TIER0
+                   are defined for netrt10 and NETNANOFRAMEWORK, NANOFRAMEWORK_1_0, NETCOREAPP and NET aren't (the
+                   symbols check also requires the Tier 0 symbols to be undefined for netnano1.0 and net10.0).
+                   tier0-transitive: App -> ChainA -> ChainB (ChainA's API returns ChainB's type, the App references
+                   ChainA only) builds both executables, and the App's qclr-references.rsp lists both libraries as
+                   project references. tier0-guard-qclr1047: a QClrRunTool stub exiting 3 is QCLR1047 (tool, exit code,
+                   its output), as is a QClrRunTool that doesn't exist; nothing compiled, no stamp.
+                   tier0-guard-incremental: qclr-references.ok is written by a passing build, left alone by an unchanged
+                   rebuild, written again once deleted; then a raw Reference to a DLL older than it gives QCLR1065.
+                   tier0-guard-design-time: DesignTimeBuild=true skips the check on tier0-qclr1065's project (without
+                   it, QCLR1065). tier0-qclr1066: an analyzers-only PackageReference builds with the one warning
+                   QCLR1066 naming it (none without packages). tier0-restore-log: a program with an ordinary
+                   PackageReference (the local feed's UnixAsset): -t:Restore fails with NU1202, then build --no-restore
+                   reports '<project> : error NU1202: ...' again from the assets file (the message on one line) and
+                   QCLR1068, those codes alone, with no IL assembly or qnx/ output, and -t:Clean succeeds without them;
+                   a design-time build reports NU1202 without QCLR1068; a library with no packages builds without
+                   starting qclr-run restore-log (_QClrReportRestoreLog runs no task in its -v:d log); with VS 2022's
+                   MSBuild.exe, if installed, the same restore, build and clean behave alike.
+                   tier0-qclr1067: dotnet publish of a program is QCLR1067 alone, with no publish output.
+                   tier0-eager: Checks builds and prints one "T0Checks: static constructors that run at start-up" line
+                   naming EagerReference. tier0-incremental: a rebuild leaves the executables' and ilc.log's
+                   timestamps alone; after touching Program.cs they all change. tier0-clean: -t:Clean removes the
+                   executables and obj/.../qnx/<arch>'s program.o, program, the copied qclr_rt.c and .S, .map.xml,
+                   ilc.log and link.log.
 
-Every dotnet command's output is saved under --work/logs. Exits 1 unless every check passed.
+--only tier0 runs the setup and then the tier0-* checks alone (26 expected).
+
+Every dotnet command's output is saved under --work/logs. Exits 1 unless every check passed (or was skipped as above).
 """
 import argparse, datetime, fnmatch, json, os, re, shutil, stat, struct, subprocess, sys, tempfile, time, zipfile
 import xml.etree.ElementTree as ET
@@ -130,7 +194,7 @@ MDP_IN_PACKAGE = "Sdk/tools/MetadataProcessor/"
 RUN_DLL = "qclr-run.dll"
 RUN_IN_PACKAGE = "Sdk/tools/QClr.Run/"
 MARKER_FILE = ".qclr-sdktest"  # --work is emptied only when it holds this (or is empty)
-NANO, NET = "netnano1.0", "net10.0"
+NANO, NET, RT = "netnano1.0", "net10.0", "netrt10"  # RT: Tier 0 (task 0017)
 PKG_VERSION = "0.0.1"
 CORELIB_PKG, META_PKG, NET472_PKG, NOPE_PKG = ("QClr.Test.CoreLibrary", "QClr.Test.Meta", "QClr.Test.CoreLibraryNet472",
                                               "QClr.Test.NoPe")
@@ -153,9 +217,20 @@ REFUSED_TEXT = "lacks QClr.Qnx or QClr.Device"
 PE_MARKER, PE_HASH, PE_STRINGS = 0, 0x14, 0x22
 WARNING = re.compile(r":\s*warning\s*([A-Za-z]*[0-9]*)\s*:")
 ERROR_CODE = re.compile(r":\s*error\s*([A-Za-z]*[0-9]*)\s*:")
-EXPECTED = 55  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
+TIER0_TESTS = REPO / "tests" / "tier0"  # <name>/Program.cs: Tier 0 programs (task 0017)
+TIER0_NATIVE = REPO / "src" / "QClr.Rt" / "native"
+TIER0_IN_PACKAGE = "Sdk/tools/QClr.Rt/"
+TIER0_REF = "Sdk/ref/netrt10/v0.0/RedistList/FrameworkList.xml"  # netrt10's empty reference layout (TargetFrameworkRootPath)
+TIER0_NU12 = "is not compatible with netrt10 (netrt10,Version=v0.0)"  # NU1201's and NU1202's text
+TIER0_OUTSIDE = "isn't a Tier 0 assembly: it references"  # QCLR1065's text for a .NET assembly
+TIER0_ARCHS = {"x86_64": 62, "aarch64": 183}  # ELF e_machine: EM_X86_64, EM_AARCH64
+TIER0_STUBS = {"x86_64": "qclr_rt_x64.S", "aarch64": "qclr_rt_arm64.S"}  # copied into obj/.../qnx/<arch>/ to link
+TIER0_SPACED = "Tier0 Prüf é"  # qcc can't take a path with a space: the targets link in obj/ with relative names
+ILC_PACKAGE, ILC_VERSION = "runtime.win-x64.microsoft.dotnet.ilcompiler", "10.0.15"  # tests/tier0/Ilc.csproj's
+DEFAULT_SDP = Path("D:/qnx800")
+EXPECTED = 81  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
 #                deployfiles-mono-references, 4 run-arguments, deploy-unicode, clean-response-files, 5 native-*,
-#                3 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean
+#                3 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean, 26 tier0-*
 
 MAIN_CS = """namespace QClr.SdkTest
 {
@@ -165,20 +240,85 @@ MAIN_CS = """namespace QClr.SdkTest
     }
 }
 """
+SYMBOLS_NO_TIER0 = """#if NETRT || NETRT10 || QCLR_TIER0
+#error a Tier 0 symbol is defined for %s
+#endif
+"""
 SYMBOLS_NANO_CS = """#if !NETNANOFRAMEWORK
 #error NETNANOFRAMEWORK is not defined for netnano1.0
 #endif
 #if !NANOFRAMEWORK_1_0
 #error NANOFRAMEWORK_1_0 is not defined for netnano1.0
 #endif
-""" + MAIN_CS
+""" + SYMBOLS_NO_TIER0 % NANO + MAIN_CS
 SYMBOLS_NET_CS = """#if NETNANOFRAMEWORK
 #error NETNANOFRAMEWORK is defined for net10.0
 #endif
 #if NANOFRAMEWORK_1_0
 #error NANOFRAMEWORK_1_0 is defined for net10.0
 #endif
-""" + MAIN_CS
+""" + SYMBOLS_NO_TIER0 % NET + MAIN_CS
+# a Tier 0 library (no ilc or SDP needed): each symbol on its own, so a missing one names itself
+SYMBOLS_RT_CS = """#if !NETRT
+#error NETRT is not defined for netrt10
+#endif
+#if !NETRT10
+#error NETRT10 is not defined for netrt10
+#endif
+#if !QCLR_TIER0
+#error QCLR_TIER0 is not defined for netrt10
+#endif
+#if NETNANOFRAMEWORK || NANOFRAMEWORK_1_0 || NETCOREAPP || NET
+#error a nanoFramework or .NET symbol is defined for netrt10
+#endif
+public static class SymbolsLib
+{
+    public static int Answer => 42;
+}
+"""
+T0_LIB_CS = """public static class T0Lib
+{
+    public static int Answer => 42;
+}
+"""
+T0_USES_LIB_CS = """static class Program
+{
+    static int Main() => T0Lib.Answer;
+}
+"""
+# App -> LibA -> LibB, where LibA's API returns LibB's type: the App's compile needs LibB too (CS0012 otherwise)
+T0_CHAIN_B_CS = """namespace ChainB
+{
+    public struct Answer
+    {
+        public int Value;
+    }
+}
+"""
+T0_CHAIN_A_CS = """namespace ChainA
+{
+    public static class Source
+    {
+        public static ChainB.Answer Get() => new ChainB.Answer { Value = 42 };
+    }
+}
+"""
+T0_CHAIN_APP_CS = """static class Program
+{
+    static int Main() => ChainA.Source.Get().Value;
+}
+"""
+# a console app that prints a line and exits 3: a QClrRunTool that fails some other way than exit 1 (QCLR1047)
+STUB_RUN_CS = """public static class Program
+{
+    public static int Main(string[] args)
+    {
+        System.Console.Error.WriteLine("stub qclr-run failing on " + string.Join(" ", args));
+        return 3;
+    }
+}
+"""
+ANALYZERS_PKG = "QClr.Test.AnalyzersOnly"  # analyzers/ only, so restore accepts it for netrt10 (QCLR1066)
 NOPE_CS = """namespace QClr.SdkTest
 {
     public static class NoPe
@@ -267,12 +407,17 @@ def fail(msg):
 class Checks:
     def __init__(self):
         self.results = []
+        self.skipped = []
 
     def __call__(self, name, problems):
         ok = not problems
         self.results.append((name, ok))
         print(f"[SDK] check {name}: " + ("ok" if ok else "FAIL " + "; ".join(problems)), flush=True)
         return ok
+
+    def skip(self, name, reason):
+        self.skipped.append(name)
+        print(f"[SDK] check {name}: skipped, {reason}", flush=True)
 
 
 class Result:
@@ -891,7 +1036,7 @@ def error_cases(ctx):
 
     def net472():
         proj = write_project(ctx.errors / "Net472", "Net472", dict(OutputType="Library", TargetFramework="net472"))
-        return only(expect_error(ctx, "qclr1000", proj, "QCLR1000"))
+        return only(expect_error(ctx, "qclr1000", proj, "QCLR1000", ["netrt10 (Tier 0), not 'net472'"]))
 
     def mismatch():
         proj = write_project(ctx.errors / "Mismatch", "Mismatch",
@@ -1712,6 +1857,775 @@ def check_clean_response_files(ctx, proj):
     return [f"dotnet clean left {f}" for f in rsps if f.exists()]
 
 
+# --- Tier 0 (task 0017) ------------------------------------------------------------------------------------------
+
+def default_ilc():
+    """ilc.exe of the vetted ILCompiler host package in this user's NuGet cache (not --work's: the fixtures restore
+    into their own packages folder, which never holds it)."""
+    root = Path(os.environ["NUGET_PACKAGES"]) if os.environ.get("NUGET_PACKAGES") else Path.home() / ".nuget" / "packages"
+    return root / ILC_PACKAGE / ILC_VERSION / "tools" / "ilc.exe"
+
+
+def tier0_skip_reason(a):
+    if not a.ilc.is_file():
+        return f"no ILCompiler at {a.ilc} (dotnet restore tests/tier0/Ilc.csproj)"
+    if not (a.sdp / "host" / "win64" / "x86_64" / "usr" / "bin" / "qcc.exe").is_file():
+        return f"no QNX SDP at {a.sdp} (--sdp)"
+    return None
+
+
+def tier0_props(ctx, sdp=True):
+    """The -p: options every Tier 0 build passes: the ILCompiler and (unless sdp is False) the SDP."""
+    return [f"-p:QClrIlc={ctx.a.ilc}"] + ([f"-p:QClrQnxSdp={ctx.a.sdp}"] if sdp else [])
+
+
+def tier0_project(ctx, name, source, props=None, framework=RT, items=(), text=None):
+    """A Tier 0 (netrt10) project in --work compiling tests/tier0/<source>/Program.cs (or text)."""
+    text = text if text is not None else (TIER0_TESTS / source / "Program.cs").read_text(encoding="utf-8-sig")
+    return write_project(ctx.plain / "Tier0" / name, name,
+                         {**dict(OutputType="Exe", TargetFramework=framework), **(props or {})},
+                         [(None, list(items))] if items else [], {"Program.cs": text})
+
+
+def tier0_exe(proj, arch, config="Debug"):
+    return proj.parent / "bin" / config / RT / "qnx" / arch / proj.stem
+
+
+def tier0_run(ctx, label, proj, *extra):
+    """dotnet_run with --no-build, after a build of its own: the reference check (QCLR1065) runs QClrRunTool in every
+    build, and dotnet_run's QClrRunTool is a file dotnet exec rejects. Any old qclr-run.rsp is deleted first, so the
+    one read afterwards is this run's."""
+    (proj.parent / "obj" / "Debug" / RT / "qclr-run.rsp").unlink(missing_ok=True)
+    return dotnet_run(ctx, label, proj, "--no-build", *extra)
+
+
+def tier0_compiled(proj):
+    """The IL assemblies the project's compile left in obj/ or bin/ (<name>.dll; .exe too, in case TargetExt regresses)."""
+    return sorted(str(p) for pattern in (f"obj/**/{proj.stem}.exe", f"obj/**/{proj.stem}.dll",
+                                         f"bin/**/{proj.stem}.exe", f"bin/**/{proj.stem}.dll")
+                  for p in proj.parent.glob(pattern))
+
+
+def rsp_lines(path):
+    """A response file's non-empty lines (CR stripped), or None if it doesn't exist."""
+    return [l for l in path.read_text(encoding="utf-8").replace("\r", "").split("\n") if l] if path.is_file() else None
+
+
+def elf_machine(path):
+    """e_machine of a 64-bit little-endian ELF file, or None if it isn't one."""
+    head = path.read_bytes()[:20] if path.is_file() else b""
+    if len(head) < 20 or head[:4] != b"\x7fELF" or head[4] != 2 or head[5] != 1:
+        return None
+    return struct.unpack_from("<H", head, 18)[0]
+
+
+def check_tier0_pack(ctx, nupkg_path):
+    """The package carries QClr.Native.targets, QClr.Rt.dll and QClr.Rt's native layer (byte-identical to
+    src/QClr.Rt/native) under Sdk/tools/QClr.Rt, and netrt10's reference layout (Sdk/ref/netrt10/..., byte-identical
+    to src/QClr.Sdk's)."""
+    problems = []
+    with zipfile.ZipFile(nupkg_path) as z:
+        names = {n for n in z.namelist() if not n.endswith("/")}
+        sources = sorted(p for p in TIER0_NATIVE.iterdir() if p.suffix in (".c", ".S", ".h"))
+        need = ["Sdk/QClr.Native.targets", TIER0_IN_PACKAGE + "QClr.Rt.dll"]
+        problems += [f"{n} missing from the package" for n in need if n not in names]
+        ref_source = SDK_DIR / TIER0_REF
+        if TIER0_REF not in names:
+            problems.append(f"{TIER0_REF} missing from the package")
+        elif z.read(TIER0_REF) != ref_source.read_bytes():
+            problems.append(f"{TIER0_REF} differs from {ref_source}")
+        if extra := sorted(n for n in names if n.startswith("Sdk/ref/netrt10/") and n != TIER0_REF):
+            problems.append(f"netrt10's reference layout holds more than {TIER0_REF}: {extra}")
+        for src in sources:
+            name = TIER0_IN_PACKAGE + "native/" + src.name
+            if name not in names:
+                problems.append(f"{name} missing from the package")
+            elif z.read(name) != src.read_bytes():
+                problems.append(f"{name} differs from {src}")
+        packed = sorted(n for n in names if n.startswith(TIER0_IN_PACKAGE + "native/"))
+        if len(packed) != len(sources) or "qclr_rt.c" not in {s.name for s in sources}:
+            problems.append(f"the package's native layer is {packed}, expected {[s.name for s in sources]}")
+    return problems
+
+
+def check_tier0_build(ctx):
+    """A native build of tests/tier0/Loop: no warnings; bin/Debug/netrt10/qnx/<arch>/T0Loop for x86_64 and aarch64,
+    each an ELF executable for its machine, and the IL assembly bin/Debug/netrt10/T0Loop.dll with no .exe in bin/
+    (netrt10 sets TargetExt .dll, so nothing there reads as a Windows program); QClr.Rt comes from the
+    restored package (QClrRtDir under it, no ProjectReference)."""
+    proj = tier0_project(ctx, "T0Loop", "Loop")
+    ctx.tier0_loop = proj
+    problems = []
+    if not ctx.build("tier0-build", proj, *tier0_props(ctx)).built(problems, "the Tier 0 build"):
+        return problems
+    for arch, machine in TIER0_ARCHS.items():
+        exe = tier0_exe(proj, arch)
+        if (got := elf_machine(exe)) != machine:
+            problems.append(f"{exe}: e_machine {got}, expected an ELF64 executable for {arch} ({machine})")
+    if not (il := proj.parent / "bin" / "Debug" / RT / f"{proj.stem}.dll").is_file():
+        problems.append(f"no IL assembly at {il}")
+    if exes := sorted(str(p) for p in (proj.parent / "bin").rglob("*.exe")):
+        problems.append(f"a netrt10 build left .exe files in bin/: {exes}")
+    r = ctx.msbuild("tier0-rt-dir", proj, "-getProperty:QClrRtDir", "-getItem:ProjectReference",
+                    "-getItem:UpToDateCheckInput", "-getItem:UpToDateCheckBuilt", *tier0_props(ctx))
+    if r.rc:
+        return problems + [f"evaluating QClrRtDir failed (exit {r.rc}, log {r.log})"]
+    doc = r.json()
+    rt_dir = doc["Properties"]["QClrRtDir"]
+    packaged = ctx.packages / "qclr.sdk" / ctx.version.lower() / "Sdk" / "tools" / "QClr.Rt"
+    if norm(rt_dir) != norm(packaged):
+        problems.append(f"QClrRtDir is {rt_dir}, not the restored package's {packaged}")
+    if refs := doc.get("Items", {}).get("ProjectReference"):
+        problems.append(f"the project references {[i['Identity'] for i in refs]}, not QClr.Rt.dll by HintPath")
+    # VS's fast up-to-date check: the native sources and ilc are inputs, the executables outputs
+    inputs = {norm(i["Identity"]) for i in doc.get("Items", {}).get("UpToDateCheckInput", [])}
+    want_in = {norm(packaged / "native" / s) for s in ("qclr_rt.c", *TIER0_STUBS.values())} | {norm(ctx.a.ilc)}
+    if missing := sorted(want_in - inputs):
+        problems.append(f"UpToDateCheckInput lacks {missing}")
+    built = {norm(i["Identity"]) for i in doc.get("Items", {}).get("UpToDateCheckBuilt", [])}
+    if missing := sorted({norm(tier0_exe(proj, a)) for a in TIER0_ARCHS} - built):
+        problems.append(f"UpToDateCheckBuilt lacks {missing}")
+    return problems
+
+
+def check_tier0_spaced_path(ctx):
+    """A Tier 0 project in a folder whose path has a space and an é (TIER0_SPACED) builds both executables: qcc takes
+    no path with a space, so the targets copy the sources into obj/ and link there with relative names."""
+    text = (TIER0_TESTS / "Loop" / "Program.cs").read_text(encoding="utf-8-sig")
+    proj = write_project(ctx.plain / TIER0_SPACED / "T0Spaced", "T0Spaced",
+                         dict(OutputType="Exe", TargetFramework=RT), [], {"Program.cs": text})
+    problems = []
+    if not ctx.build("tier0-spaced", proj, *tier0_props(ctx)).built(problems, f"the build under '{TIER0_SPACED}'"):
+        return problems
+    for arch, machine in TIER0_ARCHS.items():
+        if elf_machine(exe := tier0_exe(proj, arch)) != machine:
+            problems.append(f"no {arch} executable at {exe}")
+    return problems
+
+
+def check_tier0_arch(ctx):
+    """QClrArch=aarch64 builds only qnx/aarch64/T0Arm (no qnx/x86_64 folder), and dotnet run's rsp then has
+    --arch aarch64 and one --executable line, for aarch64."""
+    proj = tier0_project(ctx, "T0Arm", "Loop")
+    problems = []
+    if not ctx.build("tier0-arch", proj, "-p:QClrArch=aarch64", *tier0_props(ctx)).built(problems, "QClrArch=aarch64"):
+        return problems
+    if elf_machine(tier0_exe(proj, "aarch64")) != TIER0_ARCHS["aarch64"]:
+        problems.append(f"no aarch64 executable at {tier0_exe(proj, 'aarch64')}")
+    if (other := tier0_exe(proj, "x86_64").parent).exists():
+        problems.append(f"QClrArch=aarch64 made {other}")
+    r = tier0_run(ctx, "tier0-arch-run", proj, "-p:QClrArch=aarch64", *tier0_props(ctx))
+    rsp = proj.parent / "obj" / "Debug" / RT / "qclr-run.rsp"
+    lines = rsp.read_text(encoding="utf-8").split("\n") if rsp.is_file() else []
+    if not lines or re.search(r"error\s+(QCLR|CS|MSB)", r.out):
+        return problems + [f"dotnet run didn't get as far as the rsp (exit {r.rc}, errors {r.errors}, log {r.log})"]
+    pairs = list(zip(lines, lines[1:]))
+    executables = [b for a, b in pairs if a == "--executable"]
+    if ("--arch", "aarch64") not in pairs:
+        problems.append(f"no --arch aarch64 in {rsp}")
+    if executables != [f"aarch64|{tier0_exe(proj, 'aarch64')}"]:
+        problems.append(f"--executable values {executables}, expected only aarch64's ({rsp})")
+    return problems
+
+
+def check_tier0_rsp(ctx):
+    """dotnet run --no-build of the Loop build, rebuilt with a CopyToOutputDirectory item (QClrRunTool a file dotnet
+    exec rejects): the rsp says --runtime native, has an
+    --executable ARCH|<full path> line for each architecture's executable, a CopyToOutputDirectory item as
+    <path>|data/settings.txt, and no --interpreter or --mono-runtime though both folders are set."""
+    proj = getattr(ctx, "tier0_loop", None)
+    if not proj or not tier0_exe(proj, "x86_64").is_file():
+        return ["no build from the tier0-build check to run"]
+    data = proj.parent / "settings.txt"
+    data.write_text("tier0 data\n", encoding="utf-8")
+    text = proj.read_text(encoding="utf-8")
+    proj.write_text(text.replace("</Project>", '  <ItemGroup>\n    <None Include="settings.txt" Link="data\\settings.txt" '
+                                 'CopyToOutputDirectory="PreserveNewest" />\n  </ItemGroup>\n</Project>'), encoding="utf-8")
+    problems = []
+    # the edited project builds first (so tier0-incremental starts from an up-to-date build), then runs without one
+    if not ctx.build("tier0-rsp-build", proj, *tier0_props(ctx)).built(problems, "the build with settings.txt"):
+        return problems
+    targets = str(ctx.work / "missing" / "targets.json")
+    mono = str(ctx.work / "mono-runtime-{arch}")
+    r = tier0_run(ctx, "tier0-rsp", proj, f"-p:QClrMonoRuntime={mono}", *tier0_props(ctx), "--", "2000")
+    rsp = proj.parent / "obj" / "Debug" / RT / "qclr-run.rsp"
+    if not rsp.is_file() or re.search(r"error\s+(QCLR|CS|MSB)", r.out):
+        return [f"dotnet run didn't get as far as the rsp (exit {r.rc}, errors {r.errors}, log {r.log})"]
+    raw = rsp.read_bytes()
+    lines = raw.decode("utf-8").split("\n")[:-1]
+    header = ["run", "--runtime", "native", "--app-name", "T0Loop", "--target", RUN_TARGET, "--targets-file", targets]
+    problems = []
+    if lines[:len(header)] != header:
+        problems.append(f"the rsp starts {lines[:len(header)]}, expected {header} ({rsp})")
+    rest = lines[len(header):]
+    executables, files, i = [], [], 0
+    while i < len(rest):
+        if rest[i] == "--executable" and i + 1 < len(rest):
+            executables.append(rest[i + 1])
+            i += 2
+        else:
+            files.append(rest[i])
+            i += 1
+    want = sorted(f"{arch}|{tier0_exe(proj, arch)}" for arch in TIER0_ARCHS)
+    if sorted(executables) != want:
+        problems.append(f"--executable values {executables}, expected {want}")
+    # as for Mono, a CopyToOutputDirectory item is deployed from its source, at its TargetPath
+    got_files = sorted((norm(p), rel.replace("\\", "/")) for p, _, rel in (f.partition("|") for f in files))
+    if got_files != [(norm(data), "data/settings.txt")]:
+        problems.append(f"file lines {files}, expected only data/settings.txt's ({rsp})")
+    if found := [o for o in ("--interpreter", "--mono-runtime", "--native-file", "--debug") if o in lines]:
+        problems.append(f"{found} in a native rsp ({rsp})")
+    return problems
+
+
+def tier0_error(ctx, label, proj, code, texts, *extra, env=None):
+    """A Tier 0 build that must fail with exactly code, its message holding each of texts."""
+    r = ctx.run(f"tier0-{label}", ["dotnet", "build", str(proj), "-nologo", "-tl:off", "-nodeReuse:false", "-v:m", *extra],
+                proj.parent, env=env)
+    if not r.rc:
+        return [f"the build succeeded (log {r.log})"]
+    if r.errors != [code]:
+        return [f"error codes {r.errors}, expected [{code}] (log {r.log})"]
+    return [f"{code} without {t!r} in its message (log {r.log})" for t in texts if t not in r.out]
+
+
+QCLR1001_NATIVE = "QClrRuntime is native, but {tf} builds for {runtime}. A Tier 0 program targets netrt10"
+
+
+def check_tier0_qclr1001(ctx):
+    """QClrRuntime native on netnano1.0: QCLR1001, pointing at netrt10."""
+    proj = tier0_project(ctx, "T0Nano", "Loop", dict(QClrRuntime="native"), framework=NANO)
+    return tier0_error(ctx, "qclr1001", proj, "QCLR1001", [QCLR1001_NATIVE.format(tf=NANO, runtime="nanoclr")],
+                       *tier0_props(ctx))
+
+
+def check_tier0_qclr1001_net(ctx):
+    """The old Tier 0 form, net10.0 with QClrRuntime native: QCLR1001, pointing at netrt10; nothing compiled."""
+    proj = tier0_project(ctx, "T0OldForm", "Loop", dict(QClrRuntime="native"), framework=NET)
+    problems = tier0_error(ctx, "qclr1001-net", proj, "QCLR1001", [QCLR1001_NATIVE.format(tf=NET, runtime="mono")],
+                           *tier0_props(ctx))
+    if compiled := tier0_compiled(proj):
+        problems.append(f"compiled before QCLR1001: {compiled}")
+    return problems
+
+
+def check_tier0_qclr1060(ctx):
+    """QClrArch=arm on a program, a program whose QClrIlc doesn't exist, and a QClrRtDir without QClr.Rt.dll: QCLR1060
+    from the check before the build, nothing compiled."""
+    arm = tier0_project(ctx, "T0BadArch", "Loop")
+    problems = tier0_error(ctx, "qclr1060-arch", arm, "QCLR1060", ["QClrArch is 'arm'"], "-p:QClrArch=arm",
+                           *tier0_props(ctx))
+    noilc = tier0_project(ctx, "T0NoIlc", "Loop")
+    problems += tier0_error(ctx, "qclr1060-no-ilc", noilc, "QCLR1060", ["ILCompiler not found"],
+                            f"-p:QClrQnxSdp={ctx.a.sdp}", f"-p:QClrIlc={ctx.work / 'missing' / 'ilc.exe'}")
+    # package mode with no QClr.Rt.dll: a QClrRtDir holding the native layer only
+    no_dll = ctx.work / "rt-no-dll"
+    (no_dll / "native").mkdir(parents=True, exist_ok=True)
+    for src in TIER0_NATIVE.iterdir():
+        shutil.copyfile(src, no_dll / "native" / src.name)
+    nodll = tier0_project(ctx, "T0NoRtDll", "Loop")
+    problems += tier0_error(ctx, "qclr1060-no-rt-dll", nodll, "QCLR1060", ["QClr.Rt.dll"], f"-p:QClrRtDir={no_dll}",
+                            *tier0_props(ctx))
+    for proj in (arm, noilc, nodll):
+        if compiled := tier0_compiled(proj):
+            problems.append(f"compiled before QCLR1060: {compiled}")
+    return problems
+
+
+def check_tier0_qclr1061(ctx):
+    """No QClrQnxSdp, and QNX_HOST and QNX_TARGET cleared for the child: QCLR1061."""
+    proj = tier0_project(ctx, "T0NoSdp", "Loop")
+    env = {k: v for k, v in ctx.env.items() if k.upper() not in ("QNX_HOST", "QNX_TARGET")}
+    return tier0_error(ctx, "qclr1061", proj, "QCLR1061", ["No QNX SDP"], *tier0_props(ctx, sdp=False), env=env)
+
+
+def check_tier0_qclr1063(ctx):
+    """tests/tier0/Alloc (an escaping new): QCLR1063 naming RhpNew and the map to look the method up in."""
+    proj = tier0_project(ctx, "T0Alloc", "Alloc")
+    problems = tier0_error(ctx, "qclr1063", proj, "QCLR1063", ["allocates on the heap", "RhpNew", "T0Alloc.map.xml"],
+                           *tier0_props(ctx))
+    if any(tier0_exe(proj, arch).exists() for arch in TIER0_ARCHS):
+        problems.append("an executable was left behind by the failed link")
+    return problems
+
+
+def check_tier0_qclr1041(ctx):
+    proj = tier0_project(ctx, "T0RunLocal", "Loop")
+    return tier0_error(ctx, "qclr1041", proj, "QCLR1041", ["QClrRunLocal: native programs run only on a QNX target"],
+                       "-t:ComputeRunArguments", "-p:QClrRunLocal=true",
+                       f"-p:QClrTargetsFile={ctx.work / 'missing' / 'targets.json'}", *tier0_props(ctx))
+
+
+def check_tier0_nu1202(ctx):
+    """A netrt10 program with a PackageReference to an ordinary .NET package (QClr.Test.UnixAsset, lib/net10.0, from the
+    local feed): restore refuses it with NU1202 alone; nothing compiled, no executable."""
+    proj = tier0_project(ctx, "T0Package", "Loop", items=[("PackageReference", {"Include": UNIX_PKG, "Version": PKG_VERSION})])
+    problems = tier0_error(ctx, "nu1202", proj, "NU1202", [f"{UNIX_PKG} {PKG_VERSION} {TIER0_NU12}"], *tier0_props(ctx))
+    if compiled := tier0_compiled(proj):
+        problems.append(f"compiled despite NU1202: {compiled}")
+    return problems + [f"an executable despite NU1202: {e}" for a in TIER0_ARCHS if (e := tier0_exe(proj, a)).exists()]
+
+
+def check_tier0_nu1201(ctx):
+    """A netrt10 program with a ProjectReference to a net10.0 class library: restore refuses it with NU1201 alone;
+    nothing compiled."""
+    net = write_project(ctx.plain / "Tier0" / "T0NetLib", "T0NetLib", dict(TargetFramework=NET, ImplicitUsings="disable"),
+                        files={"Greeter.cs": LIB_CS}, sdk="Microsoft.NET.Sdk")
+    proj = tier0_project(ctx, "T0NetRef", "Loop", items=[("ProjectReference", {"Include": str(net)})])
+    problems = tier0_error(ctx, "nu1201", proj, "NU1201", [f"Project T0NetLib {TIER0_NU12}"], *tier0_props(ctx))
+    if compiled := tier0_compiled(proj):
+        problems.append(f"compiled despite NU1201: {compiled}")
+    return problems
+
+
+def check_tier0_qclr1065(ctx):
+    """A netrt10 program with a raw <Reference HintPath=...> to an ordinary .NET DLL (UnixAsset.dll, built for net10.0;
+    NuGet never sees it): one QCLR1065 naming it and System.Runtime, before the compiler runs (no IL assembly, no
+    executable); obj/Debug/netrt10/qclr-references.rsp is check-references, then QClr.Rt.dll's and UnixAsset.dll's
+    paths, unlabelled."""
+    dll = ctx.work / "unixasset" / "bin" / "Release" / NET / f"{UNIX_ASSEMBLY}.dll"
+    if not dll.is_file():
+        return [f"no {dll} from the setup"]
+    proj = tier0_project(ctx, "T0RawRef", "Loop")
+    root = ET.parse(proj).getroot()  # the Reference needs a HintPath child
+    ET.SubElement(ET.SubElement(ET.SubElement(root, "ItemGroup"), "Reference", Include=UNIX_ASSEMBLY), "HintPath").text = str(dll)
+    ET.indent(root)
+    proj.write_text(ET.tostring(root, encoding="unicode") + "\n", encoding="utf-8")
+    r = ctx.build("tier0-qclr1065", proj, *tier0_props(ctx))
+    if not r.rc:
+        return [f"the build succeeded (log {r.log})"]
+    if r.errors != ["QCLR1065"]:
+        return [f"error codes {r.errors}, expected [QCLR1065] (log {r.log})"]
+    problems = []
+    lines = [l for l in r.out.splitlines() if "error QCLR1065:" in l]
+    if not any(f"{UNIX_ASSEMBLY}.dll {TIER0_OUTSIDE} System.Runtime" in l for l in lines):
+        problems.append(f"no QCLR1065 line naming {UNIX_ASSEMBLY}.dll and System.Runtime: {lines[:2]} (log {r.log})")
+    if any("QClr.Rt.dll" in l.split("error QCLR1065:", 1)[1] for l in lines):
+        problems.append(f"QCLR1065 names QClr.Rt.dll: {lines[:2]} (log {r.log})")
+    if "(project reference)" in r.out:
+        problems.append(f"a HintPath reference labelled as a project reference (log {r.log})")
+    if compiled := tier0_compiled(proj):
+        problems.append(f"compiled despite QCLR1065: {compiled}")
+    problems += [f"an executable despite QCLR1065: {e}" for a in TIER0_ARCHS if (e := tier0_exe(proj, a)).exists()]
+    if (stamp := proj.parent / "obj" / "Debug" / RT / "qclr-references.ok").exists():
+        problems.append(f"a failed check left {stamp}")
+    rsp = proj.parent / "obj" / "Debug" / RT / "qclr-references.rsp"
+    got = rsp_lines(rsp)
+    rt = ctx.packages / "qclr.sdk" / ctx.version.lower() / "Sdk" / "tools" / "QClr.Rt" / "QClr.Rt.dll"
+    if got is None:
+        problems.append(f"no {rsp}")
+    elif got[:1] != ["check-references"] or sorted(map(norm, got[1:])) != sorted(map(norm, (rt, dll))):
+        problems.append(f"{rsp} is {got}, expected check-references, {rt} and {dll}")
+    return problems
+
+
+def check_tier0_library(ctx):
+    """A Tier 0 library (OutputType Library, netrt10) builds with no warnings and needs neither ILCompiler nor the SDP
+    (QClrIlc names a missing file; no QClrQnxSdp, QNX_HOST or QNX_TARGET): bin/Debug/netrt10/T0Lib.dll and no qnx/
+    folder. A program with a ProjectReference to it builds both executables; its qclr-references.rsp has the library as
+    '<path>|project reference', and dotnet run's rsp an --executable line per architecture."""
+    lib = write_project(ctx.plain / "Tier0" / "T0Lib", "T0Lib", dict(OutputType="Library", TargetFramework=RT), [],
+                        {"T0Lib.cs": T0_LIB_CS})
+    env = {k: v for k, v in ctx.env.items() if k.upper() not in ("QNX_HOST", "QNX_TARGET")}
+    problems = []
+    r = ctx.run("tier0-library", ["dotnet", "build", str(lib), "-nologo", "-tl:off", "-nodeReuse:false", "-v:m",
+                                  f"-p:QClrIlc={ctx.work / 'missing' / 'ilc.exe'}"], lib.parent, env=env)
+    if not r.built(problems, "the Tier 0 library build (no ilc, no SDP)"):
+        return problems
+    if not (dll := lib.parent / "bin" / "Debug" / RT / "T0Lib.dll").is_file():
+        problems.append(f"no {dll}")
+    if qnx := [str(p) for p in lib.parent.glob("**/qnx") if p.is_dir()]:
+        problems.append(f"a library build made {qnx}")
+    if (lines := rsp_lines(lib.parent / "obj" / "Debug" / RT / "qclr-references.rsp")) is None or len(lines) != 2:
+        problems.append(f"the library's qclr-references.rsp is {lines}, expected check-references and QClr.Rt.dll")
+    app = tier0_project(ctx, "T0UsesLib", None, items=[("ProjectReference", {"Include": str(lib)})], text=T0_USES_LIB_CS)
+    if not ctx.build("tier0-library-app", app, *tier0_props(ctx)).built(problems, "the program using the library"):
+        return problems
+    for arch, machine in TIER0_ARCHS.items():
+        if elf_machine(exe := tier0_exe(app, arch)) != machine:
+            problems.append(f"no {arch} executable at {exe}")
+    refs = rsp_lines(app.parent / "obj" / "Debug" / RT / "qclr-references.rsp") or []
+    labelled = [l for l in refs if l.endswith("|project reference")]
+    if len(labelled) != 1 or Path(labelled[0].rsplit("|", 1)[0]).name != "T0Lib.dll":
+        problems.append(f"the program's qclr-references.rsp is {refs}, expected one '<T0Lib.dll>|project reference'")
+    r = tier0_run(ctx, "tier0-library-run", app, *tier0_props(ctx))
+    rsp = app.parent / "obj" / "Debug" / RT / "qclr-run.rsp"
+    run = rsp_lines(rsp) or []
+    if not run or re.search(r"error\s+(QCLR|CS|MSB|NU)", r.out):
+        return problems + [f"dotnet run didn't get as far as the rsp (exit {r.rc}, errors {r.errors}, log {r.log})"]
+    executables = sorted(b for a, b in zip(run, run[1:]) if a == "--executable")
+    if executables != sorted(f"{arch}|{tier0_exe(app, arch)}" for arch in TIER0_ARCHS):
+        problems.append(f"--executable values {executables} in {rsp}, expected one per architecture")
+    if any("T0Lib" in l for l in run):
+        problems.append(f"the run rsp deploys the library, which the executable links in: {rsp}")
+    return problems
+
+
+def check_tier0_defines(ctx):
+    """NETRT, NETRT10 and QCLR_TIER0 are defined for netrt10 and no nanoFramework or .NET symbol is (a library, so no
+    ilc or SDP is needed; #error fails the build otherwise). The symbols check covers their absence elsewhere."""
+    lib = write_project(ctx.plain / "Tier0" / "T0Symbols", "T0Symbols", dict(OutputType="Library", TargetFramework=RT),
+                        [], {"Symbols.cs": SYMBOLS_RT_CS})
+    problems = []
+    ctx.build("tier0-defines", lib, *tier0_props(ctx)).built(problems, "the netrt10 symbols fixture")
+    return problems
+
+
+def tier0_library(ctx, name, files, items=()):
+    """A netrt10 Library in --work/plain/Tier0/<name>."""
+    return write_project(ctx.plain / "Tier0" / name, name, dict(OutputType="Library", TargetFramework=RT),
+                         [(None, list(items))] if items else [], files)
+
+
+def check_tier0_transitive(ctx):
+    """App -> ChainA -> ChainB, ChainA's API returning ChainB's type, the App referencing ChainA only: it builds both
+    executables (ChainB reaches the App's compile through the SDK's own transitive walk), and the App's
+    qclr-references.rsp lists ChainA.dll and ChainB.dll, each '|project reference'."""
+    b = tier0_library(ctx, "ChainB", {"ChainB.cs": T0_CHAIN_B_CS})
+    a = tier0_library(ctx, "ChainA", {"ChainA.cs": T0_CHAIN_A_CS}, [("ProjectReference", {"Include": str(b)})])
+    app = tier0_project(ctx, "T0Chain", None, items=[("ProjectReference", {"Include": str(a)})], text=T0_CHAIN_APP_CS)
+    problems = []
+    if not ctx.build("tier0-transitive", app, *tier0_props(ctx)).built(problems, "App -> ChainA -> ChainB"):
+        return problems
+    for arch, machine in TIER0_ARCHS.items():
+        if elf_machine(exe := tier0_exe(app, arch)) != machine:
+            problems.append(f"no {arch} executable at {exe}")
+    refs = rsp_lines(app.parent / "obj" / "Debug" / RT / "qclr-references.rsp") or []
+    labelled = sorted(Path(l.rsplit("|", 1)[0]).name for l in refs if l.endswith("|project reference"))
+    if labelled != ["ChainA.dll", "ChainB.dll"]:
+        problems.append(f"the App's qclr-references.rsp is {refs}, expected ChainA.dll and ChainB.dll as project references")
+    return problems
+
+
+def stub_run_tool(ctx):
+    """A net10.0 console app (dotnet exec runs it) that prints a line and exits 3, built once."""
+    if not getattr(ctx, "stub_run", None):
+        proj = write_project(ctx.work / "stub-run", "StubRun", dict(OutputType="Exe", TargetFramework=NET,
+                                                                     ImplicitUsings="disable", UseAppHost="false"),
+                             files={"Program.cs": STUB_RUN_CS}, sdk="Microsoft.NET.Sdk")
+        r = ctx.build("stub-run-build", proj, verbosity="q")
+        dll = proj.parent / "bin" / "Debug" / NET / "StubRun.dll"
+        if r.rc or not dll.is_file():
+            raise RuntimeError(f"the stub qclr-run didn't build (log {r.log})")
+        ctx.stub_run = dll
+    return ctx.stub_run
+
+
+def check_tier0_guard_qclr1047(ctx):
+    """The reference check's QClrRunTool failing other than with exit 1 (a stub exiting 3) is QCLR1047, naming the tool,
+    the exit code and the tool's output, not QCLR1065; a QClrRunTool that doesn't exist is QCLR1047 too. Libraries, so
+    neither ilc nor the SDP matters; nothing compiled and no qclr-references.ok stamp."""
+    stub = stub_run_tool(ctx)
+    lib = tier0_library(ctx, "T0StubTool", {"T0Lib.cs": T0_LIB_CS})
+    problems = tier0_error(ctx, "guard-qclr1047-stub", lib, "QCLR1047",
+                           [f"qclr-run at '{stub}' failed checking references (exit 3)", "stub qclr-run failing on"],
+                           f"-p:QClrRunTool={stub}")
+    missing = ctx.work / "missing" / "qclr-run.dll"
+    nolib = tier0_library(ctx, "T0NoTool", {"T0Lib.cs": T0_LIB_CS})
+    problems += tier0_error(ctx, "guard-qclr1047-missing", nolib, "QCLR1047", [f"qclr-run not found at '{missing}'"],
+                            f"-p:QClrRunTool={missing}")
+    for proj in (lib, nolib):
+        if compiled := tier0_compiled(proj):
+            problems.append(f"compiled despite QCLR1047: {compiled}")
+        if stamp := list(proj.parent.glob("obj/**/qclr-references.ok")):
+            problems.append(f"a failed check left {stamp}")
+    return problems
+
+
+def check_tier0_guard_incremental(ctx):
+    """The reference check is incremental: a build writes obj/Debug/netrt10/qclr-references.ok, an unchanged rebuild
+    leaves its timestamp alone (the check didn't run), and with the stamp deleted the next build writes it again. A raw
+    Reference to a .NET DLL older than the stamp, added after that, is still checked: QCLR1065."""
+    lib = tier0_library(ctx, "T0GuardStamp", {"T0Lib.cs": T0_LIB_CS})
+    stamp = lib.parent / "obj" / "Debug" / RT / "qclr-references.ok"
+    problems = []
+    if not ctx.build("tier0-guard-stamp", lib, *tier0_props(ctx)).built(problems, "the first build"):
+        return problems
+    if not stamp.is_file():
+        return [f"no {stamp} after a passing build"]
+    before = stamp.stat().st_mtime_ns
+    time.sleep(1.1)  # a rerun's Touch would then give a different timestamp on any file system
+    if not ctx.build("tier0-guard-stamp-again", lib, *tier0_props(ctx)).built(problems, "the rebuild"):
+        return problems
+    if stamp.stat().st_mtime_ns != before:
+        problems.append(f"an unchanged rebuild reran the reference check ({stamp} touched)")
+    stamp.unlink()
+    if not ctx.build("tier0-guard-stamp-deleted", lib, *tier0_props(ctx)).built(problems, "the build without the stamp"):
+        return problems
+    if not stamp.is_file():
+        problems.append(f"the build after deleting {stamp} didn't write it again")
+        return problems
+    # a raw Reference added after that passing build, to a DLL older than the stamp (the setup's UnixAsset.dll): the
+    # changed reference list must still be checked (QCLR1065), not skipped as up to date
+    dll = ctx.work / "unixasset" / "bin" / "Release" / NET / f"{UNIX_ASSEMBLY}.dll"
+    if not dll.is_file() or dll.stat().st_mtime_ns >= stamp.stat().st_mtime_ns:
+        return problems + [f"{dll} is missing or not older than {stamp}"]
+    root = ET.parse(lib).getroot()
+    ET.SubElement(ET.SubElement(ET.SubElement(root, "ItemGroup"), "Reference", Include=UNIX_ASSEMBLY), "HintPath").text = str(dll)
+    ET.indent(root)
+    lib.write_text(ET.tostring(root, encoding="unicode") + "\n", encoding="utf-8")
+    problems += tier0_error(ctx, "guard-stamp-old-dll", lib, "QCLR1065", [f"{UNIX_ASSEMBLY}.dll {TIER0_OUTSIDE} System.Runtime"],
+                            *tier0_props(ctx))
+    return problems
+
+
+def check_tier0_guard_design_time(ctx):
+    """A design-time build (DesignTimeBuild=true) skips the reference check: tier0-qclr1065's raw-reference project
+    resolves its references without QCLR1065, while the same target without DesignTimeBuild gets QCLR1065 (the
+    control)."""
+    proj = ctx.plain / "Tier0" / "T0RawRef" / "T0RawRef.csproj"
+    if not proj.is_file():
+        return ["no project from the tier0-qclr1065 check"]
+    problems = []
+    r = ctx.msbuild("tier0-guard-design-time", proj, "-t:ResolveAssemblyReferences", "-p:DesignTimeBuild=true",
+                    *tier0_props(ctx))
+    if r.rc or "QCLR1065" in r.out:
+        problems.append(f"the design-time build failed or ran the check (exit {r.rc}, errors {r.errors}, log {r.log})")
+    r = ctx.msbuild("tier0-guard-not-design-time", proj, "-t:ResolveAssemblyReferences", *tier0_props(ctx))
+    if not r.rc or r.errors != ["QCLR1065"]:
+        problems.append(f"the control without DesignTimeBuild: exit {r.rc}, errors {r.errors}, expected QCLR1065 (log {r.log})")
+    return problems
+
+
+def pack_analyzers_only(ctx):
+    """A package with only an analyzers/ folder (UnixAsset.dll's bytes as the analyzer file): restore accepts it for
+    any framework, netrt10 included."""
+    if not (ctx.feed / f"{ANALYZERS_PKG}.{PKG_VERSION}.nupkg").is_file():
+        dll = ctx.work / "unixasset" / "bin" / "Release" / NET / f"{UNIX_ASSEMBLY}.dll"
+        nupkg(ctx.feed, ANALYZERS_PKG, [], {"analyzers/dotnet/cs/QClr.Test.Analyzer.dll": dll})
+
+
+def check_tier0_qclr1066(ctx):
+    """A netrt10 library with a PackageReference that restore accepts (analyzers only): the build succeeds with exactly
+    one warning code, QCLR1066, naming the package and saying package assets are unused."""
+    pack_analyzers_only(ctx)
+    lib = tier0_library(ctx, "T0Analyzers", {"T0Lib.cs": T0_LIB_CS},
+                        [("PackageReference", {"Include": ANALYZERS_PKG, "Version": PKG_VERSION})])
+    r = ctx.build("tier0-qclr1066", lib, *tier0_props(ctx))
+    problems = []
+    if not r.built(problems, "the build with an analyzers-only package", warnings=False):
+        return problems
+    if r.warning_codes != ["QCLR1066"]:
+        problems.append(f"warning codes {r.warning_codes}, expected [QCLR1066] (log {r.log})")
+    elif not any(ANALYZERS_PKG in w and "uses no package assets" in w for w in r.warnings):
+        problems.append(f"QCLR1066 doesn't name {ANALYZERS_PKG} or say assets are unused: {r.warnings} (log {r.log})")
+    plain = tier0_library(ctx, "T0NoPackages", {"T0Lib.cs": T0_LIB_CS})
+    r = ctx.build("tier0-qclr1066-control", plain, *tier0_props(ctx))
+    if "QCLR1066" in r.out:
+        problems.append(f"QCLR1066 without any PackageReference (log {r.log})")
+    return problems
+
+
+QCLR1068_TEXT = "NuGet's restore failed (errors above)"  # _QClrReportRestoreLog's stop after replayed restore errors
+
+
+def nu1202_lines(label, proj, r):
+    """Problems unless r's output has '<proj> : error NU1202: Package <UnixAsset> ... is not compatible with netrt10
+    ... supports: ...' on one line (qclr-run restore-log's join of NuGet's multi-line message)."""
+    want = f"error NU1202: Package {UNIX_PKG} {PKG_VERSION} {TIER0_NU12}"
+    lines = [l.strip() for l in r.out.splitlines() if "error NU1202:" in l]
+    # a -v:d log prefixes the node ("1:7>"); the origin is the project file itself
+    attributed = [l for l in lines if re.sub(r"^\d+(:\d+)?>", "", l).partition(" : ")[0].lower() == str(proj).lower()
+                  and want in l]
+    if not attributed:
+        return [f"{label}: no '{proj} : {want}...' line: {lines[:2]} (log {r.log})"]
+    if not all("supports:" in l for l in attributed):
+        return [f"{label}: the NU1202 line lacks its 'supports:' part, so the message wasn't joined: {attributed[0]} "
+                f"(log {r.log})"]
+    return []
+
+
+def tier0_outputs(proj):
+    """Anything a Tier 0 compile or link left: IL assemblies and the qnx/ folders under bin/ and obj/."""
+    return tier0_compiled(proj) + sorted(str(p) for p in proj.parent.glob("*/**/qnx") if p.is_dir())
+
+
+def restore_log_problems(label, proj, restore, build, clean):
+    """A restore of proj (an ordinary PackageReference) that failed with NU1202, then a build without a restore that must
+    report it again from the assets file (_QClrReportRestoreLog) and stop: exit non-zero, error codes NU1202 and
+    QCLR1068 alone, the NU1202 line attributed to the project with its message on one line, and no IL assembly or qnx/
+    output (no csc, ilc or qcc). Then -t:Clean, which _QClrReportRestoreLog skips, succeeds with neither code."""
+    if not restore.rc or "NU1202" not in restore.errors:
+        return [f"{label}: the restore gave exit {restore.rc}, errors {restore.errors}, expected NU1202 (log {restore.log})"]
+    assets = proj.parent / "obj" / "project.assets.json"
+    if not assets.is_file() or '"logs"' not in assets.read_text(encoding="utf-8-sig"):
+        return [f"{label}: the restore left no {assets} with a logs section"]
+    problems = []
+    if not build.rc:
+        problems.append(f"{label}: the build without a restore succeeded (log {build.log})")
+    if build.errors != ["NU1202", "QCLR1068"]:
+        problems.append(f"{label}: error codes {build.errors}, expected [NU1202, QCLR1068] (log {build.log})")
+    elif QCLR1068_TEXT not in build.out:
+        problems.append(f"{label}: QCLR1068 without {QCLR1068_TEXT!r} (log {build.log})")
+    problems += nu1202_lines(label, proj, build)
+    if outputs := tier0_outputs(proj):
+        problems.append(f"{label}: compiled or linked despite NU1202: {outputs}")
+    if clean.rc or "NU1202" in clean.out or "QCLR1068" in clean.out:
+        problems.append(f"{label}: -t:Clean after the failed build gave exit {clean.rc} or reported NU1202/QCLR1068 "
+                        f"(log {clean.log})")
+    return problems
+
+
+VS_MSBUILD = Path("C:/Program Files/Microsoft Visual Studio/2022/Preview/MSBuild/Current/Bin/MSBuild.exe")
+
+
+def target_tasks(out, target):
+    """The tasks a -v:d log shows running in target (one list per run of it; a skipped task isn't logged at -v:d)."""
+    runs, current = [], None
+    for line in out.splitlines():
+        if re.search(rf'Target "{re.escape(target)}" in file ', line):
+            current = []
+        elif current is not None and f'Done building target "{target}"' in line:
+            runs.append(current)
+            current = None
+        elif current is not None and (m := re.match(r'\s*Task "([^"]+)"\s*$', line)):
+            current.append(m.group(1))
+    return runs
+
+
+def check_tier0_restore_log(ctx):
+    """Visual Studio restores apart from the build, and netrt10 skips the SDK's ResolvePackageAssets, so the build
+    reports the restore's errors itself (qclr-run restore-log). A netrt10 program with an ordinary PackageReference:
+    -t:Restore fails with NU1202, then dotnet build --no-restore reports '<project> : error NU1202' and QCLR1068 and
+    stops before compiling (no IL assembly or qnx/ output); -t:Clean then succeeds without either. A design-time
+    ResolveAssemblyReferencesDesignTime reports NU1202 but not QCLR1068, and its -v:d log shows _QClrReportRestoreLog
+    running Exec (the control for the next part). A netrt10 library with no packages (no "logs" in its assets file)
+    builds without starting restore-log: in its -v:d log _QClrReportRestoreLog runs no task. With VS 2022's
+    MSBuild.exe (VS_MSBUILD), the same restore, build and clean behave alike; that part is left out, with a note, if
+    it isn't installed."""
+    item = [("PackageReference", {"Include": UNIX_PKG, "Version": PKG_VERSION})]
+    proj = tier0_project(ctx, "T0RestoreLog", "Loop", items=item)
+    restore = ctx.msbuild("tier0-restore-log-restore", proj, "-t:Restore", "-v:m", *tier0_props(ctx))
+    build = ctx.run("tier0-restore-log-build", ["dotnet", "build", str(proj), "--no-restore", "-nologo", "-tl:off",
+                                                "-nodeReuse:false", "-v:m", *tier0_props(ctx)], proj.parent)
+    clean = ctx.msbuild("tier0-restore-log-clean-target", proj, "-t:Clean", "-v:m", *tier0_props(ctx))
+    problems = restore_log_problems("dotnet", proj, restore, build, clean)
+    r = ctx.msbuild("tier0-restore-log-design-time", proj, "-t:ResolveAssemblyReferencesDesignTime",
+                    "-p:DesignTimeBuild=true", "-v:d", *tier0_props(ctx))
+    if r.errors != ["NU1202"]:
+        problems.append(f"the design-time build gave errors {r.errors}, expected [NU1202] alone (log {r.log})")
+    problems += nu1202_lines("design-time", proj, r)
+    if [t for run in target_tasks(r.out, "_QClrReportRestoreLog") for t in run].count("Exec") != 1:
+        problems.append(f"the design-time -v:d log doesn't show _QClrReportRestoreLog running Exec once: "
+                        f"{target_tasks(r.out, '_QClrReportRestoreLog')} (log {r.log})")
+    if outputs := tier0_outputs(proj):
+        problems.append(f"output after the design-time build: {outputs}")
+    lib = tier0_library(ctx, "T0RestoreClean", {"T0Lib.cs": T0_LIB_CS})
+    r = ctx.build("tier0-restore-log-no-logs", lib, *tier0_props(ctx), verbosity="d")
+    if r.built(problems, "the netrt10 build without restore errors", warnings=False):
+        assets = lib.parent / "obj" / "project.assets.json"
+        if not assets.is_file() or '"logs"' in assets.read_text(encoding="utf-8-sig"):
+            problems.append(f"{assets} is missing or has a logs section after a clean restore")
+        runs = target_tasks(r.out, "_QClrReportRestoreLog")
+        if not runs or any(runs):
+            problems.append(f"_QClrReportRestoreLog's runs in the -v:d log of a build without restore errors are "
+                            f"{runs}, expected it to run with no task (log {r.log})")
+        if "restore-log" in r.out or "NU1202" in r.out or "QCLR1068" in r.out or r.warning_codes:
+            problems.append(f"a build without restore errors mentions restore-log, NU1202 or QCLR1068, or warned "
+                            f"{r.warning_codes} (log {r.log})")
+    if VS_MSBUILD.is_file():
+        vs = tier0_project(ctx, "T0RestoreLogVs", "Loop", items=item)
+        common = ["-nologo", "-nodeReuse:false", "-v:m", *tier0_props(ctx)]
+        restore = ctx.run("tier0-restore-log-vs-restore", [str(VS_MSBUILD), str(vs), "-t:Restore", *common], vs.parent)
+        build = ctx.run("tier0-restore-log-vs-build", [str(VS_MSBUILD), str(vs), "-t:Build", *common], vs.parent)
+        clean = ctx.run("tier0-restore-log-vs-clean", [str(VS_MSBUILD), str(vs), "-t:Clean", *common], vs.parent)
+        problems += restore_log_problems("VS 2022 MSBuild", vs, restore, build, clean)
+    else:
+        print(f"tier0-restore-log: no {VS_MSBUILD}, the VS 2022 MSBuild part is left out", flush=True)
+    return problems
+
+
+def check_tier0_qclr1067(ctx):
+    """dotnet publish of a netrt10 program: QCLR1067 alone, pointing at the executable's folder and at dotnet run and
+    QClrDeploy; no publish folder with files."""
+    proj = tier0_project(ctx, "T0Publish", "Loop")
+    r = ctx.run("tier0-qclr1067", ["dotnet", "publish", str(proj), "-nologo", "-tl:off", "-nodeReuse:false", "-v:m",
+                                   *tier0_props(ctx)], proj.parent)
+    if not r.rc:
+        return [f"dotnet publish succeeded (log {r.log})"]
+    if r.errors != ["QCLR1067"]:
+        return [f"error codes {r.errors}, expected [QCLR1067] (log {r.log})"]
+    problems = [f"QCLR1067 without {t!r} (log {r.log})" for t in
+                ("dotnet publish doesn't apply to Tier 0 (netrt10)", "qnx/<arch>/T0Publish", "dotnet run or -t:QClrDeploy")
+                if t not in r.out]
+    if published := [str(p) for p in proj.parent.glob("bin/**/publish/*")]:
+        problems.append(f"publish output despite QCLR1067: {published}")
+    return problems
+
+
+def check_tier0_eager(ctx):
+    """tests/tier0/Checks (a static constructor ILCompiler can't pre-initialize): the build succeeds and prints the
+    start-up constructors line once, naming EagerReference."""
+    proj = tier0_project(ctx, "T0Checks", "Checks")
+    problems = []
+    r = ctx.build("tier0-eager", proj, *tier0_props(ctx))
+    if not r.built(problems, "the Checks build"):
+        return problems
+    lines = [l.strip() for l in r.out.splitlines() if "static constructors that run at start-up" in l]
+    if len(lines) != 1 or not lines[0].startswith("T0Checks: ") or "EagerReference" not in lines[0]:
+        problems.append(f"start-up constructor lines {lines}, expected one 'T0Checks: ...' naming EagerReference "
+                        f"(log {r.log})")
+    return problems
+
+
+def check_tier0_incremental(ctx):
+    """A rebuild of the Loop build doesn't rerun ilc or the link: the executables and ilc.log keep their
+    timestamps. Touching Program.cs then does rerun them (the control)."""
+    proj = getattr(ctx, "tier0_loop", None)
+    if not proj or not all(tier0_exe(proj, a).is_file() for a in TIER0_ARCHS):
+        return ["no build from the tier0-build check to rebuild"]
+    obj = proj.parent / "obj" / "Debug" / RT / "qnx"
+    watched = [tier0_exe(proj, a) for a in TIER0_ARCHS] + [obj / a / "ilc.log" for a in TIER0_ARCHS]
+    before = {f: f.stat().st_mtime_ns for f in watched if f.is_file()}
+    problems = [] if len(before) == len(watched) else [f"missing outputs: {[f for f in watched if f not in before]}"]
+    if not ctx.build("tier0-incremental", proj, *tier0_props(ctx)).built(problems, "the rebuild"):
+        return problems
+    if changed := [str(f) for f, t in before.items() if f.stat().st_mtime_ns != t]:
+        problems.append(f"an unchanged rebuild rewrote {changed}")
+    source = proj.parent / "Program.cs"
+    os.utime(source)
+    if not ctx.build("tier0-incremental-touched", proj, *tier0_props(ctx)).built(problems, "the build after a touch"):
+        return problems
+    if same_time := [str(f) for f, t in before.items() if f.stat().st_mtime_ns == t]:
+        problems.append(f"a touched Program.cs didn't rebuild {same_time}")
+    return problems
+
+
+def check_tier0_clean(ctx):
+    """-t:Clean removes the executables and obj/.../qnx's objects, maps and logs."""
+    proj = getattr(ctx, "tier0_loop", None)
+    if not proj:
+        return ["no build from the tier0-build check to clean"]
+    obj = proj.parent / "obj" / "Debug" / RT / "qnx"
+    files = [tier0_exe(proj, a) for a in TIER0_ARCHS] + \
+        [obj / a / n for a in TIER0_ARCHS
+         for n in ("program.o", "program", "qclr_rt.c", TIER0_STUBS[a], f"{proj.stem}.map.xml", "ilc.log", "link.log")]
+    if missing := [str(f) for f in files if not f.is_file()]:
+        return [f"nothing to clean: {missing} missing"]
+    r = ctx.msbuild("tier0-clean", proj, "-t:Clean", "-p:Configuration=Debug", *tier0_props(ctx))
+    if r.rc:
+        return [f"-t:Clean failed (exit {r.rc}, log {r.log})"]
+    return [f"-t:Clean left {f}" for f in files if f.exists()]
+
+
+TIER0_CHECKS = [("tier0-build", check_tier0_build), ("tier0-spaced-path", check_tier0_spaced_path),
+                ("tier0-arch", check_tier0_arch), ("tier0-rsp", check_tier0_rsp),
+                ("tier0-qclr1001", check_tier0_qclr1001), ("tier0-qclr1001-net", check_tier0_qclr1001_net),
+                ("tier0-qclr1060", check_tier0_qclr1060),
+                ("tier0-qclr1061", check_tier0_qclr1061), ("tier0-qclr1063", check_tier0_qclr1063),
+                ("tier0-qclr1041", check_tier0_qclr1041), ("tier0-nu1202", check_tier0_nu1202),
+                ("tier0-nu1201", check_tier0_nu1201), ("tier0-qclr1065", check_tier0_qclr1065),
+                ("tier0-library", check_tier0_library), ("tier0-defines", check_tier0_defines),
+                ("tier0-transitive", check_tier0_transitive), ("tier0-guard-qclr1047", check_tier0_guard_qclr1047),
+                ("tier0-guard-incremental", check_tier0_guard_incremental),
+                ("tier0-guard-design-time", check_tier0_guard_design_time),  # after tier0-qclr1065: uses its project
+                ("tier0-qclr1066", check_tier0_qclr1066), ("tier0-restore-log", check_tier0_restore_log),
+                ("tier0-qclr1067", check_tier0_qclr1067),
+                ("tier0-eager", check_tier0_eager),
+                ("tier0-incremental", check_tier0_incremental),  # after tier0-rsp, which edits the Loop project
+                ("tier0-clean", check_tier0_clean)]  # last: removes tier0-build's outputs
+
+
 def main():
     started = time.monotonic()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1719,8 +2633,11 @@ def main():
     ap.add_argument("--mdp", type=Path, default=DEFAULT_MDP)
     ap.add_argument("--interpreter-build", type=Path, default=DEFAULT_INTERPRETER)
     ap.add_argument("--work", type=Path, default=DEFAULT_WORK)
+    ap.add_argument("--sdp", type=Path, default=DEFAULT_SDP)
+    ap.add_argument("--only", choices=["tier0"], help="run only this section's checks (after the setup)")
     a = ap.parse_args()
     a.corelib, a.mdp, a.interpreter_build = a.corelib.resolve(), a.mdp.resolve(), a.interpreter_build.resolve()
+    a.sdp, a.ilc = a.sdp.resolve(), default_ilc()
     for f in [*(a.corelib / f"mscorlib.{e}" for e in ("dll", "pe", "pdbx")), a.mdp / MDP_DLL,
               a.interpreter_build / "native_assemblies.json", TEST, SDK_PROJ, NOTICE, ROOT_PROPS]:
         if not f.is_file():
@@ -1751,6 +2668,26 @@ def main():
             check(name, func(*args))
         except Exception as e:  # a crashed check fails; the others still run
             check(name, [f"crashed: {e!r}"])
+
+    def tier0():
+        # the packed SDK, not the repository's: QClr.Rt by HintPath from Sdk/tools/QClr.Rt and its packed native layer
+        run("tier0-pack", check_tier0_pack, ctx, sdk)
+        if reason := tier0_skip_reason(a):
+            for name, _ in TIER0_CHECKS:
+                check.skip(name, reason)
+            return
+        print(f"tier0: ilc {a.ilc}, SDP {a.sdp}", flush=True)
+        for name, func in TIER0_CHECKS:
+            run(name, func, ctx)
+
+    if a.only == "tier0":
+        tier0()
+        passed = sum(ok for _, ok in check.results)
+        expected = 1 + len(TIER0_CHECKS)
+        print(f"[SDK] summary pass={passed} fail={len(check.results) - passed} skipped={len(check.skipped)} "
+              f"expected={expected} (--only tier0) time={time.monotonic() - started:.0f}s")
+        print(f"output: {work}")
+        sys.exit(0 if passed == len(check.results) and passed + len(check.skipped) == expected else 1)
 
     run("pack", check_pack, ctx, sdk)
     run("pack-refused", check_pack_refused, ctx)
@@ -1790,12 +2727,14 @@ def main():
     run("deployfiles-outer-projectref", check_deployfiles_outer_projectref, ctx, lib)
     run("incremental", check_incremental, ctx, lib, app)
     run("clean", check_clean, ctx, lib, app)
+    tier0()
 
     passed = sum(ok for _, ok in check.results)
-    print(f"[SDK] summary pass={passed} fail={len(check.results) - passed} expected={EXPECTED} "
-          f"time={time.monotonic() - started:.0f}s")
+    print(f"[SDK] summary pass={passed} fail={len(check.results) - passed} skipped={len(check.skipped)} "
+          f"expected={EXPECTED} time={time.monotonic() - started:.0f}s")
     print(f"output: {work}")
-    sys.exit(0 if passed == len(check.results) == EXPECTED else 1)
+    # a skipped check (only Tier 0's, without ilc or the SDP) counts towards EXPECTED but never as a pass
+    sys.exit(0 if passed == len(check.results) and passed + len(check.skipped) == EXPECTED else 1)
 
 
 if __name__ == "__main__":

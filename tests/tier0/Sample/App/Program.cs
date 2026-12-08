@@ -1,0 +1,80 @@
+// A Tier 0 sample (task 0017): a 1 kHz loop at SCHED_FIFO priority 50, pinned to CPU 0, recording its wake-up lateness
+// in a histogram from the Tier 0 library next door. Argument 1: samples (default 2000). Exits 0, or the errno of a
+// scheduling call that failed.
+//
+// Tier 0 is a subset of C#: no heap (no escaping `new` of a class, no boxing, no `new T[n]`), no exceptions, no string
+// concatenation. Things to try in the IDE:
+//   - `var o = new object();` that escapes (store it in a static): the build fails with QCLR1063 at link time;
+//   - `string s = "a" + n;`: the compiler can't find String.Concat, because QClr.Rt has none;
+//   - `throw new System.Exception();`: allocates, so QCLR1063 again.
+using QClr.Rt;
+using QClr.Rt.Qnx;
+using Tier0Sample.Lib;
+
+static class Program
+{
+    static int Main()
+    {
+        int samples = Runtime.ArgumentCount > 1 ? ParseInt(Runtime.Argument(1)) : 2000;
+        if (samples <= 0)
+        {
+            Runtime.Fail(2, "the sample count must be a positive number");
+        }
+
+        int error = Scheduling.Set(SchedulingPolicy.Fifo, 50);
+        if (error == 0)
+        {
+            error = Scheduling.Pin(1);
+        }
+
+        if (error == 0)
+        {
+            // sub-tick wake-ups: without this a sleep ends on the 1 ms tick
+            error = Clock.SetTimerTolerance(1000);
+        }
+
+        if (error != 0)
+        {
+            Runtime.Write("scheduling failed, errno ");
+            Runtime.Write(error);
+            Runtime.Write("\n");
+            return error;
+        }
+
+        LatencyHistogram histogram = default;
+        var timer = new PeriodicTimer(1000000);
+        for (int i = 0; i < samples; i++)
+        {
+            histogram.Record(timer.Wait());
+        }
+
+        Runtime.Write("Tier 0 sample: ");
+        Runtime.Write(histogram.Count);
+        Runtime.Write(" wake-ups at 1 kHz, lateness median ");
+        Runtime.Write(histogram.Percentile(500));
+        Runtime.Write(" us, p99 ");
+        Runtime.Write(histogram.Percentile(990));
+        Runtime.Write(" us, max ");
+        Runtime.Write(histogram.MaxNanoseconds / 1000);
+        Runtime.Write(" us, missed periods ");
+        Runtime.Write(timer.Missed);
+        Runtime.Write("\n");
+        return 0;
+    }
+
+    private static int ParseInt(System.ReadOnlySpan<byte> text)
+    {
+        int result = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] < (byte)'0' || text[i] > (byte)'9')
+            {
+                return -1;
+            }
+
+            result = result * 10 + (text[i] - '0');
+        }
+
+        return text.Length == 0 ? -1 : result;
+    }
+}

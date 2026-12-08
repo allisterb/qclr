@@ -1,0 +1,13 @@
+<Project>
+  <!-- A Tier 0 library (netrt10, task 0017): an assembly built on QClr.Rt, compiled into each program that uses it.
+       QClr.Sdk is imported by path, as inside the QCLR repository; elsewhere this would be Sdk="QClr.Sdk/x.y.z". -->
+  <Import Project="..\..\..\..\src\QClr.Sdk\Sdk\Sdk.props" />
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>netrt10</TargetFramework>
+    <RootNamespace>Tier0Sample.Lib</RootNamespace>
+  </PropertyGroup>
+
+  <Import Project="..\..\..\..\src\QClr.Sdk\Sdk\Sdk.targets" />
+</Project>
