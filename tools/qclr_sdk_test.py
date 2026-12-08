@@ -114,7 +114,7 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    from Sdk/tools/QClr.Rt and its native layer from the package; programs are tests/tier0/<name>/Program.cs.
                    Needs ilc.exe of runtime.win-x64.Microsoft.DotNet.ILCompiler 10.0.15 in this user's NuGet cache (passed
                    as QClrIlc, since the fixtures restore into --work/packages) and the SDP at --sdp (default D:/qnx800,
-                   as QClrQnxSdp); without either, tier0-pack still runs and the other 25 are reported as skipped.
+                   as QClrQnxSdp); without either, tier0-pack still runs and the other 28 are reported as skipped.
                    tier0-pack: Sdk/QClr.Native.targets, QClr.Rt.dll and native/*.c, *.S, *.h (byte-identical to
                    src/QClr.Rt/native) in the package, and netrt10's reference layout, only
                    Sdk/ref/netrt10/v0.0/RedistList/FrameworkList.xml (byte-identical to src/QClr.Sdk's).
@@ -166,16 +166,26 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    MSBuild.exe, if installed, the same restore, build and clean behave alike.
                    tier0-qclr1067: dotnet publish of a program is QCLR1067 alone, with no publish output.
                    tier0-eager: Checks builds and prints one "T0Checks: static constructors that run at start-up" line
-                   naming EagerReference. tier0-incremental: a rebuild leaves the executables' and ilc.log's
+                   naming EagerReference. tier0-debug-info (QClrNativeDebug, task 0018): tier0-build's Debug
+                   executables have .debug_info and .debug_line (section headers parsed here), the line table naming
+                   Program.cs (ilc -g) and qclr_rt.c (qcc -g), and obj/Debug/netrt10/qnx/flags.txt's ilc= and qcc=
+                   lines have -g; a Release build of that project has no .debug_* section naming either (the SDP's
+                   crt1/crti/crtn.o bring DWARF of their own to every build) and no -g in flags.txt.
+                   tier0-debug-toggle: Debug, then -p:QClrNativeDebug=false (both executables rebuilt, no debug info
+                   for the program, no -g in flags.txt),
+                   the same again (QClrNativeCompile skipped
+                   for both, timestamps kept), then the default (rebuilt, DWARF again). tier0-release-unchanged: a
+                   -t:Rebuild -c Release -p:QClrNativeDebug=false recompiles to executables byte-identical to a
+                   default Release build's. tier0-incremental: a rebuild leaves the executables' and ilc.log's
                    timestamps alone; after touching Program.cs they all change. tier0-clean: -t:Clean removes the
-                   executables and obj/.../qnx/<arch>'s program.o, program, the copied qclr_rt.c and .S, .map.xml,
-                   ilc.log and link.log.
+                   executables, obj/.../qnx/flags.txt and obj/.../qnx/<arch>'s program.o, program, the copied
+                   qclr_rt.c and .S, .map.xml, ilc.log and link.log.
 
---only tier0 runs the setup and then the tier0-* checks alone (26 expected).
+--only tier0 runs the setup and then the tier0-* checks alone (29 expected).
 
 Every dotnet command's output is saved under --work/logs. Exits 1 unless every check passed (or was skipped as above).
 """
-import argparse, datetime, fnmatch, json, os, re, shutil, stat, struct, subprocess, sys, tempfile, time, zipfile
+import argparse, datetime, fnmatch, json, os, re, shutil, stat, struct, subprocess, sys, tempfile, time, zipfile, zlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -228,9 +238,9 @@ TIER0_STUBS = {"x86_64": "qclr_rt_x64.S", "aarch64": "qclr_rt_arm64.S"}  # copie
 TIER0_SPACED = "Tier0 Prüf é"  # qcc can't take a path with a space: the targets link in obj/ with relative names
 ILC_PACKAGE, ILC_VERSION = "runtime.win-x64.microsoft.dotnet.ilcompiler", "10.0.15"  # tests/tier0/Ilc.csproj's
 DEFAULT_SDP = Path("D:/qnx800")
-EXPECTED = 81  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
+EXPECTED = 84  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
 #                deployfiles-mono-references, 4 run-arguments, deploy-unicode, clean-response-files, 5 native-*,
-#                3 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean, 26 tier0-*
+#                3 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean, 29 tier0-*
 
 MAIN_CS = """namespace QClr.SdkTest
 {
@@ -1919,6 +1929,37 @@ def elf_machine(path):
     return struct.unpack_from("<H", head, 18)[0]
 
 
+def elf_sections(path):
+    """{name: contents} of a 64-bit little-endian ELF file's sections (SHF_COMPRESSED ones inflated, SHT_NOBITS
+    empty), or None if it isn't one. The Tier 0 checks parse the section headers here rather than run readelf."""
+    data = path.read_bytes() if path.is_file() else b""
+    if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        return None
+    shoff = struct.unpack_from("<Q", data, 0x28)[0]
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 0x3A)
+    # sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size
+    headers = [struct.unpack_from("<IIQQQQ", data, shoff + i * shentsize) for i in range(shnum)]
+    strtab = headers[shstrndx]
+    names = data[strtab[4]:strtab[4] + strtab[5]]
+
+    def contents(h):
+        raw = b"" if h[1] == 8 else data[h[4]:h[4] + h[5]]  # SHT_NOBITS
+        # SHF_COMPRESSED: an Elf64_Chdr (ch_type 1 = zlib) then the stream
+        return zlib.decompress(raw[24:]) if h[2] & 0x800 and struct.unpack_from("<I", raw)[0] == 1 else raw
+    return {names[h[0]:names.index(b"\0", h[0])].decode("ascii", "replace"): contents(h) for h in headers}
+
+
+def debug_sections(path):
+    """The sorted .debug_* section names of an ELF file, or None if it isn't one."""
+    sections = elf_sections(path)
+    return None if sections is None else sorted(n for n in sections if n.startswith(".debug_"))
+
+
+def tier0_flags(proj, config="Debug"):
+    """obj/<config>/netrt10/qnx/flags.txt's lines (the native compile flags QClr.Native.targets records), or None."""
+    return rsp_lines(proj.parent / "obj" / config / RT / "qnx" / "flags.txt")
+
+
 def check_tier0_pack(ctx, nupkg_path):
     """The package carries QClr.Native.targets, QClr.Rt.dll and QClr.Rt's native layer (byte-identical to
     src/QClr.Rt/native) under Sdk/tools/QClr.Rt, and netrt10's reference layout (Sdk/ref/netrt10/..., byte-identical
@@ -2568,6 +2609,126 @@ def check_tier0_eager(ctx):
     return problems
 
 
+TIER0_DEBUG_NEEDED = (".debug_info", ".debug_line")
+# the program's own sources in the line table: Program.cs from ilc -g (DWARF 4, in .debug_line), qclr_rt.c from qcc -g
+# (DWARF 5, in .debug_line_str). The SDP's crt1/crti/crtn.o carry DWARF of their own, linked in with or without -g,
+# so a build without QClrNativeDebug still has a few .debug_* sections naming only those startup files.
+TIER0_DEBUG_SOURCES = (b"Program.cs", b"qclr_rt.c")
+TIER0_NATIVE_SKIP = 'Skipping target "QClrNativeCompile" because all output files are up-to-date'
+
+
+def tier0_debug_problems(proj, config, want, what):
+    """Problems unless each architecture's executable has (want) .debug_info and .debug_line, the line table naming
+    Program.cs and qclr_rt.c, or (not want) no .debug_* section naming either (only the SDP's startup objects' DWARF)."""
+    problems = []
+    for arch in TIER0_ARCHS:
+        exe = tier0_exe(proj, arch, config)
+        if (sections := elf_sections(exe)) is None:
+            problems.append(f"{what}: {exe} is not an ELF64 file")
+            continue
+        found = sorted(n for n in sections if n.startswith(".debug_"))
+        named = [s.decode() for s in TIER0_DEBUG_SOURCES
+                 if any(s in sections[n] for n in (".debug_line", ".debug_line_str") if n in sections)]
+        if not want:
+            if leaked := sorted({n for n in found for s in TIER0_DEBUG_SOURCES if s in sections[n]}):
+                problems.append(f"{what}: {exe} has debug info for the program ({named} in {leaked})")
+            continue
+        if missing := [n for n in TIER0_DEBUG_NEEDED if n not in sections]:
+            problems.append(f"{what}: {exe} lacks {missing} (has {found})")
+        if missing := [s.decode() for s in TIER0_DEBUG_SOURCES if s.decode() not in named]:
+            problems.append(f"{what}: {exe}'s line table doesn't name {missing}")
+    return problems
+
+
+def tier0_flags_problems(proj, config, value, what):
+    """Problems unless flags.txt is an ilc= and a qcc= line, each with -g exactly when value is "true" (the
+    whitespace isn't asserted: Release's are ilc=-O and qcc=-O2, Debug's ilc=-O -g and qcc=-O2 -g)."""
+    got = tier0_flags(proj, config)
+    lines = dict(l.split("=", 1) for l in got or [] if "=" in l)
+    want = value == "true"
+    if got is None or sorted(lines) != ["ilc", "qcc"] or len(got) != 2 or \
+            any(("-g" in lines[k].split()) != want for k in lines):
+        return [f"{what}: flags.txt is {got}, expected an ilc= and a qcc= line {'with' if want else 'without'} -g"]
+    return []
+
+
+def tier0_mtimes(proj, config="Debug"):
+    return {arch: tier0_exe(proj, arch, config).stat().st_mtime_ns for arch in TIER0_ARCHS
+            if tier0_exe(proj, arch, config).is_file()}
+
+
+def check_tier0_debug_info(ctx):
+    """QClrNativeDebug's defaults (task 0018): tier0-build's Debug executables carry DWARF (.debug_info, .debug_line)
+    whose line table names Program.cs and qclr_rt.c, for both architectures, and flags.txt's ilc= and qcc= lines have
+    -g; a Release build of the same project has no debug info naming either, and no -g in its flags.txt."""
+    proj = getattr(ctx, "tier0_loop", None)
+    if not proj or not all(tier0_exe(proj, a).is_file() for a in TIER0_ARCHS):
+        return ["no build from the tier0-build check to inspect"]
+    problems = tier0_debug_problems(proj, "Debug", True, "Debug") + tier0_flags_problems(proj, "Debug", "true", "Debug")
+    if not ctx.build("tier0-debug-info-release", proj, "-c", "Release", *tier0_props(ctx)).built(problems,
+                                                                                                 "the Release build"):
+        return problems
+    return problems + tier0_debug_problems(proj, "Release", False, "Release") + \
+        tier0_flags_problems(proj, "Release", "false", "Release")
+
+
+def check_tier0_debug_toggle(ctx):
+    """Changing QClrNativeDebug rebuilds the executables through flags.txt: Debug (DWARF), then
+    -p:QClrNativeDebug=false (rebuilt, no debug info for the program, no -g in flags.txt), the same again
+    (QClrNativeCompile skipped for both architectures, timestamps unchanged), then the default again (rebuilt, DWARF
+    again)."""
+    proj = tier0_project(ctx, "T0Toggle", "Loop")
+    problems = []
+    off = "-p:QClrNativeDebug=false"
+    if not ctx.build("tier0-debug-toggle-on", proj, *tier0_props(ctx)).built(problems, "the Debug build"):
+        return problems
+    problems += tier0_debug_problems(proj, "Debug", True, "Debug") + tier0_flags_problems(proj, "Debug", "true", "Debug")
+    on = tier0_mtimes(proj)
+    steps = [("off", [off], False, "false", "rebuilt"), ("off-again", [off], False, "false", "skipped"),
+             ("default", [], True, "true", "rebuilt")]
+    before = on
+    for label, extra, want, value, expect in steps:
+        what = f"{label} ({' '.join(extra) or 'the default'})"
+        r = ctx.build(f"tier0-debug-toggle-{label}", proj, *extra, *tier0_props(ctx), verbosity="d")
+        if not r.built(problems, f"the {what} build"):
+            return problems
+        after = tier0_mtimes(proj)
+        changed = sorted(a for a in TIER0_ARCHS if after.get(a) != before.get(a))
+        skips = r.out.count(TIER0_NATIVE_SKIP)
+        if expect == "rebuilt" and changed != sorted(TIER0_ARCHS):
+            problems.append(f"{what}: only {changed} rebuilt, expected both (log {r.log})")
+        if expect == "skipped" and (changed or skips != len(TIER0_ARCHS)):
+            problems.append(f"{what}: rebuilt {changed}, QClrNativeCompile skipped {skips} times, expected nothing "
+                            f"rebuilt and {len(TIER0_ARCHS)} skips (log {r.log})")
+        problems += tier0_debug_problems(proj, "Debug", want, what) + tier0_flags_problems(proj, "Debug", value, what)
+        before = after
+    return problems
+
+
+def check_tier0_release_unchanged(ctx):
+    """QClrNativeDebug defaults to off for Release: a Release rebuild with -p:QClrNativeDebug=false given explicitly
+    recompiles (new timestamps) to executables byte-identical to a default Release build's (the native build is
+    deterministic)."""
+    proj = tier0_project(ctx, "T0Release", "Loop")
+    problems = []
+    if not ctx.build("tier0-release-default", proj, "-c", "Release", *tier0_props(ctx)).built(
+            problems, "the default Release build"):
+        return problems
+    default = {a: tier0_exe(proj, a, "Release").read_bytes() for a in TIER0_ARCHS}
+    stamps = tier0_mtimes(proj, "Release")
+    if not ctx.build("tier0-release-explicit", proj, "-t:Rebuild", "-c", "Release", "-p:QClrNativeDebug=false",
+                     *tier0_props(ctx)).built(problems, "the Release rebuild with QClrNativeDebug=false"):
+        return problems
+    if same := sorted(a for a, t in tier0_mtimes(proj, "Release").items() if stamps.get(a) == t):
+        problems.append(f"-t:Rebuild didn't recompile {same}")
+    for arch in TIER0_ARCHS:
+        exe = tier0_exe(proj, arch, "Release")
+        if exe.read_bytes() != default[arch]:
+            problems.append(f"{exe} differs between the default Release build and QClrNativeDebug=false")
+    return problems + tier0_debug_problems(proj, "Release", False, "Release") + \
+        tier0_flags_problems(proj, "Release", "false", "Release")
+
+
 def check_tier0_incremental(ctx):
     """A rebuild of the Loop build doesn't rerun ilc or the link: the executables and ilc.log keep their
     timestamps. Touching Program.cs then does rerun them (the control)."""
@@ -2592,12 +2753,12 @@ def check_tier0_incremental(ctx):
 
 
 def check_tier0_clean(ctx):
-    """-t:Clean removes the executables and obj/.../qnx's objects, maps and logs."""
+    """-t:Clean removes the executables and obj/.../qnx's objects, maps, logs and flags.txt."""
     proj = getattr(ctx, "tier0_loop", None)
     if not proj:
         return ["no build from the tier0-build check to clean"]
     obj = proj.parent / "obj" / "Debug" / RT / "qnx"
-    files = [tier0_exe(proj, a) for a in TIER0_ARCHS] + \
+    files = [tier0_exe(proj, a) for a in TIER0_ARCHS] + [obj / "flags.txt"] + \
         [obj / a / n for a in TIER0_ARCHS
          for n in ("program.o", "program", "qclr_rt.c", TIER0_STUBS[a], f"{proj.stem}.map.xml", "ilc.log", "link.log")]
     if missing := [str(f) for f in files if not f.is_file()]:
@@ -2622,6 +2783,9 @@ TIER0_CHECKS = [("tier0-build", check_tier0_build), ("tier0-spaced-path", check_
                 ("tier0-qclr1066", check_tier0_qclr1066), ("tier0-restore-log", check_tier0_restore_log),
                 ("tier0-qclr1067", check_tier0_qclr1067),
                 ("tier0-eager", check_tier0_eager),
+                ("tier0-debug-info", check_tier0_debug_info),  # reads tier0-build's Loop, adds a Release build of it
+                ("tier0-debug-toggle", check_tier0_debug_toggle),
+                ("tier0-release-unchanged", check_tier0_release_unchanged),
                 ("tier0-incremental", check_tier0_incremental),  # after tier0-rsp, which edits the Loop project
                 ("tier0-clean", check_tier0_clean)]  # last: removes tier0-build's outputs
 

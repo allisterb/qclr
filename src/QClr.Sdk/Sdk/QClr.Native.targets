@@ -13,6 +13,9 @@
          QClrArch                 x86_64 or aarch64: build only that one (default both; dotnet run uses the target's).
          QClrRtDir                QClr.Rt's folder (QClr.Rt.dll and native/); default the SDK's, or src/QClr.Rt in the
                                   repository.
+         QClrNativeDebug          true: DWARF debug info in the executable (ILCompiler -g, qcc -g), for source-level C#
+                                  debugging with the SDP's GDB (task 0018); default true for Debug, false otherwise. A
+                                  build without it is byte-for-byte what it was before this property existed.
 
        What the language subset rules out shows at build time: an escaping `new` or a box links to RhpNewFast, which
        Tier 0 doesn't have (QCLR1063, naming the map to find the method in). A static constructor ILCompiler can't
@@ -35,6 +38,12 @@
     <_QClrQnxConfiguration Condition="'$(_QClrQnxConfiguration)' == ''">$(UserProfile)\.qnx</_QClrQnxConfiguration>
     <_QClrNativeArchitectures>$(QClrArch)</_QClrNativeArchitectures>
     <_QClrNativeArchitectures Condition="'$(_QClrNativeArchitectures)' == ''">x86_64;aarch64</_QClrNativeArchitectures>
+    <QClrNativeDebug Condition="'$(QClrNativeDebug)' == '' and '$(Configuration)' == 'Debug'">true</QClrNativeDebug>
+    <QClrNativeDebug Condition="'$(QClrNativeDebug)' == ''">false</QClrNativeDebug>
+    <_QClrNativeDebugArg Condition="'$(QClrNativeDebug)' == 'true'">-g</_QClrNativeDebugArg>
+    <!-- the flags that change the code (besides the per-architecture target options); recorded in flags.txt -->
+    <_QClrIlcFlags>-O $(_QClrNativeDebugArg)</_QClrIlcFlags>
+    <_QClrQccFlags>-O2 $(_QClrNativeDebugArg)</_QClrQccFlags>
     <_QClrReportArch>$(_QClrNativeArchitectures)</_QClrReportArch>
     <_QClrReportArch Condition="$(_QClrNativeArchitectures.Contains(';'))">$(_QClrNativeArchitectures.Substring(0, $(_QClrNativeArchitectures.IndexOf(';'))))</_QClrReportArch>
     <_QClrNativeOut>$(TargetDir)qnx\</_QClrNativeOut>
@@ -181,10 +190,20 @@
     </ItemGroup>
   </Target>
 
+  <!-- the compile flags as a file, rewritten only when they change, so changing them (QClrNativeDebug, or a later edit
+       here) rebuilds the executables (timestamps alone wouldn't) -->
+  <Target Name="_QClrWriteNativeFlags" BeforeTargets="QClrNativeCompile" Condition="'$(TargetFramework)' != '' and '$(OutputType)' == 'Exe'">
+    <MakeDir Directories="$(_QClrNativeObj)" />
+    <WriteLinesToFile File="$(_QClrNativeObj)flags.txt" Lines="ilc=$(_QClrIlcFlags);qcc=$(_QClrQccFlags)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <FileWrites Include="$(_QClrNativeObj)flags.txt" />
+    </ItemGroup>
+  </Target>
+
   <!-- after the build output is copied, before IncrementalClean records FileWrites; one batch per architecture, each
        rebuilt only when its executable is older than an input -->
   <Target Name="QClrNativeCompile" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(TargetFramework)' != '' and '$(OutputType)' == 'Exe'"
-          Inputs="@(IntermediateAssembly);@(ReferencePath);@(_QClrRtNativeSource);$(QClrIlc)"
+          Inputs="@(IntermediateAssembly);@(ReferencePath);@(_QClrRtNativeSource);$(QClrIlc);$(_QClrNativeObj)flags.txt"
           Outputs="$(_QClrNativeOut)%(_QClrNativeArch.Identity)\$(TargetName)">
     <PropertyGroup>
       <_QClrArch>%(_QClrNativeArch.Identity)</_QClrArch>
@@ -200,7 +219,7 @@
     <Delete Files="$(_QClrExe)" />
 
     <!-- the log goes to a file: verbose output (needed for the pre-initialization report) is long -->
-    <Exec Command="&quot;$(QClrIlc)&quot; &quot;@(IntermediateAssembly->'%(FullPath)')&quot; $(_QClrIlcReferences) --systemmodule:QClr.Rt --targetos:linux --targetarch:%(_QClrNativeArch.IlcArch) -O --directpinvoke:libc --map:&quot;$(_QClrMap)&quot; --verbose -o &quot;$(_QClrObject)&quot; &gt; &quot;$(_QClrIlcLog)&quot; 2&gt;&amp;1"
+    <Exec Command="&quot;$(QClrIlc)&quot; &quot;@(IntermediateAssembly->'%(FullPath)')&quot; $(_QClrIlcReferences) --systemmodule:QClr.Rt --targetos:linux --targetarch:%(_QClrNativeArch.IlcArch) $(_QClrIlcFlags) --directpinvoke:libc --map:&quot;$(_QClrMap)&quot; --verbose -o &quot;$(_QClrObject)&quot; &gt; &quot;$(_QClrIlcLog)&quot; 2&gt;&amp;1"
           IgnoreExitCode="true" EchoOff="true" StandardOutputImportance="low">
       <Output TaskParameter="ExitCode" PropertyName="_QClrIlcExit" />
     </Exec>
@@ -222,7 +241,7 @@
          names only: the native sources are copied beside the object, and the result is copied out -->
     <Copy SourceFiles="$(QClrRtDir)native\qclr_rt.c;$(QClrRtDir)native\%(_QClrNativeArch.Stubs)" DestinationFolder="$(_QClrArchObj)" />
     <Delete Files="$(_QClrArchObj)program" />
-    <Exec Command="&quot;$(_QClrQnxHost)\usr\bin\qcc.exe&quot; -V%(_QClrNativeArch.QccVariant) -O2 -o program program.o qclr_rt.c %(_QClrNativeArch.Stubs) -lm &gt; link.log 2&gt;&amp;1"
+    <Exec Command="&quot;$(_QClrQnxHost)\usr\bin\qcc.exe&quot; -V%(_QClrNativeArch.QccVariant) $(_QClrQccFlags) -o program program.o qclr_rt.c %(_QClrNativeArch.Stubs) -lm &gt; link.log 2&gt;&amp;1"
           WorkingDirectory="$(_QClrArchObj)"
           EnvironmentVariables="QNX_HOST=$(_QClrQnxHost);QNX_TARGET=$(_QClrQnxTarget);QNX_CONFIGURATION=$(_QClrQnxConfiguration);PATH=$(_QClrQnxHost)\usr\bin%3B$(PATH.Replace(';', '%3B'))"
           IgnoreExitCode="true" EchoOff="true" StandardOutputImportance="low">
