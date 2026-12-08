@@ -122,6 +122,10 @@ namespace QClrIpcTest
         private static int[] _concurrentGood;
         private static string[] _concurrentThrew;
 
+        // The calling thread's priority in CheckDiagnostics, before any message: the base CheckInheritance expects back.
+        // nanoCLR's runtime thread and Mono's channel threads (started by the main thread) begin at it.
+        private static int _basePriority;
+
         private delegate void Body();
 
         public static void Main()
@@ -149,6 +153,7 @@ namespace QClrIpcTest
                 CheckClient();
                 CheckSelfSend();
                 CheckLifecycle();
+                CheckDiagnostics();
                 Serve();
             }
             catch (Exception e)
@@ -773,6 +778,175 @@ namespace QClrIpcTest
             SetLoad(0);
         }
 
+        // RealTimeDiagnostics (task 0016 step 3): a snapshot's basic invariants, the calling thread's CPU time across a
+        // busy wait and (nanoCLR) the runtime's named native threads.
+        private static void CheckDiagnostics()
+        {
+            ProcessSnapshot first = CaptureOrReport("rtdiag_snapshot");
+            if (first == null)
+            {
+                return;
+            }
+
+            Print("[IPC] rtdiag " + first.ToString() + " private_bytes=" + first.PrivateMemoryBytes.ToString()
+                + " calling=" + first.CallingThreadId.ToString());
+            for (int i = 0; i < first.Threads.Length; i++)
+            {
+                Print("[IPC] rtdiag thread " + first.Threads[i].ToString() + " base=" + first.Threads[i].BasePriority
+                    .ToString() + " state=" + ((int)first.Threads[i].State).ToString() + " policy="
+                    + ((int)first.Threads[i].Policy).ToString() + " start_ns=" + first.Threads[i].StartNanoseconds
+                    .ToString());
+            }
+
+            ThreadSnapshot calling = FindThread(first, first.CallingThreadId);
+            _basePriority = calling == null ? 0 : calling.Priority;
+            bool prioritiesValid = true;
+            bool cpuValid = true;
+            bool policiesValid = true;
+            bool distinct = true;
+            for (int i = 0; i < first.Threads.Length; i++)
+            {
+                ThreadSnapshot t = first.Threads[i];
+                prioritiesValid = prioritiesValid && t.Priority >= 1 && t.Priority <= 255 && t.BasePriority >= 1
+                    && t.BasePriority <= 255;
+                cpuValid = cpuValid && t.CpuNanoseconds >= 0;
+                policiesValid = policiesValid && (int)t.Policy >= (int)QnxSchedulingPolicy.Fifo
+                    && (int)t.Policy <= (int)QnxSchedulingPolicy.Sporadic;
+                for (int j = 0; j < i; j++)
+                {
+                    distinct = distinct && first.Threads[j].Id != t.Id;
+                }
+            }
+
+            long timestampNow = IpcDiagnostics.NowNanoseconds;
+            Report("rtdiag_snapshot", first.ProcessId > 0 && first.ClockPeriodNanoseconds > 0
+                && first.ClockPeriodNanoseconds <= 10000000 && first.Threads.Length > 0 && calling != null
+                && calling.CpuNanoseconds > 0 && prioritiesValid && cpuValid
+                && policiesValid && distinct && first.UserNanoseconds + first.SystemNanoseconds > 0
+                && first.TimestampNanoseconds > 0 && first.TimestampNanoseconds <= timestampNow,
+                "pid=" + first.ProcessId.ToString() + " clock_ns=" + first.ClockPeriodNanoseconds.ToString() + " threads="
+                + first.Threads.Length.ToString() + " calling=" + first.CallingThreadId.ToString() + " calling_found="
+                + (calling == null ? "0" : "1") + " calling_state=" + (calling == null ? "-" : ((int)calling.State)
+                .ToString()) + " calling_cpu_ns=" + (calling == null ? "-" : calling.CpuNanoseconds.ToString())
+                + " user_ns=" + first.UserNanoseconds.ToString() + " system_ns=" + first.SystemNanoseconds.ToString()
+                + " priorities=" + (prioritiesValid ? "1" : "0") + " cpu=" + (cpuValid ? "1" : "0") + " policies="
+                + (policiesValid ? "1" : "0") + " distinct=" + (distinct ? "1" : "0") + " timestamp_ns="
+                + first.TimestampNanoseconds.ToString());
+            // The calling thread waits for procnto while its own status is read.
+            Report("rtdiag_calling_state", calling != null && calling.State == QnxThreadState.Reply,
+                "state=" + (calling == null ? "-" : calling.State.ToString()) + " expected="
+                + QnxThreadState.Reply.ToString());
+
+            // CPU time: 50 ms of spinning on the calling thread must show in its CpuNanoseconds.
+            ProcessSnapshot before = RealTimeDiagnostics.Capture();
+            long end = IpcDiagnostics.NowNanoseconds + 50000000;
+            int x = 1;
+            while (IpcDiagnostics.NowNanoseconds < end)
+            {
+                x = x * 1103515245 + 12345;
+            }
+
+            _sink = x;
+            ProcessSnapshot after = RealTimeDiagnostics.Capture();
+            ThreadSnapshot b = FindThread(before, before.CallingThreadId);
+            ThreadSnapshot a = FindThread(after, after.CallingThreadId);
+            long grew = a == null || b == null ? -1 : a.CpuNanoseconds - b.CpuNanoseconds;
+            Report("rtdiag_cpu", a != null && b != null && after.CallingThreadId == before.CallingThreadId
+                && grew > 0 && after.TimestampNanoseconds > before.TimestampNanoseconds,
+                "tid=" + after.CallingThreadId.ToString() + " grew_ns=" + grew.ToString() + " wall_ns="
+                + (after.TimestampNanoseconds - before.TimestampNanoseconds).ToString() + " process_grew_ns="
+                + (after.UserNanoseconds + after.SystemNanoseconds - before.UserNanoseconds - before.SystemNanoseconds)
+                .ToString());
+
+#if !QCLR_MONO
+            // The runtime's own native threads (timer, IPC): reported, not checked.
+            string names = "";
+            int named = 0;
+            for (int i = 0; i < after.Threads.Length; i++)
+            {
+                ThreadSnapshot t = after.Threads[i];
+                if (t.Id != after.CallingThreadId && t.Name != null)
+                {
+                    names = names + (named == 0 ? "" : ",") + "'" + t.Name + "'";
+                    named++;
+                }
+            }
+
+            Print("[IPC] rtdiag names native_named=" + named.ToString() + " of=" + (after.Threads.Length - 1).ToString()
+                + " names=" + names);
+#endif
+        }
+
+        // Called from a handler for a message from a sender above _basePriority, after its reply: the thread running the
+        // handler (nanoCLR: the runtime thread, boosted to max(sender, base); Mono: the channel's receive thread, given
+        // the sender's priority by the kernel) ran at the sender's priority or above while handling, and (nanoCLR) is
+        // back at the base after the reply; Mono's keeps it until it next receives.
+        private static void CheckInheritance(ProcessSnapshot during, int sender)
+        {
+            ProcessSnapshot after = CaptureOrReport("rtdiag_restored");
+            ThreadSnapshot t = FindThread(during, during.CallingThreadId);
+            ThreadSnapshot a = after == null ? null : FindThread(after, during.CallingThreadId);
+            string others = "";
+            for (int i = 0; i < during.Threads.Length; i++)
+            {
+                if (during.Threads[i].Id != during.CallingThreadId)
+                {
+                    others = others + during.Threads[i].ToString() + " base=" + during.Threads[i].BasePriority
+                        .ToString() + "; ";
+                }
+            }
+
+            Print("[IPC] rtdiag during " + (t == null ? "-" : t.ToString() + " base=" + t.BasePriority.ToString())
+                + " | others: " + others);
+            // A message boost raises Priority and BasePriority alike; PriorityInherited is mutex inheritance only.
+            Report("rtdiag_boost", t != null && t.Priority >= sender,
+                "sender=" + sender.ToString() + " tid=" + during.CallingThreadId.ToString() + " priority="
+                + (t == null ? "-" : t.Priority.ToString()) + " base_priority=" + (t == null ? "-" : t.BasePriority
+                .ToString()) + " inherited=" + (t == null ? "-" : (t.PriorityInherited ? "1" : "0")) + " start_base="
+                + _basePriority.ToString());
+            if (after != null)
+            {
+                string details = "tid=" + during.CallingThreadId.ToString() + " priority=" + (a == null ? "-"
+                    : a.Priority.ToString()) + " base_priority=" + (a == null ? "-" : a.BasePriority.ToString())
+                    + " expected=" + _basePriority.ToString();
+#if QCLR_MONO
+                // The receive thread keeps the sender's priority until it next receives (QNX server behaviour).
+                Print("[IPC] rtdiag info restored " + details);
+#else
+                // The runtime resets its thread's boost when the message completes.
+                Report("rtdiag_restored", a != null && a.Priority == _basePriority && !a.PriorityInherited, details);
+#endif
+            }
+        }
+
+        // A snapshot, or null after a failed check named name.
+        private static ProcessSnapshot CaptureOrReport(string name)
+        {
+            try
+            {
+                return RealTimeDiagnostics.Capture();
+            }
+            catch (Exception e)
+            {
+                QnxException qnx = e as QnxException;
+                Report(name, false, "threw=" + e.GetType().Name + (qnx == null ? "" : " errno=" + qnx.Errno.ToString()));
+                return null;
+            }
+        }
+
+        private static ThreadSnapshot FindThread(ProcessSnapshot snapshot, int tid)
+        {
+            for (int i = 0; i < snapshot.Threads.Length; i++)
+            {
+                if (snapshot.Threads[i].Id == tid)
+                {
+                    return snapshot.Threads[i];
+                }
+            }
+
+            return null;
+        }
+
         private static void OnServerPulse(Channel channel, Pulse pulse)
         {
             if (pulse.Code == CodeStamped)
@@ -827,8 +1001,15 @@ namespace QClrIpcTest
                     // The priority now, the base and the rule: the client checks the first against the others. nanoCLR:
                     // the runtime thread's; Mono: this handler thread's.
                     IpcStats stats = IpcDiagnostics.GetStats();
+                    ProcessSnapshot during = channel.Name == "qclr-ipc" && message.Priority > _basePriority
+                        ? CaptureOrReport("rtdiag_inherit") : null;
                     message.Reply(new byte[] { (byte)stats.RuntimePriority, (byte)(stats.RuntimePriority >> 8),
                         (byte)stats.BasePriority, (byte)(stats.BasePriority >> 8), PriorityRule });
+                    if (during != null)
+                    {
+                        CheckInheritance(during, message.Priority);
+                    }
+
                     break;
 
                 case TypeLoad:

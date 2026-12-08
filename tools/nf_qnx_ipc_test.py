@@ -62,9 +62,10 @@ EXPECTED = {*(f"bridge_{l}" for l in LOADS), "overflow", *(f"args_{n}" for n in 
             "disconnect_during_send", "concurrent_sends", *(f"pulses_{l}" for l in LOADS), "pulse_priority", "priority_restored",
             *(f"echo_c-cs_{l}" for l in LOADS), "msg_error", "handler_throws", "system_type", "unknown_type",
             "oversize", "largest", "hold_reply", "unblock", "prio_high", "prio_low", "prio_fixed", "close_pending",
-            "echo_c-c_idle"}
-# IpcTest.cs skips these on Mono: they need nanoCLR's native pulse queue and runtime-thread boost.
-NANOCLR_ONLY = {*(f"bridge_{l}" for l in LOADS), "overflow", "priority_restored"}
+            "echo_c-c_idle", "rtdiag_snapshot", "rtdiag_calling_state", "rtdiag_cpu", "rtdiag_boost", "rtdiag_restored"}
+# IpcTest.cs skips these on Mono: they need nanoCLR's native pulse queue and runtime-thread boost (Mono's
+# receive thread keeps a sender's priority until it next receives).
+NANOCLR_ONLY = {*(f"bridge_{l}" for l in LOADS), "overflow", "priority_restored", "rtdiag_restored"}
 # No telemetry or first-run network calls from the dotnet CLI.
 CHILD_ENV = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="1",
                  DOTNET_NOLOGO="1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1")
@@ -374,7 +375,8 @@ def main():
             subprocess.run(["ssh", *ssh, target, qnx_procs.kill_from("KILL", *folders)], timeout=60)
         (work / f"output-{run}.txt").write_text(text, encoding="utf-8")
         print("\n".join(l for l in text.splitlines() if l.startswith(("[IPC] check", "[IPC] measure", "[IPC] summary",
-                                                                       "[IPC] stats", "[exit"))))
+                                                                       "[IPC] stats", "[IPC] rtdiag",
+                                                                       "[exit"))))
         checks = re.findall(r"^\[IPC\] check name=(\S+) pass=(\d)", text, re.M)
         failed = [n for n, p in checks if p != "1"]
         missing = sorted(want - {n for n, _ in checks})
