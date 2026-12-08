@@ -89,6 +89,10 @@ content:
 Time spent stopped at a breakpoint shows up as missed periods in the program's output: the 1 kHz schedule keeps
 running while the program is paused.
 
+**Known limit:** the QNX GDB target can't be interrupted through GDB's MI interface while the program runs, so Pause
+and adding a breakpoint mid-run may not work; set breakpoints before starting. QNX lists a similar Windows issue for
+the Toolkit. Measured in Visual Studio (task 0019); not checked with the Toolkit itself.
+
 ## Things to try
 
 | Try | Expect |

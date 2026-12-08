@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Task 0019 step 0: debug the Tier 0 sample in Visual Studio 2022 with VS's own MIEngine and the QNX SDP's GDB, no
+     QCLR code. Machine-specific: the SDP at D:\qnx800, this repository at C:\Projects\qflat, the QEMU guest's qconn at
+     192.168.8.202:8000.
+
+     1. Build the sample in Debug (bin\Debug\netrt10\qnx\x86_64\App).
+     2. Start VS from a command prompt with the SDP's environment: D:\qnx800\qnxsdp-env.bat, then devenv. GDB needs
+        QNX_HOST and QNX_TARGET, and inherits VS's environment.
+     3. In VS: View > Other Windows > Command Window, then:
+          Debug.MIDebugLaunch /Executable:C:\Projects\qflat\tests\tier0\Sample\App\bin\Debug\netrt10\qnx\x86_64\App /OptionsFile:C:\Projects\qflat\tests\tier0\Sample\vs-trial\qemu-x86_64.xml
+     Open App\Program.cs and set a breakpoint first (line 24, say). Paths in GDB commands use forward slashes: GDB's
+     argument parser eats backslashes. -->
+<LocalLaunchOptions xmlns="http://schemas.microsoft.com/vstudio/MDDDebuggerOptions/2014"
+    MIDebuggerPath="D:\qnx800\host\win64\x86_64\usr\bin\ntox86_64-gdb.exe"
+    MIDebuggerArgs="-nx"
+    ExePath="C:\Projects\qflat\tests\tier0\Sample\App\bin\Debug\netrt10\qnx\x86_64\App"
+    MIMode="gdb"
+    TargetArchitecture="x64"
+    WaitDynamicLibLoad="false">
+  <CustomLaunchSetupCommands>
+    <Command Description="Loading the symbols">-file-exec-and-symbols C:/Projects/qflat/tests/tier0/Sample/App/bin/Debug/netrt10/qnx/x86_64/App</Command>
+    <Command Description="Connecting to the target's qconn">-target-select qnx 192.168.8.202:8000</Command>
+    <Command Description="Uploading the program">-interpreter-exec console "upload C:/Projects/qflat/tests/tier0/Sample/App/bin/Debug/netrt10/qnx/x86_64/App /tmp/qclr-vs-App"</Command>
+    <Command>-interpreter-exec console "set nto-executable /tmp/qclr-vs-App"</Command>
+    <Command>-exec-arguments 2000</Command>
+    <!-- a temporary breakpoint MIEngine takes as the entry point (custom launches have no main breakpoint of its own);
+         without it, the first other stop would be mistaken for the entry -->
+    <Command>-break-insert -t main</Command>
+  </CustomLaunchSetupCommands>
+  <LaunchCompleteCommand>exec-run</LaunchCompleteCommand>
+</LocalLaunchOptions>
