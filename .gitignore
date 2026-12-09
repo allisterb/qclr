@@ -435,3 +435,4 @@ reference/*
 docs/internal/
 .claude/agent-memory/
 .vscode/
+**/launchSettings.json
