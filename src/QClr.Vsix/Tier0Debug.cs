@@ -19,7 +19,7 @@ namespace QClr.Vsix
     using TaskScheduler = System.Threading.Tasks.TaskScheduler;
 
     /// <summary>
-    /// F5 on a Tier 0 (netrt10) project (task 0019): builds it with <c>-t:QClrWriteNativeDebugOptions</c> (streamed to the
+    /// F5 on a Tier 0 (netrt1.0) project (task 0019): builds it with <c>-t:QClrWriteNativeDebugOptions</c> (streamed to the
     /// QCLR Output pane), then starts VS's own MIEngine with the options that wrote: MIEngine runs qclr-gdb (in the .vsix's
     /// gdb\ folder), which runs the SDP's GDB against the target's qconn. When the session ends, the uploaded program is
     /// removed over SSH (<c>-t:QClrRemoveNativeDebugUpload</c>). The QClr launch profile's <c>target</c> and <c>args</c>
@@ -67,7 +67,12 @@ namespace QClr.Vsix
                 throw new InvalidOperationException("A Tier 0 debugging session is running: stop it first.");
             if (!MiEngineRegistered())
                 throw new InvalidOperationException("Debugging a Tier 0 program needs Visual Studio's native MI debugger (MIEngine), which installs with .NET or C++ debugging. Add one of those workloads.");
-            var target = Tier0Launch.Name((string?)profile?["target"], "The launch profile's target");
+            var target = Tier0Launch.Name(profile?["target"] switch
+            {
+                null => null,
+                JValue { Type: JTokenType.String or JTokenType.Null } value => (string?)value,
+                _ => throw new InvalidOperationException("The launch profile's \"target\" must be a string.")
+            }, "The launch profile's target");
             if (Tier0Launch.Name(configuration, "The configuration") is null) throw new InvalidOperationException("No configuration is selected.");
             var arguments = Tier0Launch.Arguments(profile?["args"] switch
             {

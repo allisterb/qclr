@@ -16,10 +16,10 @@ public sealed class RestoreLogTests
 {
     private const string Project = @"C:\src\App\App.csproj";
 
-    // NuGet's real NU1202 text for an ordinary package in a netrt10 project (tests/tier0/Sample/App/obj/project.assets.json,
+    // NuGet's real NU1202 text for an ordinary package in a netrt1.0 project (tests/tier0/Sample/App/obj/project.assets.json,
     // restored 2026-12-08), CRLF and all
     public const string Nu1202Message =
-        "Package Microsoft.Extensions.Logging.Abstractions 8.0.3 is not compatible with netrt10 (netrt10,Version=v0.0). " +
+        "Package Microsoft.Extensions.Logging.Abstractions 8.0.3 is not compatible with netrt1.0 (netrt,Version=v1.0). " +
         "Package Microsoft.Extensions.Logging.Abstractions 8.0.3 supports:\r\n" +
         "  - net462 (.NETFramework,Version=v4.6.2)\r\n" +
         "  - net6.0 (.NETCoreApp,Version=v6.0)\r\n" +
@@ -28,14 +28,14 @@ public sealed class RestoreLogTests
         "  - netstandard2.0 (.NETStandard,Version=v2.0)";
 
     public const string Nu1202OneLine =
-        "Package Microsoft.Extensions.Logging.Abstractions 8.0.3 is not compatible with netrt10 (netrt10,Version=v0.0). " +
+        "Package Microsoft.Extensions.Logging.Abstractions 8.0.3 is not compatible with netrt1.0 (netrt,Version=v1.0). " +
         "Package Microsoft.Extensions.Logging.Abstractions 8.0.3 supports: net462 (.NETFramework,Version=v4.6.2), " +
         "net6.0 (.NETCoreApp,Version=v6.0), net7.0 (.NETCoreApp,Version=v7.0), net8.0 (.NETCoreApp,Version=v8.0), " +
         "netstandard2.0 (.NETStandard,Version=v2.0)";
 
     /// <summary>An assets file's JSON whose <c>logs</c> holds <paramref name="entries"/> (JSON objects).</summary>
     public static string Assets(params string[] entries) =>
-        $$"""{ "version": 3, "targets": { "netrt10,Version=v0.0": {} }, "logs": [ {{string.Join(", ", entries)}} ] }""";
+        $$"""{ "version": 3, "targets": { "netrt,Version=v1.0": {} }, "logs": [ {{string.Join(", ", entries)}} ] }""";
 
     /// <summary>A log entry as NuGet writes one; null leaves a field out.</summary>
     public static string Entry(string? level, string? code, string? message, string? filePath = null, int? line = null,
@@ -49,7 +49,7 @@ public sealed class RestoreLogTests
         return JsonSerializer.Serialize(fields.Where(f => f.Value is not null).ToDictionary());
     }
 
-    public const string Graph = "netrt10,Version=v0.0";
+    public const string Graph = "netrt,Version=v1.0";
 
     [Fact]
     public void Lines_NoLogsSection_IsEmpty() =>
@@ -177,7 +177,7 @@ public sealed class RestoreLogTests
 
     [Fact]
     public void Lines_TargetGraph_MatchesExactly() =>
-        Assert.Empty(RestoreLog.Lines(Assets(Entry("Error", "NU1202", "m", graphs: ["NETRT10,Version=v0.0"])), Project, Graph));
+        Assert.Empty(RestoreLog.Lines(Assets(Entry("Error", "NU1202", "m", graphs: ["NETRT1_0,Version=v0.0"])), Project, Graph));
 
     [Fact]
     public void Lines_TargetGraphsNotAnArray_KeepsTheEntry() =>
@@ -274,7 +274,7 @@ public sealed class RestoreLogTests
     [Fact]
     public void Lines_ExtraFields_AreIgnored() =>
         Assert.Equal($"{Project} : error NU1202: m",
-                     RestoreLog.Lines(Assets("""{ "code": "NU1202", "level": "Error", "warningLevel": 1, "message": "m", "libraryId": "X", "targetGraphs": ["netrt10,Version=v0.0"] }"""), Project, Graph).Single().Line);
+                     RestoreLog.Lines(Assets("""{ "code": "NU1202", "level": "Error", "warningLevel": 1, "message": "m", "libraryId": "X", "targetGraphs": ["netrt,Version=v1.0"] }"""), Project, Graph).Single().Line);
 
     [Fact]
     public void Lines_MalformedJson_Throws() =>
@@ -418,7 +418,7 @@ public sealed class RestoreLogCommandTests : IDisposable
     [Fact]
     public async Task RestoreLog_TargetGraph_LeavesOutOtherGraphsErrors()
     {
-        // a multi-targeted project's net10.0 error doesn't fail its netrt10 leg
+        // a multi-targeted project's net10.0 error doesn't fail its netrt1.0 leg
         var assets = AssetsFile(RestoreLogTests.Entry("Error", "NU1202", "net only", graphs: ["net10.0"]),
                                 RestoreLogTests.Entry("Warning", "NU1603", "everyone"));
 
@@ -489,7 +489,7 @@ public sealed class RestoreLogCommandTests : IDisposable
     [Theory]
     [InlineData]
     [InlineData("only-assets.json")]
-    [InlineData("a.json", "b.csproj", "netrt10,Version=v0.0", "extra")]
+    [InlineData("a.json", "b.csproj", "netrt,Version=v1.0", "extra")]
     public async Task RestoreLog_WrongArgumentCount_IsQclr1043(params string[] rest)
     {
         var (code, output, error) = await RunTool(["restore-log", .. rest]);

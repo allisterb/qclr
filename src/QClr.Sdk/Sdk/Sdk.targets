@@ -1,6 +1,6 @@
 <Project InitialTargets="QClrCheckRuntime">
   <!-- QClr.Sdk (ADR 0005). The target framework picks the runtime: .NETnanoFramework (netnano1.0) is nanoCLR,
-       .NETCoreApp (net10.0) is Mono, and netrt10 is Tier 0 (QClrRuntime native): a program compiled ahead of time
+       .NETCoreApp (net10.0) is Mono, and netrt1.0 is Tier 0 (QClrRuntime native): a program compiled ahead of time
        against QClr.Rt into a QNX executable (task 0017; its properties are in QClr.Native.targets). A project may set
        QClrRuntime; it must agree with the framework.
 
@@ -15,7 +15,7 @@
          QClrAllowNetFrameworkPackages true keeps NU1701 a warning (see below).
 
        Running and deploying on a QNX target over SSH (task 0011; qclr-run, shipped in tools/QClr.Run):
-         dotnet run [-f netnano1.0|net10.0|netrt10]   builds, deploys and runs on the target, streaming its output.
+         dotnet run [-f netnano1.0|net10.0|netrt1.0]   builds, deploys and runs on the target, streaming its output.
          dotnet build -t:QClrDeploy            deploys with a run.sh to start it, doesn't run it.
          QClrTarget              target name in the per-user targets file (else QCLR_TARGET, else its default).
          QClrArch                x86_64 or aarch64, overriding the target's.
@@ -57,13 +57,14 @@
     <_QClrTargetFrameworkIdentifier Condition="'$(TargetFramework)' != ''">$([MSBuild]::GetTargetFrameworkIdentifier('$(TargetFramework)'))</_QClrTargetFrameworkIdentifier>
     <_QClrFrameworkRuntime Condition="'$(_QClrTargetFrameworkIdentifier)' == '.NETnanoFramework'">nanoclr</_QClrFrameworkRuntime>
     <_QClrFrameworkRuntime Condition="'$(_QClrTargetFrameworkIdentifier)' == '.NETCoreApp'">mono</_QClrFrameworkRuntime>
-    <!-- netrt10, Tier 0 (task 0017): a framework of QCLR's own, so NuGet refuses ordinary .NET packages (NU1202) and
-         projects (NU1201) at restore. NuGet doesn't know the name: it parses it to identifier netrt10, version 0.0, so
-         the build states exactly that (any other identifier or version and the two disagree, NETSDK1005). -->
-    <_QClrFrameworkRuntime Condition="'$(TargetFramework.ToLowerInvariant())' == 'netrt10'">native</_QClrFrameworkRuntime>
-    <TargetFrameworkIdentifier Condition="'$(_QClrFrameworkRuntime)' == 'native'">netrt10</TargetFrameworkIdentifier>
-    <TargetFrameworkVersion Condition="'$(_QClrFrameworkRuntime)' == 'native'">v0.0</TargetFrameworkVersion>
-    <TargetFrameworkMoniker Condition="'$(_QClrFrameworkRuntime)' == 'native'">netrt10,Version=v0.0</TargetFrameworkMoniker>
+    <!-- netrt1.0, Tier 0 (task 0017): a framework of QCLR's own, so NuGet refuses ordinary .NET packages (NU1202) and
+         projects (NU1201) at restore. NuGet knows no such name; the build states it as identifier netrt, version 1.0
+         (as netnano1.0 is .NETnanoFramework 1.0), which restore takes as the assets target netrt,Version=v1.0
+         (measured 2026-12-09; NuGet's own short name for it is netrt1.0). -->
+    <_QClrFrameworkRuntime Condition="'$(TargetFramework.ToLowerInvariant())' == 'netrt1.0'">native</_QClrFrameworkRuntime>
+    <TargetFrameworkIdentifier Condition="'$(_QClrFrameworkRuntime)' == 'native'">netrt</TargetFrameworkIdentifier>
+    <TargetFrameworkVersion Condition="'$(_QClrFrameworkRuntime)' == 'native'">v1.0</TargetFrameworkVersion>
+    <TargetFrameworkMoniker Condition="'$(_QClrFrameworkRuntime)' == 'native'">netrt,Version=v1.0</TargetFrameworkMoniker>
     <QClrRuntime Condition="'$(QClrRuntime)' == ''">$(_QClrFrameworkRuntime)</QClrRuntime>
 
     <!-- Tier 0 compiles against QClr.Rt alone, as src/QClr.Rt does, so it takes the compiler's newest C# -->
@@ -135,19 +136,19 @@
     <RuntimeMetadataVersion>v4.0.30319</RuntimeMetadataVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AccelerateBuildsInVisualStudio>false</AccelerateBuildsInVisualStudio>
-    <!-- an empty reference-assembly layout for netrt10 v0.0 (MSB3644 otherwise) -->
+    <!-- an empty reference-assembly layout for netrt v1.0 (MSB3644 otherwise) -->
     <TargetFrameworkRootPath>$(MSBuildThisFileDirectory)ref\</TargetFrameworkRootPath>
-    <!-- The SDK can't find netrt10's entry in the restore output (it parses the short name back to an unsupported
+    <!-- The SDK can't find netrt1.0's entry in the restore output (it parses the short name back to an unsupported
          framework), so it doesn't read package assets: NETSDK1005 otherwise. Restore itself still runs and refuses
          incompatible packages; QClr.Native.targets also empties RunResolvePackageDependencies (no switch) and
-         replaces IncludeTransitiveProjectReferences. Known limits: package assets (lib/netrt10, analyzers) are unused
+         replaces IncludeTransitiveProjectReferences. Known limits: package assets (lib/netrt1.0, analyzers) are unused
          (QCLR1066), and dotnet list package can't read the assets file. -->
     <SkipResolvePackageAssets>true</SkipResolvePackageAssets>
-    <!-- netrt10 is unknown to NuGet's pruning data -->
+    <!-- netrt1.0 is unknown to NuGet's pruning data -->
     <RestoreEnablePackagePruning>false</RestoreEnablePackagePruning>
-    <DefineConstants>$(DefineConstants);NETRT;NETRT10;QCLR_TIER0</DefineConstants>
+    <DefineConstants>$(DefineConstants);NETRT;NETRT1_0;QCLR_TIER0</DefineConstants>
     <!-- the SDK names an unknown framework's program assembly .exe (.NET Framework's default), which reads as a Windows
-         program; it is only ILCompiler's input, and the program is bin/<config>/netrt10/qnx/<arch>/<name> -->
+         program; it is only ILCompiler's input, and the program is bin/<config>/netrt1.0/qnx/<arch>/<name> -->
     <TargetExt>.dll</TargetExt>
   </PropertyGroup>
 
@@ -160,11 +161,11 @@
   <!-- an initial target: a wrong runtime would otherwise fail earlier with MSBuild's own MSB3644 -->
   <Target Name="QClrCheckRuntime" Condition="'$(TargetFramework)' != ''">
     <Error Condition="'$(_QClrFrameworkRuntime)' == ''" Code="QCLR1000"
-           Text="QCLR projects target netnano1.0 (nanoCLR), net10.0 (Mono) or netrt10 (Tier 0), not '$(TargetFramework)'." />
+           Text="QCLR projects target netnano1.0 (nanoCLR), net10.0 (Mono) or netrt1.0 (Tier 0), not '$(TargetFramework)'." />
     <Error Condition="'$(QClrRuntime)' != 'nanoclr' and '$(QClrRuntime)' != 'mono' and '$(QClrRuntime)' != 'native'" Code="QCLR1000"
            Text="QClrRuntime is '$(QClrRuntime)': it must be nanoclr, mono or native." />
     <Error Condition="'$(_QClrRuntimeFromProject)' == 'native' and '$(_QClrFrameworkRuntime)' != 'native'" Code="QCLR1001"
-           Text="QClrRuntime is native, but $(TargetFramework) builds for $(_QClrFrameworkRuntime). A Tier 0 program targets netrt10 (and needs no QClrRuntime)." />
+           Text="QClrRuntime is native, but $(TargetFramework) builds for $(_QClrFrameworkRuntime). A Tier 0 program targets netrt1.0 (and needs no QClrRuntime)." />
     <Error Condition="'$(_QClrRuntimeFromProject)' != '' and '$(_QClrRuntimeFromProject)' != 'native' and '$(_QClrFrameworkRuntime)' != '' and '$(_QClrRuntimeFromProject)' != '$(_QClrFrameworkRuntime)'"
            Code="QCLR1001"
            Text="QClrRuntime is '$(_QClrRuntimeFromProject)', but $(TargetFramework) builds for $(_QClrFrameworkRuntime). In a multi-targeted project QClrRuntime applies to every framework; leave it unset." />

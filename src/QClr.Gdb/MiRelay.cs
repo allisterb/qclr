@@ -102,6 +102,11 @@ public sealed partial class MiRelay(int settleMs = 0, Func<long>? now = null, Ac
                 if (breakSent)
                 {
                     (breakSent, interruptWanted) = (false, false);
+                    // a breakpoint stop that beat the break may be main's entry
+                    if (entering)
+                    {
+                        beforeEntry = false;
+                    }
                     return Signal0().Replace(line, "signal-name=\"SIGINT\",signal-meaning=\"Interrupt\"", 1);
                 }
 

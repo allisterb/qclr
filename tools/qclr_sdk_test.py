@@ -35,7 +35,7 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    the .dll, and the .pdb when built, tagged net10.0/mono
   root-props       nano and both under a copy of the repo's Directory.Build.props: no warnings, lock files written,
                    .pe identical; LangVersion 13.0 and Nullable disable for both frameworks despite preview/enable
-  symbols          NETNANOFRAMEWORK and NANOFRAMEWORK_1_0 defined for netnano1.0 only; NETRT, NETRT10 and QCLR_TIER0
+  symbols          NETNANOFRAMEWORK and NANOFRAMEWORK_1_0 defined for netnano1.0 only; NETRT, NETRT1_0 and QCLR_TIER0
                    for neither netnano1.0 nor net10.0
   capability       ProjectCapability QClr for both frameworks
   errors.*         builds that must fail with exactly one error code: QCLR1000 (net472), QCLR1001 (QClrRuntime=mono in
@@ -110,17 +110,17 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
   incremental      a rebuild skips QClrMetadataProcessor for both projects and still runs QClrCheckInterpreter; after
                    deleting SpikeApp.pe, or only SpikeApp.pdbx, MDP runs for the App only and the file comes back
   clean            -t:Clean removes the App's .pe and .pdbx
-  tier0-*          Tier 0 (TargetFramework netrt10, task 0017), built from the packed SDK, so QClr.Rt.dll comes by HintPath
+  tier0-*          Tier 0 (TargetFramework netrt1.0, task 0017), built from the packed SDK, so QClr.Rt.dll comes by HintPath
                    from Sdk/tools/QClr.Rt and its native layer from the package; programs are tests/tier0/<name>/Program.cs.
                    Needs ilc.exe of runtime.win-x64.Microsoft.DotNet.ILCompiler 10.0.15 in this user's NuGet cache (passed
                    as QClrIlc, since the fixtures restore into --work/packages) and the SDP at --sdp (default D:/qnx800,
                    as QClrQnxSdp); without either, tier0-pack still runs and the other 31 are reported as skipped.
                    tier0-pack: Sdk/QClr.Native.targets, QClr.Rt.dll and native/*.c, *.S, *.h (byte-identical to
-                   src/QClr.Rt/native) in the package, and netrt10's reference layout, only
-                   Sdk/ref/netrt10/v0.0/RedistList/FrameworkList.xml (byte-identical to src/QClr.Sdk's).
-                   tier0-build: Loop builds without warnings into bin/Debug/netrt10/qnx/<arch>/T0Loop, an ELF64
-                   executable for x86_64 and for aarch64, and the IL assembly bin/Debug/netrt10/T0Loop.dll (no .exe
-                   anywhere in bin/: TargetExt is .dll for netrt10); QClrRtDir is
+                   src/QClr.Rt/native) in the package, and netrt1.0's reference layout, only
+                   Sdk/ref/netrt/v1.0/RedistList/FrameworkList.xml (byte-identical to src/QClr.Sdk's).
+                   tier0-build: Loop builds without warnings into bin/Debug/netrt1.0/qnx/<arch>/T0Loop, an ELF64
+                   executable for x86_64 and for aarch64, and the IL assembly bin/Debug/netrt1.0/T0Loop.dll (no .exe
+                   anywhere in bin/: TargetExt is .dll for netrt1.0); QClrRtDir is
                    the restored package's and there is no
                    ProjectReference; UpToDateCheckInput has the native sources and ilc, UpToDateCheckBuilt the
                    executables. tier0-spaced-path: the same under a folder named "Tier0 Prüf é" (qcc takes no path
@@ -132,22 +132,22 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    are --no-build after a build: every Tier 0 build runs QClrRunTool for QCLR1065, and they set it to a
                    file dotnet exec rejects.
                    tier0-qclr1001 (QClrRuntime native on netnano1.0), tier0-qclr1001-net (the old form, net10.0 with
-                   QClrRuntime native; nothing compiled), each naming netrt10; tier0-qclr1060 (QClrArch=arm, a
+                   QClrRuntime native; nothing compiled), each naming netrt1.0; tier0-qclr1060 (QClrArch=arm, a
                    QClrIlc that doesn't exist, and a QClrRtDir with the native layer but no QClr.Rt.dll; nothing
                    compiled), tier0-qclr1061 (no QClrQnxSdp, QNX_HOST and QNX_TARGET removed from the child's
                    environment), tier0-qclr1063 (Alloc: names RhpNew and the map; no executable left),
                    tier0-qclr1041 (QClrRunLocal=true), tier0-nu1202 (a PackageReference to the local feed's net10.0
-                   UnixAsset package: "is not compatible with netrt10 (netrt10,Version=v0.0)"; nothing compiled),
+                   UnixAsset package: "is not compatible with netrt10 (netrt,Version=v1.0)"; nothing compiled),
                    tier0-nu1201 (a ProjectReference to a net10.0 class library; nothing compiled), tier0-qclr1065 (a raw
                    Reference HintPath to the net10.0 UnixAsset.dll: one error naming it and System.Runtime, not
                    QClr.Rt.dll and with no "(project reference)" label; no IL assembly or executable;
-                   obj/Debug/netrt10/qclr-references.rsp is check-references, QClr.Rt.dll and UnixAsset.dll): each
+                   obj/Debug/netrt1.0/qclr-references.rsp is check-references, QClr.Rt.dll and UnixAsset.dll): each
                    exactly that error code.
-                   tier0-library: a netrt10 Library builds without warnings with QClrIlc missing and no SDP
-                   (bin/Debug/netrt10/T0Lib.dll, no qnx/ folder); a program with a ProjectReference to it builds both
+                   tier0-library: a netrt1.0 Library builds without warnings with QClrIlc missing and no SDP
+                   (bin/Debug/netrt1.0/T0Lib.dll, no qnx/ folder); a program with a ProjectReference to it builds both
                    executables, its qclr-references.rsp has '<T0Lib.dll>|project reference', and dotnet run's rsp an
-                   --executable per architecture and no library line. tier0-defines: NETRT, NETRT10 and QCLR_TIER0
-                   are defined for netrt10 and NETNANOFRAMEWORK, NANOFRAMEWORK_1_0, NETCOREAPP and NET aren't (the
+                   --executable per architecture and no library line. tier0-defines: NETRT, NETRT1_0 and QCLR_TIER0
+                   are defined for netrt1.0 and NETNANOFRAMEWORK, NANOFRAMEWORK_1_0, NETCOREAPP and NET aren't (the
                    symbols check also requires the Tier 0 symbols to be undefined for netnano1.0 and net10.0).
                    tier0-transitive: App -> ChainA -> ChainB (ChainA's API returns ChainB's type, the App references
                    ChainA only) builds both executables, and the App's qclr-references.rsp lists both libraries as
@@ -168,7 +168,7 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    tier0-eager: Checks builds and prints one "T0Checks: static constructors that run at start-up" line
                    naming EagerReference. tier0-debug-info (QClrNativeDebug, task 0018): tier0-build's Debug
                    executables have .debug_info and .debug_line (section headers parsed here), the line table naming
-                   Program.cs (ilc -g) and qclr_rt.c (qcc -g), and obj/Debug/netrt10/qnx/flags.txt's ilc= and qcc=
+                   Program.cs (ilc -g) and qclr_rt.c (qcc -g), and obj/Debug/netrt1.0/qnx/flags.txt's ilc= and qcc=
                    lines have -g; a Release build of that project has no .debug_* section naming either (the SDP's
                    crt1/crti/crtn.o bring DWARF of their own to every build) and no -g in flags.txt.
                    tier0-debug-toggle: Debug, then -p:QClrNativeDebug=false (both executables rebuilt, no debug info
@@ -210,7 +210,7 @@ MDP_IN_PACKAGE = "Sdk/tools/MetadataProcessor/"
 RUN_DLL = "qclr-run.dll"
 RUN_IN_PACKAGE = "Sdk/tools/QClr.Run/"
 MARKER_FILE = ".qclr-sdktest"  # --work is emptied only when it holds this (or is empty)
-NANO, NET, RT = "netnano1.0", "net10.0", "netrt10"  # RT: Tier 0 (task 0017)
+NANO, NET, RT = "netnano1.0", "net10.0", "netrt1.0"  # RT: Tier 0 (task 0017)
 PKG_VERSION = "0.0.1"
 CORELIB_PKG, META_PKG, NET472_PKG, NOPE_PKG = ("QClr.Test.CoreLibrary", "QClr.Test.Meta", "QClr.Test.CoreLibraryNet472",
                                               "QClr.Test.NoPe")
@@ -236,8 +236,9 @@ ERROR_CODE = re.compile(r":\s*error\s*([A-Za-z]*[0-9]*)\s*:")
 TIER0_TESTS = REPO / "tests" / "tier0"  # <name>/Program.cs: Tier 0 programs (task 0017)
 TIER0_NATIVE = REPO / "src" / "QClr.Rt" / "native"
 TIER0_IN_PACKAGE = "Sdk/tools/QClr.Rt/"
-TIER0_REF = "Sdk/ref/netrt10/v0.0/RedistList/FrameworkList.xml"  # netrt10's empty reference layout (TargetFrameworkRootPath)
-TIER0_NU12 = "is not compatible with netrt10 (netrt10,Version=v0.0)"  # NU1201's and NU1202's text
+TIER0_REF = "Sdk/ref/netrt/v1.0/RedistList/FrameworkList.xml"  # netrt1.0's empty reference layout (TargetFrameworkRootPath)
+# NU1201's and NU1202's text: NuGet names a framework by its own short name, which for netrt 1.0 is netrt10
+TIER0_NU12 = "is not compatible with netrt10 (netrt,Version=v1.0)"
 TIER0_OUTSIDE = "isn't a Tier 0 assembly: it references"  # QCLR1065's text for a .NET assembly
 TIER0_ARCHS = {"x86_64": 62, "aarch64": 183}  # ELF e_machine: EM_X86_64, EM_AARCH64
 TIER0_STUBS = {"x86_64": "qclr_rt_x64.S", "aarch64": "qclr_rt_arm64.S"}  # copied into obj/.../qnx/<arch>/ to link
@@ -256,7 +257,7 @@ MAIN_CS = """namespace QClr.SdkTest
     }
 }
 """
-SYMBOLS_NO_TIER0 = """#if NETRT || NETRT10 || QCLR_TIER0
+SYMBOLS_NO_TIER0 = """#if NETRT || NETRT1_0 || QCLR_TIER0
 #error a Tier 0 symbol is defined for %s
 #endif
 """
@@ -276,16 +277,16 @@ SYMBOLS_NET_CS = """#if NETNANOFRAMEWORK
 """ + SYMBOLS_NO_TIER0 % NET + MAIN_CS
 # a Tier 0 library (no ilc or SDP needed): each symbol on its own, so a missing one names itself
 SYMBOLS_RT_CS = """#if !NETRT
-#error NETRT is not defined for netrt10
+#error NETRT is not defined for netrt1.0
 #endif
-#if !NETRT10
-#error NETRT10 is not defined for netrt10
+#if !NETRT1_0
+#error NETRT1_0 is not defined for netrt1.0
 #endif
 #if !QCLR_TIER0
-#error QCLR_TIER0 is not defined for netrt10
+#error QCLR_TIER0 is not defined for netrt1.0
 #endif
 #if NETNANOFRAMEWORK || NANOFRAMEWORK_1_0 || NETCOREAPP || NET
-#error a nanoFramework or .NET symbol is defined for netrt10
+#error a nanoFramework or .NET symbol is defined for netrt1.0
 #endif
 public static class SymbolsLib
 {
@@ -334,7 +335,7 @@ STUB_RUN_CS = """public static class Program
     }
 }
 """
-ANALYZERS_PKG = "QClr.Test.AnalyzersOnly"  # analyzers/ only, so restore accepts it for netrt10 (QCLR1066)
+ANALYZERS_PKG = "QClr.Test.AnalyzersOnly"  # analyzers/ only, so restore accepts it for netrt1.0 (QCLR1066)
 NOPE_CS = """namespace QClr.SdkTest
 {
     public static class NoPe
@@ -1052,7 +1053,7 @@ def error_cases(ctx):
 
     def net472():
         proj = write_project(ctx.errors / "Net472", "Net472", dict(OutputType="Library", TargetFramework="net472"))
-        return only(expect_error(ctx, "qclr1000", proj, "QCLR1000", ["netrt10 (Tier 0), not 'net472'"]))
+        return only(expect_error(ctx, "qclr1000", proj, "QCLR1000", ["netrt1.0 (Tier 0), not 'net472'"]))
 
     def mismatch():
         proj = write_project(ctx.errors / "Mismatch", "Mismatch",
@@ -1896,7 +1897,7 @@ def tier0_props(ctx, sdp=True):
 
 
 def tier0_project(ctx, name, source, props=None, framework=RT, items=(), text=None):
-    """A Tier 0 (netrt10) project in --work compiling tests/tier0/<source>/Program.cs (or text)."""
+    """A Tier 0 (netrt1.0) project in --work compiling tests/tier0/<source>/Program.cs (or text)."""
     text = text if text is not None else (TIER0_TESTS / source / "Program.cs").read_text(encoding="utf-8-sig")
     return write_project(ctx.plain / "Tier0" / name, name,
                          {**dict(OutputType="Exe", TargetFramework=framework), **(props or {})},
@@ -1962,13 +1963,13 @@ def debug_sections(path):
 
 
 def tier0_flags(proj, config="Debug"):
-    """obj/<config>/netrt10/qnx/flags.txt's lines (the native compile flags QClr.Native.targets records), or None."""
+    """obj/<config>/netrt1.0/qnx/flags.txt's lines (the native compile flags QClr.Native.targets records), or None."""
     return rsp_lines(proj.parent / "obj" / config / RT / "qnx" / "flags.txt")
 
 
 def check_tier0_pack(ctx, nupkg_path):
     """The package carries QClr.Native.targets, QClr.Rt.dll and QClr.Rt's native layer (byte-identical to
-    src/QClr.Rt/native) under Sdk/tools/QClr.Rt, and netrt10's reference layout (Sdk/ref/netrt10/..., byte-identical
+    src/QClr.Rt/native) under Sdk/tools/QClr.Rt, and netrt1.0's reference layout (Sdk/ref/netrt/..., byte-identical
     to src/QClr.Sdk's)."""
     problems = []
     with zipfile.ZipFile(nupkg_path) as z:
@@ -1981,8 +1982,8 @@ def check_tier0_pack(ctx, nupkg_path):
             problems.append(f"{TIER0_REF} missing from the package")
         elif z.read(TIER0_REF) != ref_source.read_bytes():
             problems.append(f"{TIER0_REF} differs from {ref_source}")
-        if extra := sorted(n for n in names if n.startswith("Sdk/ref/netrt10/") and n != TIER0_REF):
-            problems.append(f"netrt10's reference layout holds more than {TIER0_REF}: {extra}")
+        if extra := sorted(n for n in names if n.startswith("Sdk/ref/netrt/") and n != TIER0_REF):
+            problems.append(f"netrt1.0's reference layout holds more than {TIER0_REF}: {extra}")
         for src in sources:
             name = TIER0_IN_PACKAGE + "native/" + src.name
             if name not in names:
@@ -1996,9 +1997,9 @@ def check_tier0_pack(ctx, nupkg_path):
 
 
 def check_tier0_build(ctx):
-    """A native build of tests/tier0/Loop: no warnings; bin/Debug/netrt10/qnx/<arch>/T0Loop for x86_64 and aarch64,
-    each an ELF executable for its machine, and the IL assembly bin/Debug/netrt10/T0Loop.dll with no .exe in bin/
-    (netrt10 sets TargetExt .dll, so nothing there reads as a Windows program); QClr.Rt comes from the
+    """A native build of tests/tier0/Loop: no warnings; bin/Debug/netrt1.0/qnx/<arch>/T0Loop for x86_64 and aarch64,
+    each an ELF executable for its machine, and the IL assembly bin/Debug/netrt1.0/T0Loop.dll with no .exe in bin/
+    (netrt1.0 sets TargetExt .dll, so nothing there reads as a Windows program); QClr.Rt comes from the
     restored package (QClrRtDir under it, no ProjectReference)."""
     proj = tier0_project(ctx, "T0Loop", "Loop")
     ctx.tier0_loop = proj
@@ -2012,7 +2013,7 @@ def check_tier0_build(ctx):
     if not (il := proj.parent / "bin" / "Debug" / RT / f"{proj.stem}.dll").is_file():
         problems.append(f"no IL assembly at {il}")
     if exes := sorted(str(p) for p in (proj.parent / "bin").rglob("*.exe")):
-        problems.append(f"a netrt10 build left .exe files in bin/: {exes}")
+        problems.append(f"a netrt1.0 build left .exe files in bin/: {exes}")
     r = ctx.msbuild("tier0-rt-dir", proj, "-getProperty:QClrRtDir", "-getItem:ProjectReference",
                     "-getItem:UpToDateCheckInput", "-getItem:UpToDateCheckBuilt", *tier0_props(ctx))
     if r.rc:
@@ -2136,18 +2137,18 @@ def tier0_error(ctx, label, proj, code, texts, *extra, env=None):
     return [f"{code} without {t!r} in its message (log {r.log})" for t in texts if t not in r.out]
 
 
-QCLR1001_NATIVE = "QClrRuntime is native, but {tf} builds for {runtime}. A Tier 0 program targets netrt10"
+QCLR1001_NATIVE = "QClrRuntime is native, but {tf} builds for {runtime}. A Tier 0 program targets netrt1.0"
 
 
 def check_tier0_qclr1001(ctx):
-    """QClrRuntime native on netnano1.0: QCLR1001, pointing at netrt10."""
+    """QClrRuntime native on netnano1.0: QCLR1001, pointing at netrt1.0."""
     proj = tier0_project(ctx, "T0Nano", "Loop", dict(QClrRuntime="native"), framework=NANO)
     return tier0_error(ctx, "qclr1001", proj, "QCLR1001", [QCLR1001_NATIVE.format(tf=NANO, runtime="nanoclr")],
                        *tier0_props(ctx))
 
 
 def check_tier0_qclr1001_net(ctx):
-    """The old Tier 0 form, net10.0 with QClrRuntime native: QCLR1001, pointing at netrt10; nothing compiled."""
+    """The old Tier 0 form, net10.0 with QClrRuntime native: QCLR1001, pointing at netrt1.0; nothing compiled."""
     proj = tier0_project(ctx, "T0OldForm", "Loop", dict(QClrRuntime="native"), framework=NET)
     problems = tier0_error(ctx, "qclr1001-net", proj, "QCLR1001", [QCLR1001_NATIVE.format(tf=NET, runtime="mono")],
                            *tier0_props(ctx))
@@ -2204,7 +2205,7 @@ def check_tier0_qclr1041(ctx):
 
 
 def check_tier0_nu1202(ctx):
-    """A netrt10 program with a PackageReference to an ordinary .NET package (QClr.Test.UnixAsset, lib/net10.0, from the
+    """A netrt1.0 program with a PackageReference to an ordinary .NET package (QClr.Test.UnixAsset, lib/net10.0, from the
     local feed): restore refuses it with NU1202 alone; nothing compiled, no executable."""
     proj = tier0_project(ctx, "T0Package", "Loop", items=[("PackageReference", {"Include": UNIX_PKG, "Version": PKG_VERSION})])
     problems = tier0_error(ctx, "nu1202", proj, "NU1202", [f"{UNIX_PKG} {PKG_VERSION} {TIER0_NU12}"], *tier0_props(ctx))
@@ -2214,7 +2215,7 @@ def check_tier0_nu1202(ctx):
 
 
 def check_tier0_nu1201(ctx):
-    """A netrt10 program with a ProjectReference to a net10.0 class library: restore refuses it with NU1201 alone;
+    """A netrt1.0 program with a ProjectReference to a net10.0 class library: restore refuses it with NU1201 alone;
     nothing compiled."""
     net = write_project(ctx.plain / "Tier0" / "T0NetLib", "T0NetLib", dict(TargetFramework=NET, ImplicitUsings="disable"),
                         files={"Greeter.cs": LIB_CS}, sdk="Microsoft.NET.Sdk")
@@ -2226,9 +2227,9 @@ def check_tier0_nu1201(ctx):
 
 
 def check_tier0_qclr1065(ctx):
-    """A netrt10 program with a raw <Reference HintPath=...> to an ordinary .NET DLL (UnixAsset.dll, built for net10.0;
+    """A netrt1.0 program with a raw <Reference HintPath=...> to an ordinary .NET DLL (UnixAsset.dll, built for net10.0;
     NuGet never sees it): one QCLR1065 naming it and System.Runtime, before the compiler runs (no IL assembly, no
-    executable); obj/Debug/netrt10/qclr-references.rsp is check-references, then QClr.Rt.dll's and UnixAsset.dll's
+    executable); obj/Debug/netrt1.0/qclr-references.rsp is check-references, then QClr.Rt.dll's and UnixAsset.dll's
     paths, unlabelled."""
     dll = ctx.work / "unixasset" / "bin" / "Release" / NET / f"{UNIX_ASSEMBLY}.dll"
     if not dll.is_file():
@@ -2267,8 +2268,8 @@ def check_tier0_qclr1065(ctx):
 
 
 def check_tier0_library(ctx):
-    """A Tier 0 library (OutputType Library, netrt10) builds with no warnings and needs neither ILCompiler nor the SDP
-    (QClrIlc names a missing file; no QClrQnxSdp, QNX_HOST or QNX_TARGET): bin/Debug/netrt10/T0Lib.dll and no qnx/
+    """A Tier 0 library (OutputType Library, netrt1.0) builds with no warnings and needs neither ILCompiler nor the SDP
+    (QClrIlc names a missing file; no QClrQnxSdp, QNX_HOST or QNX_TARGET): bin/Debug/netrt1.0/T0Lib.dll and no qnx/
     folder. A program with a ProjectReference to it builds both executables; its qclr-references.rsp has the library as
     '<path>|project reference', and dotnet run's rsp an --executable line per architecture."""
     lib = write_project(ctx.plain / "Tier0" / "T0Lib", "T0Lib", dict(OutputType="Library", TargetFramework=RT), [],
@@ -2309,17 +2310,17 @@ def check_tier0_library(ctx):
 
 
 def check_tier0_defines(ctx):
-    """NETRT, NETRT10 and QCLR_TIER0 are defined for netrt10 and no nanoFramework or .NET symbol is (a library, so no
+    """NETRT, NETRT1_0 and QCLR_TIER0 are defined for netrt1.0 and no nanoFramework or .NET symbol is (a library, so no
     ilc or SDP is needed; #error fails the build otherwise). The symbols check covers their absence elsewhere."""
     lib = write_project(ctx.plain / "Tier0" / "T0Symbols", "T0Symbols", dict(OutputType="Library", TargetFramework=RT),
                         [], {"Symbols.cs": SYMBOLS_RT_CS})
     problems = []
-    ctx.build("tier0-defines", lib, *tier0_props(ctx)).built(problems, "the netrt10 symbols fixture")
+    ctx.build("tier0-defines", lib, *tier0_props(ctx)).built(problems, "the netrt1.0 symbols fixture")
     return problems
 
 
 def tier0_library(ctx, name, files, items=()):
-    """A netrt10 Library in --work/plain/Tier0/<name>."""
+    """A netrt1.0 Library in --work/plain/Tier0/<name>."""
     return write_project(ctx.plain / "Tier0" / name, name, dict(OutputType="Library", TargetFramework=RT),
                          [(None, list(items))] if items else [], files)
 
@@ -2380,7 +2381,7 @@ def check_tier0_guard_qclr1047(ctx):
 
 
 def check_tier0_guard_incremental(ctx):
-    """The reference check is incremental: a build writes obj/Debug/netrt10/qclr-references.ok, an unchanged rebuild
+    """The reference check is incremental: a build writes obj/Debug/netrt1.0/qclr-references.ok, an unchanged rebuild
     leaves its timestamp alone (the check didn't run), and with the stamp deleted the next build writes it again. A raw
     Reference to a .NET DLL older than the stamp, added after that, is still checked: QCLR1065."""
     lib = tier0_library(ctx, "T0GuardStamp", {"T0Lib.cs": T0_LIB_CS})
@@ -2436,14 +2437,14 @@ def check_tier0_guard_design_time(ctx):
 
 def pack_analyzers_only(ctx):
     """A package with only an analyzers/ folder (UnixAsset.dll's bytes as the analyzer file): restore accepts it for
-    any framework, netrt10 included."""
+    any framework, netrt1.0 included."""
     if not (ctx.feed / f"{ANALYZERS_PKG}.{PKG_VERSION}.nupkg").is_file():
         dll = ctx.work / "unixasset" / "bin" / "Release" / NET / f"{UNIX_ASSEMBLY}.dll"
         nupkg(ctx.feed, ANALYZERS_PKG, [], {"analyzers/dotnet/cs/QClr.Test.Analyzer.dll": dll})
 
 
 def check_tier0_qclr1066(ctx):
-    """A netrt10 library with a PackageReference that restore accepts (analyzers only): the build succeeds with exactly
+    """A netrt1.0 library with a PackageReference that restore accepts (analyzers only): the build succeeds with exactly
     one warning code, QCLR1066, naming the package and saying package assets are unused."""
     pack_analyzers_only(ctx)
     lib = tier0_library(ctx, "T0Analyzers", {"T0Lib.cs": T0_LIB_CS},
@@ -2531,12 +2532,12 @@ def target_tasks(out, target):
 
 
 def check_tier0_restore_log(ctx):
-    """Visual Studio restores apart from the build, and netrt10 skips the SDK's ResolvePackageAssets, so the build
-    reports the restore's errors itself (qclr-run restore-log). A netrt10 program with an ordinary PackageReference:
+    """Visual Studio restores apart from the build, and netrt1.0 skips the SDK's ResolvePackageAssets, so the build
+    reports the restore's errors itself (qclr-run restore-log). A netrt1.0 program with an ordinary PackageReference:
     -t:Restore fails with NU1202, then dotnet build --no-restore reports '<project> : error NU1202' and QCLR1068 and
     stops before compiling (no IL assembly or qnx/ output); -t:Clean then succeeds without either. A design-time
     ResolveAssemblyReferencesDesignTime reports NU1202 but not QCLR1068, and its -v:d log shows _QClrReportRestoreLog
-    running Exec (the control for the next part). A netrt10 library with no packages (no "logs" in its assets file)
+    running Exec (the control for the next part). A netrt1.0 library with no packages (no "logs" in its assets file)
     builds without starting restore-log: in its -v:d log _QClrReportRestoreLog runs no task. With VS 2022's
     MSBuild.exe (VS_MSBUILD), the same restore, build and clean behave alike; that part is left out, with a note, if
     it isn't installed."""
@@ -2559,7 +2560,7 @@ def check_tier0_restore_log(ctx):
         problems.append(f"output after the design-time build: {outputs}")
     lib = tier0_library(ctx, "T0RestoreClean", {"T0Lib.cs": T0_LIB_CS})
     r = ctx.build("tier0-restore-log-no-logs", lib, *tier0_props(ctx), verbosity="d")
-    if r.built(problems, "the netrt10 build without restore errors", warnings=False):
+    if r.built(problems, "the netrt1.0 build without restore errors", warnings=False):
         assets = lib.parent / "obj" / "project.assets.json"
         if not assets.is_file() or '"logs"' in assets.read_text(encoding="utf-8-sig"):
             problems.append(f"{assets} is missing or has a logs section after a clean restore")
@@ -2583,7 +2584,7 @@ def check_tier0_restore_log(ctx):
 
 
 def check_tier0_qclr1067(ctx):
-    """dotnet publish of a netrt10 program: QCLR1067 alone, pointing at the executable's folder and at dotnet run and
+    """dotnet publish of a netrt1.0 program: QCLR1067 alone, pointing at the executable's folder and at dotnet run and
     QClrDeploy; no publish folder with files."""
     proj = tier0_project(ctx, "T0Publish", "Loop")
     r = ctx.run("tier0-qclr1067", ["dotnet", "publish", str(proj), "-nologo", "-tl:off", "-nodeReuse:false", "-v:m",
@@ -2593,7 +2594,7 @@ def check_tier0_qclr1067(ctx):
     if r.errors != ["QCLR1067"]:
         return [f"error codes {r.errors}, expected [QCLR1067] (log {r.log})"]
     problems = [f"QCLR1067 without {t!r} (log {r.log})" for t in
-                ("dotnet publish doesn't apply to Tier 0 (netrt10)", "qnx/<arch>/T0Publish", "dotnet run or -t:QClrDeploy")
+                ("dotnet publish doesn't apply to Tier 0 (netrt1.0)", "qnx/<arch>/T0Publish", "dotnet run or -t:QClrDeploy")
                 if t not in r.out]
     if published := [str(p) for p in proj.parent.glob("bin/**/publish/*")]:
         problems.append(f"publish output despite QCLR1067: {published}")
@@ -2695,7 +2696,7 @@ def gdb_options_setup(ctx):
 
 
 def check_tier0_gdb_options(ctx):
-    """-t:QClrWriteNativeDebugOptions on tier0-build's Loop (task 0019): obj/Debug/netrt10/qclr-gdb.rsp is gdb-options
+    """-t:QClrWriteNativeDebugOptions on tier0-build's Loop (task 0019): obj/Debug/netrt1.0/qclr-gdb.rsp is gdb-options
     --runtime native --app-name T0Loop --target --targets-file, then --relay, --qnx-host, --qnx-target, --out,
     --source-root and an --executable per architecture; qclr-gdb.xml is LocalLaunchOptions for the target's aarch64
     executable (ExePath, TargetArchitecture arm64, MIDebuggerPath the relay, ntoaarch64-gdb in MIDebuggerArgs) whose

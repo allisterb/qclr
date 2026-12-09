@@ -1538,7 +1538,6 @@ public sealed class ProgramTests : IDisposable
     [InlineData("0", "qconn port 0 is not 1-65535")]
     [InlineData("65536", "qconn port 65536 is not 1-65535")]
     [InlineData("-5", "qconn port -5 is not 1-65535")]
-    [InlineData("eight", "qconn port 0 is not 1-65535")]
     public async Task TargetAdd_BadQconnPort_IsRefusedBeforeConnectingAndTheFileIsUnchanged(string port, string expected)
     {
         AddTarget("pi", isDefault: true);
@@ -1549,6 +1548,21 @@ public sealed class ProgramTests : IDisposable
 
         Assert.Equal(125, code);
         Assert.Equal($"qclr-run : error: target 'qemu': {expected}", error.Trim());
+        Assert.Equal("", output);
+        Assert.Equal(before, File.ReadAllBytes(targetsFile));
+    }
+
+    [Fact]
+    public async Task TargetAdd_QconnPortThatIsntANumber_NamesTheTextBeforeConnecting()
+    {
+        AddTarget("pi", isDefault: true);
+        var before = File.ReadAllBytes(targetsFile);
+
+        var (code, output, error) = await RunTool("target", "add", "qemu", "--host", "192.0.2.2", "--identity", temp.Combine("no-key"),
+                                                  "--known-hosts", temp.Combine("known_hosts"), "--qconn-port", "eight");
+
+        Assert.Equal(125, code);
+        Assert.Equal("qclr-run : error QCLR1043: --qconn-port 'eight' is not a port number", error.Trim());
         Assert.Equal("", output);
         Assert.Equal(before, File.ReadAllBytes(targetsFile));
     }

@@ -145,7 +145,7 @@ Checks, one "[RUN] check <section>/<name>: ok|FAIL ...|skipped ..." line each:
   tier0/     (task 0017; last, on the root hygiene/clean-all emptied) skipped without --sdp, or without ILCompiler
              10.0.15's ilc.exe in this user's NuGet cache. T0Ticker (inline here: "tick N" every 500 ms up to argument
              1, exit 42; "args" prints its other arguments in brackets) and T0Checks (tests/tier0/Checks) are built as
-             netrt10 (no QClrRuntime), with QClrIlc and QClrQnxSdp in the project. run (dotnet run -- 3: three ticks and
+             netrt1.0 (no QClrRuntime), with QClrIlc and QClrQnxSdp in the project. run (dotnet run -- 3: three ticks and
              exit 42; the app folder holds only the target architecture's executable, byte for byte, mode -rwx------,
              and the manifest; no runtime folder appears), args (MONO_ARGS verbatim), checks (Checks with no argument:
              42, its eager static constructor ran, no failed check), fail-fast (Checks divide: exit 67),
@@ -2211,7 +2211,7 @@ def kill_tier0(ctx):
 
 
 def check_tier0_runs(ctx):
-    """Builds T0Ticker and T0Checks (netrt10, with QClrIlc and QClrQnxSdp in the project), then dotnet runs:
+    """Builds T0Ticker and T0Checks (netrt1.0, with QClrIlc and QClrQnxSdp in the project), then dotnet runs:
     the ticker with an argument (3 ticks, exit 42; the app folder holds only the target's executable, mode 700, and its
     manifest; no runtime folder is uploaded), its "args" mode (MONO_ARGS come through verbatim), Checks with no argument
     (42, no failed check: its eager static constructor ran) and Checks "divide" (the fail-fast reason 67)."""

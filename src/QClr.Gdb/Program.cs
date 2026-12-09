@@ -52,6 +52,7 @@ public static partial class Program
             return Fail($"no GDB at '{gdb}': pass --gdb <path to nto<arch>-gdb.exe>");
         }
 
+        // QNX_HOST at least: the SDP's GDB refuses to start without it (and wants QNX_TARGET for the target's libraries)
         if ((qnxHost ?? Environment.GetEnvironmentVariable("QNX_HOST")) is null or "")
         {
             return Fail("GDB needs QNX_HOST and QNX_TARGET: pass --qnx-host <SDP>\\host\\win64\\x86_64 and --qnx-target <SDP>\\target\\qnx");

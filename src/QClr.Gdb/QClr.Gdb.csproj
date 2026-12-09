@@ -11,7 +11,7 @@
     <RootNamespace>QClr.Gdb</RootNamespace>
     <ImplicitUsings>disable</ImplicitUsings>
     <UseAppHost>true</UseAppHost>
-    <!-- LibraryImport's generated marshalling (GenerateConsoleCtrlEvent) -->
+    <!-- LibraryImport's generated marshalling, and the job object's limits passed by pointer -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 

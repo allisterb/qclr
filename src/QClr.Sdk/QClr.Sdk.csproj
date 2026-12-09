@@ -26,7 +26,7 @@
     <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
     <PackageId>QClr.Sdk</PackageId>
     <PackageType>MSBuildSdk</PackageType>
-    <Description>MSBuild project SDK for QCLR: C# programs for QNX on nanoCLR (netnano1.0) and Mono (net10.0), and Tier 0 native executables (netrt10).</Description>
+    <Description>MSBuild project SDK for QCLR: C# programs for QNX on nanoCLR (netnano1.0) and Mono (net10.0), and Tier 0 native executables (netrt1.0).</Description>
     <PackageTags>QCLR;QNX;nanoFramework;MSBuildSdk</PackageTags>
     <!-- QClr.Sdk is MIT; mustache-sharp, which MetadataProcessor uses, is the Unlicense (NOTICE.md) -->
     <PackageLicenseExpression>MIT AND Unlicense</PackageLicenseExpression>

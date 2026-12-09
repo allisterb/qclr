@@ -9,7 +9,7 @@ using System.Text.Json;
 /// <summary>
 /// The errors and warnings NuGet's restore recorded in a project's <c>project.assets.json</c> (its <c>logs</c>), for
 /// <c>qclr-run restore-log</c> (task 0017). The SDK replays them during a build from ResolvePackageAssets, which a Tier 0
-/// (netrt10) build skips; Visual Studio restores apart from the build, so without this its build reported none (an
+/// (netrt1.0) build skips; Visual Studio restores apart from the build, so without this its build reported none (an
 /// incompatible package, NU1202, built with only QCLR1066).
 /// </summary>
 public static class RestoreLog

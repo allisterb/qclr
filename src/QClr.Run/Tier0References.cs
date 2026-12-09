@@ -74,6 +74,6 @@ public static class Tier0References
     /// <summary>Tier 0's system module: the one assembly that may reference nothing.</summary>
     public const string SystemModule = "QClr.Rt";
 
-    private const string Rule = "A Tier 0 (netrt10) program can use only QClr.Rt and libraries built on it";
+    private const string Rule = "A Tier 0 (netrt1.0) program can use only QClr.Rt and libraries built on it";
     #endregion
 }

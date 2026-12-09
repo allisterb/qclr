@@ -1,13 +1,13 @@
 <Project>
-  <!-- A Tier 0 program (netrt10, task 0017): C# compiled ahead of time against QClr.Rt into a static QNX executable,
-       one per architecture (bin/<config>/netrt10/qnx/<arch>/App). dotnet run builds it, deploys the target's
+  <!-- A Tier 0 program (netrt1.0, task 0017): C# compiled ahead of time against QClr.Rt into a static QNX executable,
+       one per architecture (bin/<config>/netrt1.0/qnx/<arch>/App). dotnet run builds it, deploys the target's
        executable and runs it there (a qclr-run target is needed: see ..\README.md).
        QClr.Sdk is imported by path, as inside the QCLR repository; elsewhere this would be Sdk="QClr.Sdk/x.y.z". -->
   <Import Project="..\..\..\..\src\QClr.Sdk\Sdk\Sdk.props" />
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>netrt10</TargetFramework>
+    <TargetFramework>netrt1.0</TargetFramework>
     <RootNamespace>Tier0Sample</RootNamespace>
     <!-- the QNX SDP whose qcc links the executable; or set QNX_HOST and QNX_TARGET -->
     <QClrQnxSdp Condition="'$(QClrQnxSdp)' == '' and '$(QNX_HOST)' == ''">D:\qnx800</QClrQnxSdp>
@@ -18,7 +18,7 @@
   </ItemGroup>
 
   <!-- To see what Tier 0 refuses, uncomment one at a time:
-       an ordinary NuGet package: NU1202 at restore (not compatible with netrt10)
+       an ordinary NuGet package: NU1202 at restore (not compatible with netrt1.0)
          <ItemGroup><PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.3" /></ItemGroup>
        a plain .NET DLL, which NuGet never sees: QCLR1065 before compiling (point HintPath at any .NET DLL you have)
          <ItemGroup><Reference Include="Microsoft.Extensions.Logging.Abstractions" HintPath="$(UserProfile)\.nuget\packages\microsoft.extensions.logging.abstractions\8.0.3\lib\net8.0\Microsoft.Extensions.Logging.Abstractions.dll" /></ItemGroup>

@@ -129,6 +129,8 @@
     <QClrGdbDir>$(MSBuildProjectDirectory)\obj\$(Configuration)\gdb\</QClrGdbDir>
   </PropertyGroup>
   <Target Name="QClrPublishGdbRelay" AfterTargets="GetVsixSourceItems">
+    <!-- a fresh folder, so a file an older build left isn't packed -->
+    <RemoveDir Directories="$(QClrGdbDir)" />
     <Exec Command="dotnet publish &quot;$(MSBuildProjectDirectory)\..\QClr.Gdb\QClr.Gdb.csproj&quot; -c Release -o &quot;$(QClrGdbDir.TrimEnd('\'))&quot; -nologo -p:RestoreLockedMode=true -p:SatelliteResourceLanguages=en" />
     <ItemGroup>
       <_QClrGdbFile Include="$(QClrGdbDir)**\*" Exclude="$(QClrGdbDir)**\*.pdb;$(QClrGdbDir)**\*.xml" />

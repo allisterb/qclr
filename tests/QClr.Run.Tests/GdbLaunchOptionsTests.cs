@@ -13,7 +13,7 @@ public sealed class GdbLaunchOptionsTests
 {
     private const string Session = "0123456789abcdef0123456789abcdef";
 
-    private const string Exe = @"C:\src\Loop\bin\Debug\netrt10\qnx\x86_64\Loop";
+    private const string Exe = @"C:\src\Loop\bin\Debug\netrt1.0\qnx\x86_64\Loop";
 
     private const string QnxHost = @"C:\qnx800\host\win64\x86_64";
 
@@ -71,7 +71,7 @@ public sealed class GdbLaunchOptionsTests
     public void Build_MiDebuggerArgs_QuotesOnlyTheValuesThatNeedIt()
     {
         var request = Request(arch: "aarch64", qnxHost: @"C:\Program Files\qnx 800\host\win64\x86_64\", qnxTarget: @"C:\qnx800\target\qnx",
-                              executable: @"C:\src\Loop\bin\Debug\netrt10\qnx\aarch64\Loop");
+                              executable: @"C:\src\Loop\bin\Debug\netrt1.0\qnx\aarch64\Loop");
 
         Assert.Equal("--gdb \"C:\\Program Files\\qnx 800\\host\\win64\\x86_64\\usr\\bin\\ntoaarch64-gdb.exe\" " +
                      "--qnx-host \"C:\\Program Files\\qnx 800\\host\\win64\\x86_64\\\\\" --qnx-target C:\\qnx800\\target\\qnx -nx",
@@ -98,9 +98,9 @@ public sealed class GdbLaunchOptionsTests
     [Fact]
     public void Build_NoArguments_RunsTheseCommandsInOrder() =>
         Assert.Equal([
-            "-file-exec-and-symbols \"C:/src/Loop/bin/Debug/netrt10/qnx/x86_64/Loop\"",
+            "-file-exec-and-symbols \"C:/src/Loop/bin/Debug/netrt1.0/qnx/x86_64/Loop\"",
             "-target-select qnx 192.168.8.202:8000",
-            "-interpreter-exec console \"upload \\\"C:/src/Loop/bin/Debug/netrt10/qnx/x86_64/Loop\\\" /tmp/qclr-debug-0123456789abcdef0123456789abcdef-Loop\"",
+            "-interpreter-exec console \"upload \\\"C:/src/Loop/bin/Debug/netrt1.0/qnx/x86_64/Loop\\\" /tmp/qclr-debug-0123456789abcdef0123456789abcdef-Loop\"",
             "-interpreter-exec console \"set nto-executable /tmp/qclr-debug-0123456789abcdef0123456789abcdef-Loop\"",
             "-interpreter-exec console \"set nto-cwd /tmp\"",
             "-break-insert -t main",

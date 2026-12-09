@@ -15,7 +15,7 @@ namespace QClr.Vsix
     /// "Debug on QNX" (task 0015): writes the launch configuration for the startup project to a file and starts it with
     /// DebugAdapterHost.Launch under the qclr-debug engine that QClrDebugAdapter.pkgdef registers. The adapter then builds,
     /// deploys and starts the app with dotnet run, as it does for VS Code. Start Debugging (F5) does the same when the
-    /// sole startup project uses QClr.Sdk and nothing is being debugged. A Tier 0 (netrt10) project goes to
+    /// sole startup project uses QClr.Sdk and nothing is being debugged. A Tier 0 (netrt1.0) project goes to
     /// <see cref="Tier0Debug"/> instead.
     /// </summary>
     internal static class DebugOnQnxCommand
@@ -67,7 +67,7 @@ namespace QClr.Vsix
                         await Tier0Debug.LaunchAsync(package, project, configuration, profile);
                         return;
                     case Tier0Project.NeedsFramework:
-                        throw new InvalidOperationException($"{Path.GetFileName(project)} targets netrt10 among other frameworks: choose one with \"framework\" in its QClr launch profile (Properties\\launchSettings.json).");
+                        throw new InvalidOperationException($"{Path.GetFileName(project)} targets netrt1.0 among other frameworks: choose one with \"framework\" in its QClr launch profile (Properties\\launchSettings.json).");
                 }
                 var json = LaunchConfiguration.For(project, configuration, settingsText);
 
@@ -79,7 +79,8 @@ namespace QClr.Vsix
                 object? none = null;
                 dte.Commands.Raise(HostCommandSet, HostLaunchCommandId, ref arguments, ref none);
             }
-            catch (Exception e) when (!ErrorHandler.IsCriticalException(e))
+            // closing VS mid-build cancels: no message box then
+            catch (Exception e) when (!ErrorHandler.IsCriticalException(e) && !(e is OperationCanceledException && package.DisposalToken.IsCancellationRequested))
             {
                 VsShellUtilities.ShowMessageBox(package, e.Message, "Debug on QNX", OLEMSGICON.OLEMSGICON_WARNING,
                                                 OLEMSGBUTTON.OLEMSGBUTTON_OK, OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_FIRST);

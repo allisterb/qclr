@@ -1,6 +1,6 @@
 {
   "version": 1,
   "dependencies": {
-    "netrt10,Version=v0.0": {}
+    "netrt,Version=v1.0": {}
   }
 }

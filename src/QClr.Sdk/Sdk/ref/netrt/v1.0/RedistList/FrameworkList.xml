@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- QClr.Sdk: an empty reference-assembly layout for netrt1.0 (Tier 0, task 0017; TargetFrameworkRootPath), so MSBuild's
+     GetReferenceAssemblyPaths finds the framework. Its one reference, QClr.Rt, comes from the SDK. The folders are the
+     identifier and version the SDK states netrt1.0 as (netrt, v1.0), which restore takes too. -->
+<FileList Name="QCLR Tier 0 (netrt1.0)" TargetFrameworkDirectory="" />

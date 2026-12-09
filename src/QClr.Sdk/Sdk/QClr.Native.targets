@@ -1,9 +1,9 @@
 <Project>
-  <!-- QClr.Sdk, Tier 0 (netrt10; task 0017): the program compiles against QClr.Rt alone, then for
+  <!-- QClr.Sdk, Tier 0 (netrt1.0; task 0017): the program compiles against QClr.Rt alone, then for
        each architecture ILCompiler (the vetted runtime.win-x64.Microsoft.DotNet.ILCompiler host package) compiles it,
        with QClr.Rt as the system module, into an object, and the QNX SDP's qcc links that with QClr.Rt's native layer
-       into a static executable: bin/<config>/netrt10/qnx/<arch>/<name>. dotnet run deploys the target's and runs it.
-       netrt10 is a framework of its own, so NuGet refuses ordinary .NET packages (NU1202) and net10.0 projects
+       into a static executable: bin/<config>/netrt1.0/qnx/<arch>/<name>. dotnet run deploys the target's and runs it.
+       netrt1.0 is a framework of its own, so NuGet refuses ordinary .NET packages (NU1202) and net10.0 projects
        (NU1201) at restore.
 
        Properties a project may set:
@@ -72,18 +72,18 @@
     <UpToDateCheckInput Include="@(_QClrRtNativeSource);$(QClrIlc)" />
   </ItemGroup>
 
-  <!-- Replaces Microsoft.NET.Sdk's (a later definition wins): its CheckForTargetInAssetsFile looks netrt10 up in the
-       restore output by parsing the short name, which NuGet can't map back to netrt10's entry (NETSDK1005). Restore
+  <!-- Replaces Microsoft.NET.Sdk's (a later definition wins): its CheckForTargetInAssetsFile looks netrt1.0 up in the
+       restore output by parsing the short name, which NuGet can't map back to netrt1.0's entry (NETSDK1005). Restore
        has already checked the packages; Tier 0 takes none (SkipResolvePackageAssets, Sdk.targets). -->
   <Target Name="RunResolvePackageDependencies" />
 
   <!-- Replaces Microsoft.NET.Sdk's, which takes transitive project references from the restore output
-       (ResolvePackageAssets, skipped for netrt10): App -> LibA -> LibB would otherwise compile without LibB. Each Tier 0
+       (ResolvePackageAssets, skipped for netrt1.0): App -> LibA -> LibB would otherwise compile without LibB. Each Tier 0
        project answers _QClrTier0ProjectClosure with its project references and theirs; QClr.Rt, which doesn't import
        QClr.Sdk, has no such target and is skipped (it references nothing). -->
   <Target Name="IncludeTransitiveProjectReferences" Condition="'$(DisableTransitiveProjectReferences)' != 'true' and '@(ProjectReference)' != ''">
     <MSBuild Projects="@(ProjectReference)" Targets="_QClrTier0ProjectClosure" SkipNonexistentTargets="true"
-             Properties="TargetFramework=netrt10" BuildInParallel="$(BuildInParallel)">
+             Properties="TargetFramework=netrt1.0" BuildInParallel="$(BuildInParallel)">
       <Output TaskParameter="TargetOutputs" ItemName="_QClrTransitiveReference" />
     </MSBuild>
     <ItemGroup>
@@ -94,7 +94,7 @@
 
   <Target Name="_QClrTier0ProjectClosure" Returns="@(_QClrProjectClosure)">
     <MSBuild Projects="@(ProjectReference)" Targets="_QClrTier0ProjectClosure" SkipNonexistentTargets="true"
-             Properties="TargetFramework=netrt10" Condition="'@(ProjectReference)' != ''">
+             Properties="TargetFramework=netrt1.0" Condition="'@(ProjectReference)' != ''">
       <Output TaskParameter="TargetOutputs" ItemName="_QClrProjectClosureInner" />
     </MSBuild>
     <ItemGroup>
@@ -112,13 +112,13 @@
            Text="No QNX SDP: set QClrQnxSdp to the SDP's root (its host\win64\x86_64\usr\bin\qcc.exe is used), or set QNX_HOST and QNX_TARGET." />
     <Error Condition="'$(OutputType)' == 'Exe' and !Exists('$(QClrRtDir)native\qclr_rt.c')" Code="QCLR1060" Text="QClr.Rt's native layer isn't at '$(QClrRtDir)native' (set QClrRtDir)." />
     <!-- restore refuses packages with a lib folder for another framework (NU1202); one it accepts (analyzers only, or
-         lib/netrt10) still contributes nothing, since Tier 0 reads no package assets -->
+         lib/netrt1.0) still contributes nothing, since Tier 0 reads no package assets -->
     <Warning Condition="'@(PackageReference)' != ''" Code="QCLR1066"
-             Text="Tier 0 (netrt10) uses no package assets, so @(PackageReference->'%(Identity)', ', ') add nothing to the build (analyzers included). Reference Tier 0 libraries as projects." />
+             Text="Tier 0 (netrt1.0) uses no package assets, so @(PackageReference->'%(Identity)', ', ') add nothing to the build (analyzers included). Reference Tier 0 libraries as projects." />
   </Target>
 
   <!-- NuGet's restore errors and warnings (NU1202 for an ordinary package, NU1201 for a net10.0 project): the SDK
-       replays them from the assets file in ResolvePackageAssets, which netrt10 skips, and stops the build. dotnet build
+       replays them from the assets file in ResolvePackageAssets, which netrt1.0 skips, and stops the build. dotnet build
        stops on a failed restore and prints them itself; Visual Studio restores apart from the build (its NuGet may also
        list them), and its build reported none. qclr-run prints them as MSBuild lines, which Exec logs with their codes;
        only when the file records any (NuGet writes "logs" only then), so a clean build starts no process. Early, as
@@ -138,7 +138,7 @@
     </Exec>
     <!-- an error Exec only logs doesn't stop the build: this one does, before references, csc, ilc and qcc -->
     <Error Condition="'$(_QClrRestoreLogExit)' == '1' and '$(DesignTimeBuild)' != 'true'" Code="QCLR1068"
-           Text="NuGet's restore failed (errors above): Tier 0 (netrt10) takes no ordinary .NET packages or projects. Remove them and restore again." />
+           Text="NuGet's restore failed (errors above): Tier 0 (netrt1.0) takes no ordinary .NET packages or projects. Remove them and restore again." />
     <Error Condition="'$(_QClrRestoreLogExit)' != '' and '$(_QClrRestoreLogExit)' != '0' and '$(_QClrRestoreLogExit)' != '1'" Code="QCLR1047"
            Text="qclr-run at '$(QClrRunTool)' failed reading the restore log (exit $(_QClrRestoreLogExit)); inside the QCLR repository, rebuild src/QClr.Run." />
   </Target>
@@ -146,7 +146,7 @@
   <!-- dotnet publish would copy the IL assembly and QClr.Rt.dll, which run nowhere -->
   <Target Name="_QClrRefusePublish" BeforeTargets="PrepareForPublish" Condition="'$(TargetFramework)' != ''">
     <Error Code="QCLR1067"
-           Text="dotnet publish doesn't apply to Tier 0 (netrt10): the program is bin/$(Configuration)/$(TargetFramework)/qnx/&lt;arch&gt;/$(TargetName). Deploy it with dotnet run or -t:QClrDeploy." />
+           Text="dotnet publish doesn't apply to Tier 0 (netrt1.0): the program is bin/$(Configuration)/$(TargetFramework)/qnx/&lt;arch&gt;/$(TargetName). Deploy it with dotnet run or -t:QClrDeploy." />
   </Target>
 
   <!-- Every compile reference must be Tier 0's: QClr.Rt, or a library whose own references stay inside this set. A
@@ -293,10 +293,11 @@
   <!-- dotnet build -t:QClrWriteNativeDebugOptions (task 0019): builds, then writes VS's MIEngine launch options for the
        target's architecture to obj/.../qclr-gdb.xml (qclr-run gdb-options), for Debug.MIDebugLaunch or the QCLR
        extension's F5. MIEngine starts qclr-gdb (QClrGdbRelay), which starts the SDP's GDB, which reaches the target's
-       qconn (its qconnPort in the targets file, default 8000). Returns the options file, with metadata ResponseFile,
-       RunTool and Dotnet; the program gets no arguments, so for some, run Dotnet exec RunTool with that response file,
-       then options that replace its own (another out file, say), then the arguments after a double dash. A failure
-       returns nothing (with qclr-run's error logged). QClr.Rt's native layer is compiled from a copy in obj\, so a
+       qconn (its qconnPort in the targets file, default 8000). QClrDebugArgumentsFile gives the program's arguments.
+       Returns the options file, with metadata ResponseFile, RunTool and Dotnet: Dotnet exec RunTool with that
+       response file, then options replacing its own, then arguments after a double dash, writes another options file
+       for this build (the response file names this build's arguments file, which the QCLR extension deletes after
+       its build). A failure returns nothing (with qclr-run's error logged). QClr.Rt's native layer is compiled from a copy in obj\, so a
        source map sends its breakpoints there. -->
   <PropertyGroup>
     <QClrGdbRelay Condition="'$(QClrGdbRelay)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)src\QClr.Gdb\bin\Debug\net10.0\qclr-gdb.exe</QClrGdbRelay>

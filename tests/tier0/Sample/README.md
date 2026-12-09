@@ -1,6 +1,6 @@
-# Tier 0 sample (netrt10)
+# Tier 0 sample (netrt1.0)
 
-A Tier 0 program and a Tier 0 library (task 0017), for trying the `netrt10` target framework in Visual Studio and VS
+A Tier 0 program and a Tier 0 library (task 0017), for trying the `netrt1.0` target framework in Visual Studio and VS
 Code. `App` runs a 1 kHz loop at `SCHED_FIFO` priority 50, pinned to CPU 0, and prints its wake-up lateness, using
 `LatencyHistogram` from `Lib`. Both import QClr.Sdk by path from `src/QClr.Sdk`.
 
@@ -14,7 +14,7 @@ Code. `App` runs a 1 kHz loop at `SCHED_FIFO` priority 50, pinned to CPU 0, and 
 dotnet build tests/tier0/Sample/Tier0Sample.sln
 ```
 
-The executables are `App/bin/Debug/netrt10/qnx/x86_64/App` and `…/aarch64/App`.
+The executables are `App/bin/Debug/netrt1.0/qnx/x86_64/App` and `…/aarch64/App`.
 
 `dotnet run` needs a qclr-run target. If you have none yet, add the QEMU guest (or the Pi, `192.168.8.127`):
 
@@ -52,7 +52,7 @@ content:
             "type": "qnx-gdb",
             "request": "launch",
             "preLaunchTask": "build Tier 0 sample",
-            "program": "${workspaceFolder}/App/bin/Debug/netrt10/qnx/x86_64/App",
+            "program": "${workspaceFolder}/App/bin/Debug/netrt1.0/qnx/x86_64/App",
             "upload": true,
             "remotePath": "/tmp/qclr-tier0-App",
             "args": ["2000"],
@@ -138,7 +138,7 @@ or a null dereference stops first at the C# line as SIGFPE or SIGSEGV.
 |---|---|
 | Open `Tier0Sample.sln` in VS 2022, or the `Sample` folder in VS Code | Loads; IntelliSense knows `QClr.Rt.Qnx` and `LatencyHistogram`. What does the IDE show for the unknown framework? |
 | Build in the IDE | Both executables built; a list of static constructors only if a type can't be pre-initialized |
-| Manage NuGet Packages on App, or uncomment the `PackageReference` in `App.csproj` | NU1202: not compatible with netrt10 |
+| Manage NuGet Packages on App, or uncomment the `PackageReference` in `App.csproj` | NU1202: not compatible with netrt1.0 |
 | Uncomment the `Reference` in `App.csproj` | QCLR1065, before compiling |
 | In `Program.cs`, store a `new object()` in a static field | QCLR1063 at link time (Tier 0 has no heap) |
 | `string s = "a" + samples;` | A compiler error: QClr.Rt has no `String.Concat` |

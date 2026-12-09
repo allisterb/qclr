@@ -324,7 +324,8 @@ public static class Program
                                 a.Option("--arch") ?? "x86_64", a.Option("--root") ?? TargetStore.DefaultRoot,
                                 a.Flag("--default") || store.Targets.Count == 0 || store.Find(name)?.IsDefault == true,
                                 // a replaced target keeps its qconn port unless one is given
-                                a.Option("--qconn-port") is { } qconn ? (int.TryParse(qconn, out var q) ? q : 0)
+                                a.Option("--qconn-port") is { } qconn
+                                    ? (int.TryParse(qconn, out var q) ? q : throw new ToolException($"--qconn-port '{qconn}' is not a port number", "QCLR1043"))
                                 : (store.Find(name)?.QconnPort ?? QClr.Run.Target.DefaultQconnPort)).Validated();
         var knownHosts = KnownHosts.Load(target.KnownHostsFile);
         foreach (var w in knownHosts.Warnings) log($"warning: {target.KnownHostsFile} {w}");

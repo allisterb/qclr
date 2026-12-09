@@ -26,17 +26,17 @@ public sealed class Tier0LaunchTests
     // Classify
 
     [Theory]
-    [InlineData("<TargetFramework>netrt10</TargetFramework>")]
-    [InlineData("<TargetFramework Condition=\"'$(Configuration)' == 'Debug'\">netrt10</TargetFramework>")]
-    [InlineData("<TargetFramework >netrt10</TargetFramework>")]
-    [InlineData("<TARGETFRAMEWORK>NETRT10</TARGETFRAMEWORK>")]
-    [InlineData("<targetframework>NetRt10</targetframework>")]
-    [InlineData("<TargetFramework>  netrt10 \r\n    </TargetFramework>")]
-    [InlineData("<TargetFrameworks>netrt10</TargetFrameworks>")]
-    [InlineData("<TargetFrameworks>netrt10;netrt10</TargetFrameworks>")]
-    [InlineData("<TargetFrameworks>netrt10;NETRT10</TargetFrameworks>")]
-    [InlineData("<TargetFrameworks>netrt10;</TargetFrameworks>")]
-    [InlineData("<TargetFrameworks> ; netrt10 ; </TargetFrameworks>")]
+    [InlineData("<TargetFramework>netrt1.0</TargetFramework>")]
+    [InlineData("<TargetFramework Condition=\"'$(Configuration)' == 'Debug'\">netrt1.0</TargetFramework>")]
+    [InlineData("<TargetFramework >netrt1.0</TargetFramework>")]
+    [InlineData("<TARGETFRAMEWORK>NETRT1.0</TARGETFRAMEWORK>")]
+    [InlineData("<targetframework>NetRt1.0</targetframework>")]
+    [InlineData("<TargetFramework>  netrt1.0 \r\n    </TargetFramework>")]
+    [InlineData("<TargetFrameworks>netrt1.0</TargetFrameworks>")]
+    [InlineData("<TargetFrameworks>netrt1.0;netrt1.0</TargetFrameworks>")]
+    [InlineData("<TargetFrameworks>netrt1.0;NETRT1.0</TargetFrameworks>")]
+    [InlineData("<TargetFrameworks>netrt1.0;</TargetFrameworks>")]
+    [InlineData("<TargetFrameworks> ; netrt1.0 ; </TargetFrameworks>")]
     public void Classify_OnlyNetrt10_IsYes(string properties) =>
         Assert.Equal(Tier0Project.Yes, Tier0Launch.Classify(Project(properties), null));
 
@@ -44,71 +44,74 @@ public sealed class Tier0LaunchTests
     [InlineData("<TargetFramework>net10.0</TargetFramework>")]
     [InlineData("<TargetFramework>netnano1.0</TargetFramework>")]
     [InlineData("<TargetFramework>netrt100</TargetFramework>")]
+    // the moniker before 2026-12-09: the SDK no longer maps it
+    [InlineData("<TargetFramework>netrt10</TargetFramework>")]
+    [InlineData("<TargetFramework>netrt1.00</TargetFramework>")]
     [InlineData("<TargetFramework>netrt1</TargetFramework>")]
     [InlineData("<TargetFrameworks>net10.0;netnano1.0</TargetFrameworks>")]
-    [InlineData("<TargetFrameworkVersion>netrt10</TargetFrameworkVersion>")]
-    [InlineData("<TargetFrameworkIdentifier>netrt10</TargetFrameworkIdentifier>")]
+    [InlineData("<TargetFrameworkVersion>netrt1.0</TargetFrameworkVersion>")]
+    [InlineData("<TargetFrameworkIdentifier>netrt1.0</TargetFrameworkIdentifier>")]
     [InlineData("<TargetFramework />")]
-    [InlineData("<RootNamespace>netrt10</RootNamespace>")]
+    [InlineData("<RootNamespace>netrt1.0</RootNamespace>")]
     [InlineData("")]
     public void Classify_NoNetrt10_IsNo(string properties) =>
         Assert.Equal(Tier0Project.No, Tier0Launch.Classify(Project(properties), null));
 
     [Theory]
-    [InlineData("<!-- <TargetFramework>netrt10</TargetFramework> --><TargetFramework>net10.0</TargetFramework>")]
-    [InlineData("<!--\n  <TargetFramework>netrt10</TargetFramework>\n--><TargetFramework>net10.0</TargetFramework>")]
-    [InlineData("<!-- a --><TargetFramework>net10.0</TargetFramework><!-- <TargetFramework>netrt10</TargetFramework> -->")]
+    [InlineData("<!-- <TargetFramework>netrt1.0</TargetFramework> --><TargetFramework>net10.0</TargetFramework>")]
+    [InlineData("<!--\n  <TargetFramework>netrt1.0</TargetFramework>\n--><TargetFramework>net10.0</TargetFramework>")]
+    [InlineData("<!-- a --><TargetFramework>net10.0</TargetFramework><!-- <TargetFramework>netrt1.0</TargetFramework> -->")]
     public void Classify_CommentedOutNetrt10_IsIgnored(string properties) =>
         Assert.Equal(Tier0Project.No, Tier0Launch.Classify(Project(properties), null));
 
     [Fact]
     public void Classify_CommentedOutOtherFramework_LeavesNetrt10Alone() =>
-        Assert.Equal(Tier0Project.Yes, Tier0Launch.Classify(Project("<!-- <TargetFrameworks>netrt10;net10.0</TargetFrameworks> --><TargetFramework>netrt10</TargetFramework>"), null));
+        Assert.Equal(Tier0Project.Yes, Tier0Launch.Classify(Project("<!-- <TargetFrameworks>netrt1.0;net10.0</TargetFrameworks> --><TargetFramework>netrt1.0</TargetFramework>"), null));
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
     public void Classify_MultiTargetedWithNoFramework_NeedsFramework(string? framework) =>
-        Assert.Equal(Tier0Project.NeedsFramework, Tier0Launch.Classify(Project("<TargetFrameworks>netrt10;netnano1.0</TargetFrameworks>"), framework));
+        Assert.Equal(Tier0Project.NeedsFramework, Tier0Launch.Classify(Project("<TargetFrameworks>netrt1.0;netnano1.0</TargetFrameworks>"), framework));
 
     [Theory]
-    [InlineData("netrt10")]
-    [InlineData("NETRT10")]
+    [InlineData("netrt1.0")]
+    [InlineData("NETRT1.0")]
     public void Classify_MultiTargetedWithNetrt10Chosen_IsYes(string framework) =>
-        Assert.Equal(Tier0Project.Yes, Tier0Launch.Classify(Project("<TargetFrameworks>netrt10;netnano1.0</TargetFrameworks>"), framework));
+        Assert.Equal(Tier0Project.Yes, Tier0Launch.Classify(Project("<TargetFrameworks>netrt1.0;netnano1.0</TargetFrameworks>"), framework));
 
     [Theory]
     [InlineData("netnano1.0")]
     [InlineData("net10.0")]
     public void Classify_MultiTargetedWithAnotherFrameworkChosen_IsNo(string framework) =>
-        Assert.Equal(Tier0Project.No, Tier0Launch.Classify(Project("<TargetFrameworks>netrt10;netnano1.0</TargetFrameworks>"), framework));
+        Assert.Equal(Tier0Project.No, Tier0Launch.Classify(Project("<TargetFrameworks>netrt1.0;netnano1.0</TargetFrameworks>"), framework));
 
     [Theory]
-    [InlineData("netrt10")]
+    [InlineData("netrt1.0")]
     [InlineData("net10.0")]
     public void Classify_FrameworkGivenButNoNetrt10InTheProject_IsNo(string framework) =>
         Assert.Equal(Tier0Project.No, Tier0Launch.Classify(Project("<TargetFramework>net10.0</TargetFramework>"), framework));
 
     [Fact]
     public void Classify_SingleNetrt10WithNetrt10Chosen_IsYes() =>
-        Assert.Equal(Tier0Project.Yes, Tier0Launch.Classify(Project("<TargetFramework>netrt10</TargetFramework>"), "netrt10"));
+        Assert.Equal(Tier0Project.Yes, Tier0Launch.Classify(Project("<TargetFramework>netrt1.0</TargetFramework>"), "netrt1.0"));
 
     [Fact]
     public void Classify_ConditionalTargetFrameworkPair_NeedsFramework() =>
         Assert.Equal(Tier0Project.NeedsFramework,
-                     Tier0Launch.Classify(Project("<TargetFramework Condition=\"'$(Rt)' == 'true'\">netrt10</TargetFramework>" +
+                     Tier0Launch.Classify(Project("<TargetFramework Condition=\"'$(Rt)' == 'true'\">netrt1.0</TargetFramework>" +
                                                   "<TargetFramework Condition=\"'$(Rt)' != 'true'\">net10.0</TargetFramework>"), null));
 
     [Fact]
     public void Classify_ConditionalTargetFrameworkPairWithNetrt10Chosen_IsYes() =>
         Assert.Equal(Tier0Project.Yes,
-                     Tier0Launch.Classify(Project("<TargetFramework Condition=\"'$(Rt)' == 'true'\">netrt10</TargetFramework>" +
-                                                  "<TargetFramework Condition=\"'$(Rt)' != 'true'\">net10.0</TargetFramework>"), "netrt10"));
+                     Tier0Launch.Classify(Project("<TargetFramework Condition=\"'$(Rt)' == 'true'\">netrt1.0</TargetFramework>" +
+                                                  "<TargetFramework Condition=\"'$(Rt)' != 'true'\">net10.0</TargetFramework>"), "netrt1.0"));
 
     [Fact]
     public void Classify_FrameworksAcrossPropertyGroups_AreCombined() =>
         Assert.Equal(Tier0Project.NeedsFramework,
-                     Tier0Launch.Classify(Project("<TargetFramework>netrt10</TargetFramework></PropertyGroup><PropertyGroup><TargetFrameworks>netrt10;net10.0</TargetFrameworks>"), null));
+                     Tier0Launch.Classify(Project("<TargetFramework>netrt1.0</TargetFramework></PropertyGroup><PropertyGroup><TargetFrameworks>netrt1.0;net10.0</TargetFrameworks>"), null));
 
     // ImportsQClrSdk
 
@@ -295,10 +298,10 @@ public sealed class Tier0LaunchTests
     [
         "  Determining projects to restore...",
         "  All projects are up-to-date for restore.",
-        @"  App -> C:\a b\bin\Debug\netrt10\App.dll",
-        @"  [qclr-run] gdb options: C:\a b\obj\Debug\netrt10\qclr-gdb.xml (target qemu, qconn 192.168.8.202:8000, x86_64)",
+        @"  App -> C:\a b\bin\Debug\netrt1.0\App.dll",
+        @"  [qclr-run] gdb options: C:\a b\obj\Debug\netrt1.0\qclr-gdb.xml (target qemu, qconn 192.168.8.202:8000, x86_64)",
         "  [qclr-run] remote program: " + Remote,
-        @"  [qclr-run] in VS's Command Window: Debug.MIDebugLaunch /Executable:""C:\a b\bin\Debug\netrt10\qnx\x86_64\App"" /OptionsFile:""C:\a b\obj\Debug\netrt10\qclr-gdb.xml""",
+        @"  [qclr-run] in VS's Command Window: Debug.MIDebugLaunch /Executable:""C:\a b\bin\Debug\netrt1.0\qnx\x86_64\App"" /OptionsFile:""C:\a b\obj\Debug\netrt1.0\qclr-gdb.xml""",
         "",
         "Build succeeded.",
         "    0 Warning(s)",
@@ -310,7 +313,7 @@ public sealed class Tier0LaunchTests
     {
         var (options, remote, target, error) = Tier0Launch.ReadOutput(BuildOutput);
 
-        Assert.Equal(@"C:\a b\obj\Debug\netrt10\qclr-gdb.xml", options);
+        Assert.Equal(@"C:\a b\obj\Debug\netrt1.0\qclr-gdb.xml", options);
         Assert.Equal(Remote, remote);
         Assert.Equal("qemu", target);
         Assert.Null(error);
@@ -383,8 +386,8 @@ public sealed class Tier0LaunchTests
     }
 
     [Theory]
-    [InlineData(@"C:\Program Files\dotnet\sdk\10.0.100\Sdks\Microsoft.NET.Sdk\targets\Microsoft.NET.TargetFrameworkInference.targets(166,5): error NETSDK1045: The current .NET SDK does not support targeting netrt10. [C:\p\App.csproj]",
-                "NETSDK1045: The current .NET SDK does not support targeting netrt10.")]
+    [InlineData(@"C:\Program Files\dotnet\sdk\10.0.100\Sdks\Microsoft.NET.Sdk\targets\Microsoft.NET.TargetFrameworkInference.targets(166,5): error NETSDK1045: The current .NET SDK does not support targeting netrt1.0. [C:\p\App.csproj]",
+                "NETSDK1045: The current .NET SDK does not support targeting netrt1.0.")]
     [InlineData(@"C:\p\App.csproj : error NU1101: Unable to find package QClr.Rt. [C:\p\App.csproj]", "NU1101: Unable to find package QClr.Rt.")]
     [InlineData(@"MSBUILD : error MSB1009: Project file does not exist.", "MSB1009: Project file does not exist.")]
     [InlineData(@"C:\p\App.csproj(12,3): error MSB4019: The imported project ""C:\x\Sdk.props"" was not found. [C:\p\App.csproj]",

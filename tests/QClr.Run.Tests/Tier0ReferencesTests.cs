@@ -54,7 +54,7 @@ public sealed class Tier0ReferencesTests : IDisposable
         AssemblyFixtures.Assembly(temp.Combine(name + ".dll"), name, references.Length == 0 ? ["QClr.Rt"] : references);
 
     // the sentence every message ends with, and the outside-reference message's text after the names
-    private const string Rule = "A Tier 0 (netrt10) program can use only QClr.Rt and libraries built on it";
+    private const string Rule = "A Tier 0 (netrt1.0) program can use only QClr.Rt and libraries built on it";
 
     private const string Tail = ", outside Tier 0 (an ordinary .NET library is built on .NET's base library; a Tier 0 library it uses must be referenced too). " + Rule;
 
@@ -468,7 +468,7 @@ public sealed class CheckReferencesCommandTests : IDisposable
         var line = Assert.Single(Lines(error));
         Assert.Equal("qclr-run : error QCLR1065: NetLib.dll isn't a Tier 0 assembly: it references System.Runtime, System.Console, System.Linq and 1 more, " +
                      "outside Tier 0 (an ordinary .NET library is built on .NET's base library; a Tier 0 library it uses must be referenced too). " +
-                     "A Tier 0 (netrt10) program can use only QClr.Rt " +
+                     "A Tier 0 (netrt1.0) program can use only QClr.Rt " +
                      "and libraries built on it", line);
     }
 
@@ -507,7 +507,7 @@ public sealed class CheckReferencesCommandTests : IDisposable
         var (code, _, error) = await RunTool("check-references", Rt(), elf);
 
         Assert.Equal(1, code);
-        Assert.Equal("qclr-run : error QCLR1065: loadtest isn't a .NET assembly. A Tier 0 (netrt10) program can use only QClr.Rt and libraries built on it",
+        Assert.Equal("qclr-run : error QCLR1065: loadtest isn't a .NET assembly. A Tier 0 (netrt1.0) program can use only QClr.Rt and libraries built on it",
                      Assert.Single(Lines(error)));
     }
 
@@ -518,7 +518,7 @@ public sealed class CheckReferencesCommandTests : IDisposable
 
         Assert.Equal(1, code);
         Assert.Equal("qclr-run : error QCLR1065: mscorlib.dll is a core library of its own (it references no other assembly), whose System types " +
-                     "would clash with QClr.Rt's. A Tier 0 (netrt10) program can use only QClr.Rt and libraries built on it", Assert.Single(Lines(error)));
+                     "would clash with QClr.Rt's. A Tier 0 (netrt1.0) program can use only QClr.Rt and libraries built on it", Assert.Single(Lines(error)));
     }
 
     [Fact]

@@ -15,7 +15,7 @@ namespace QClr.Vsix
         /// <summary>Tier 0: VS's MIEngine with the SDP's GDB.</summary>
         Yes,
 
-        /// <summary>Multi-targeted with netrt10 and no framework chosen: refused.</summary>
+        /// <summary>Multi-targeted with netrt1.0 and no framework chosen: refused.</summary>
         NeedsFramework
     }
 
@@ -28,7 +28,7 @@ namespace QClr.Vsix
         #region Methods
         /// <summary>
         /// Tier 0 or not, from a project file's text (comments ignored) and the launch profile's <c>framework</c>: a
-        /// <c>TargetFramework</c> of netrt10, or netrt10 among <c>TargetFrameworks</c> with that framework chosen.
+        /// <c>TargetFramework</c> of netrt1.0, or netrt1.0 among <c>TargetFrameworks</c> with that framework chosen.
         /// </summary>
         public static Tier0Project Classify(string projectText, string? framework)
         {
@@ -102,7 +102,7 @@ namespace QClr.Vsix
 
         #region Fields
         /// <summary>Tier 0's target framework.</summary>
-        public const string Framework = "netrt10";
+        public const string Framework = "netrt1.0";
 
         private static readonly Regex comment = new Regex(@"<!--.*?-->", RegexOptions.Singleline);
 
@@ -122,7 +122,7 @@ namespace QClr.Vsix
         // MSBuild's canonical form: "error CODE: message [project]", or qclr-run's uncoded "error: message"
         private static readonly Regex warning = new Regex(@"(^|[\s:])warning(\s+[A-Z]+\d+)?\s*:");
 
-        private static readonly Regex errorLine =new Regex(@"(^|[\s:])error(\s+(?<code>[A-Z]+\d+))?\s*:\s*(?<message>.*?)(\s+\[[^\]]*\])?$");
+        private static readonly Regex errorLine = new Regex(@"(^|[\s:])error(\s+(?<code>[A-Z]+\d+))?\s*:\s*(?<message>.*?)(\s+\[[^\]]*\])?$");
         #endregion
     }
 }
