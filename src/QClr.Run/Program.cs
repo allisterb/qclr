@@ -33,6 +33,7 @@ public static class Program
                 "unlock" => Unlock(rest),
                 "clean" => Clean(rest),
                 "check-references" => CheckReferences(rest),
+                "gdb-options" => GdbOptions(rest),
                 "restore-log" => rest switch
                 {
                     [var assets, var project] => RestoreLog.Print(assets, project),
@@ -288,11 +289,11 @@ public static class Program
         switch (a.Positional.ElementAtOrDefault(0))
         {
             case "add":
-                return AddTarget(a.Only("--host", "--port", "--user", "--identity", "--known-hosts", "--arch", "--root", "--host-key", "--targets-file"),
+                return AddTarget(a.Only("--host", "--port", "--user", "--identity", "--known-hosts", "--arch", "--root", "--host-key", "--targets-file", "--qconn-port"),
                                  store, name ?? throw new ToolException("target add NAME --host HOST --identity KEY …"));
             case "list":
                 foreach (var t in store.Targets)
-                    Console.WriteLine($"{(t.IsDefault ? "*" : " ")} {t.Name,-16} {t.User}@{t.Host}:{t.Port}  {t.Arch,-8} {t.Root}");
+                    Console.WriteLine($"{(t.IsDefault ? "*" : " ")} {t.Name,-16} {t.User}@{t.Host}:{t.Port}  {t.Arch,-8} {t.Root}  qconn {t.QconnPort}");
                 if (store.Targets.Count == 0) Console.WriteLine($"no targets in {store.Path}");
                 return 0;
             case "remove":
@@ -320,7 +321,10 @@ public static class Program
         var target = new Target(name, a.Required("--host"), int.TryParse(a.Option("--port") ?? "22", out var port) ? port : 0,
                                 a.Option("--user") ?? "root", a.Required("--identity"), a.Option("--known-hosts"),
                                 a.Option("--arch") ?? "x86_64", a.Option("--root") ?? TargetStore.DefaultRoot,
-                                a.Flag("--default") || store.Targets.Count == 0 || store.Find(name)?.IsDefault == true).Validated();
+                                a.Flag("--default") || store.Targets.Count == 0 || store.Find(name)?.IsDefault == true,
+                                // a replaced target keeps its qconn port unless one is given
+                                a.Option("--qconn-port") is { } qconn ? (int.TryParse(qconn, out var q) ? q : 0)
+                                : (store.Find(name)?.QconnPort ?? QClr.Run.Target.DefaultQconnPort)).Validated();
         var knownHosts = KnownHosts.Load(target.KnownHostsFile);
         foreach (var w in knownHosts.Warnings) log($"warning: {target.KnownHostsFile} {w}");
         var algorithms = knownHosts.AlgorithmsFor(target.Host, target.Port);
@@ -375,7 +379,7 @@ public static class Program
         target = target with { IsDefault = a.Flag("--default") || store.Targets.Count == 0 || store.Find(name)?.IsDefault == true };
         store.Put(target);
         store.Save();
-        Console.WriteLine($"target {target.Name}: {target.User}@{target.Host}:{target.Port}, {target.Arch}, root {target.Root}{(target.IsDefault ? ", default" : "")} ({store.Path})");
+        Console.WriteLine($"target {target.Name}: {target.User}@{target.Host}:{target.Port}, {target.Arch}, root {target.Root}, qconn port {target.QconnPort}{(target.IsDefault ? ", default" : "")} ({store.Path})");
         return 0;
     }
 
@@ -413,6 +417,45 @@ public static class Program
         return errors.Count == 0 ? 0 : 1;
     }
 
+    // Tier 0 debugging in VS (task 0019): writes MIEngine's launch options for the target's architecture; doesn't connect
+    private static int GdbOptions(string[] args)
+    {
+        var a = Arguments.Parse(args).Only("--runtime", "--executable", "--app-name", "--target", "--targets-file", "--arch", "--relay",
+                                           "--qnx-host", "--qnx-target", "--source-root", "--source-map", "--out");
+        if (a.Positional.Count > 0) throw new ToolException($"gdb-options takes no files ('{a.Positional[0]}'); program arguments go after --", "QCLR1043");
+        // the SDK's response file says so; GDB debugs Tier 0 programs only
+        if (a.Option("--runtime") is { } runtime && runtime != "native")
+            throw new ToolException($"gdb-options is for Tier 0 (--runtime native) programs, not {runtime}", "QCLR1043");
+        var target = TargetStore.Load(a.Option("--targets-file")).Resolve(a.Option("--target"));
+        var arch = a.Option("--arch") is { Length: > 0 } given ? given : target.Arch;
+        if (!QClr.Run.Target.Architectures.Contains(arch)) throw new ToolException($"--arch must be one of {string.Join(", ", QClr.Run.Target.Architectures)}", "QCLR1043");
+        var appName = RemoteShell.Name(a.Required("--app-name"), "--app-name");
+        var (relay, qnxHost, qnxTarget) = (Path.GetFullPath(a.Required("--relay")), Path.GetFullPath(a.Required("--qnx-host")), Path.GetFullPath(a.Required("--qnx-target")));
+        if (!File.Exists(relay)) throw new ToolException($"no qclr-gdb at {relay}", "QCLR1069");
+        if (!File.Exists(GdbLaunchOptions.GdbPath(qnxHost, arch)))
+            throw new ToolException($"no GDB for {arch} at {GdbLaunchOptions.GdbPath(qnxHost, arch)}: --qnx-host must be the SDP's host\\win64\\x86_64 folder", "QCLR1069");
+        var request = new GdbLaunchRequest(Path.GetFullPath(Executable(a.All("--executable"), arch, appName).Local), arch, appName, target.Host,
+                                           target.QconnPort, relay, qnxHost, qnxTarget, a.Program, Guid.NewGuid().ToString("N"),
+                                           a.All("--source-root").Select(Path.GetFullPath).ToList(),
+                                           a.All("--source-map").Select(m => SourceMap(m, arch)).ToList());
+        var xml = GdbLaunchOptions.Build(request);
+        var output = Path.GetFullPath(a.Required("--out"));
+        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+        File.WriteAllText(output, xml);
+        Console.WriteLine($"[qclr-run] gdb options: {output} (target {target.Name}, qconn {target.Host}:{target.QconnPort}, {arch})");
+        Console.WriteLine($"[qclr-run] remote program: {GdbLaunchOptions.RemotePath(appName, request.SessionId)}");
+        Console.WriteLine($"[qclr-run] in VS's Command Window: Debug.MIDebugLaunch /Executable:{CommandWindowPath(request.Executable)} /OptionsFile:{CommandWindowPath(output)}");
+        return 0;
+    }
+
+    // --source-map EDITOR|COMPILE: "{arch}" in either becomes the target's
+    private static (string Editor, string CompileTime) SourceMap(string spec, string arch) =>
+        spec.Replace("{arch}", arch).Split('|') is [var editor, var compileTime] && editor.Length > 0 && compileTime.Length > 0
+            ? (Path.GetFullPath(editor), Path.GetFullPath(compileTime))
+            : throw new ToolException($"--source-map '{spec}' must be EDITOR_FOLDER|COMPILE_TIME_FOLDER", "QCLR1043");
+
+    private static string CommandWindowPath(string path) => path.Contains(' ') ? $"\"{path}\"" : path;
+
     // Warnings always reach stderr; the rest only with -v
     private static Action<string> Logger(bool verbose) =>
         s => { if (verbose || s.StartsWith("warning:")) Console.Error.WriteLine($"[qclr-run] {s}"); };
@@ -440,7 +483,8 @@ public static class Program
           qclr-run deploy  [@rsp] (the run options but --debug*, --stop-on-stdin) [--deploy-dir /abs/folder]: uploads
                            and writes run.sh, doesn't run
           qclr-run target  add NAME --host HOST --identity KEY [--port 22] [--user root] [--known-hosts FILE]
-                               [--arch x86_64|aarch64] [--root /tmp/qclr] [--default] [--host-key SHA256:...]
+                               [--arch x86_64|aarch64] [--root /tmp/qclr] [--qconn-port 8000] [--default]
+                               [--host-key SHA256:...]
           qclr-run target  list | remove NAME | default NAME | resolve [NAME]
           qclr-run unlock  TARGET
           qclr-run clean   TARGET --apps|--runtimes|--all
@@ -449,6 +493,12 @@ public static class Program
           qclr-run restore-log ASSETS_FILE PROJECT [TARGET_GRAPH]: QClr.Sdk's Tier 0 report of NuGet's restore errors
                            and warnings (project.assets.json logs, those for TARGET_GRAPH) as MSBuild lines; exit 1 if any
                            is an error
+          qclr-run gdb-options [@rsp] --executable ARCH|FILE... --app-name NAME --relay QCLR-GDB --qnx-host DIR
+                           --qnx-target DIR --out FILE [--target NAME] [--arch ARCH] [--source-root DIR]...
+                           [--source-map EDITOR_DIR|COMPILE_DIR]... ({arch} allowed) [-- ARGS]:
+                           VS's MIEngine launch options for debugging a Tier 0 Debug build on the target through its
+                           qconn port and qclr-gdb (task 0019); connects to nothing. The program is uploaded to the
+                           "remote program" path it prints, which nothing deletes.
 
         The target is --target, else QCLR_TARGET, else the default in the targets file (QCLR_TARGETS_FILE or
         --targets-file overrides its location). --interpreter and --mono-runtime may contain {arch}.

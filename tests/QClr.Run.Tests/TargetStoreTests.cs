@@ -19,7 +19,7 @@ public sealed class TargetStoreTests : IDisposable
         new("pi", "192.168.8.202", 22, "root", "~/.ssh/qflat_qnx_vm", null, "aarch64", "/tmp/qclr", isDefault);
 
     private static Target Qemu(bool isDefault = false) =>
-        new("qemu", "qemu.local", 2222, "claude", "C:/keys/qemu", "C:/keys/known_hosts", "x86_64", "/data/qclr", isDefault);
+        new("qemu", "qemu.local", 2222, "claude", "C:/keys/qemu", "C:/keys/known_hosts", "x86_64", "/data/qclr", isDefault, QconnPort: 8100);
 
     public void Dispose()
     {
@@ -134,6 +134,49 @@ public sealed class TargetStoreTests : IDisposable
         var target = Assert.Single(TargetStore.Load(FilePath).Targets);
 
         Assert.Equal(new Target("pi", "pi.local", 22, "root", "k", null, "x86_64", TargetStore.DefaultRoot, false), target);
+        Assert.Equal(8000, target.QconnPort);
+    }
+
+    [Fact]
+    public void DefaultQconnPort_Is8000()
+    {
+        Assert.Equal(8000, Target.DefaultQconnPort);
+        Assert.Equal(8000, Pi().QconnPort);
+    }
+
+    [Fact]
+    public void Put_WritesTheQconnPort()
+    {
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi());
+        store.Put(Qemu());
+        store.Save();
+
+        var targets = JsonNode.Parse(File.ReadAllText(FilePath))!["targets"]!;
+        Assert.Equal(8000, (int?)targets[0]!["qconnPort"]);
+        Assert.Equal(8100, (int?)targets[1]!["qconnPort"]);
+    }
+
+    [Fact]
+    public void Load_QconnPort_IsRead()
+    {
+        temp.File(FilePath, """{ "targets": [ { "name": "pi", "host": "pi.local", "identity": "k", "qconnPort": 8123 } ] }""");
+
+        Assert.Equal(8123, Assert.Single(TargetStore.Load(FilePath).Targets).QconnPort);
+    }
+
+    [Fact]
+    public void Put_ExistingTarget_ReplacesTheQconnPortAndKeepsOtherProperties()
+    {
+        temp.File(FilePath, """{ "targets": [ { "name": "pi", "host": "pi.local", "identity": "k", "qconnPort": 8123, "debug": { "x": 1 } } ] }""");
+        var store = TargetStore.Load(FilePath);
+
+        store.Put(store.Find("pi")! with { QconnPort = 9000 });
+        store.Save();
+
+        var pi = JsonNode.Parse(File.ReadAllText(FilePath))!["targets"]![0]!;
+        Assert.Equal(9000, (int?)pi["qconnPort"]);
+        Assert.Equal(1, (int?)pi["debug"]!["x"]);
     }
 
     [Theory]
@@ -154,6 +197,9 @@ public sealed class TargetStoreTests : IDisposable
     [InlineData("""{ "targets": [ { "name": "pi", "port": "twenty-two" } ] }""")]
     [InlineData("""{ "targets": [ { "name": 7 } ] }""")]
     [InlineData("""{ "targets": [ { "name": "pi", "default": "yes" } ] }""")]
+    [InlineData("""{ "targets": [ { "name": "pi", "qconnPort": "8000" } ] }""")]
+    [InlineData("""{ "targets": [ { "name": "pi", "qconnPort": 8000.5 } ] }""")]
+    [InlineData("""{ "targets": [ { "name": "pi", "qconnPort": true } ] }""")]
     public void Targets_WhenAnEntryIsMalformed_ThrowsToolException(string content)
     {
         temp.File(FilePath, content);
@@ -378,6 +424,9 @@ public sealed class TargetStoreTests : IDisposable
     [InlineData("host", "pi;rm", "not a host name")]
     [InlineData("port", "0", "port 0")]
     [InlineData("port", "65536", "port 65536")]
+    [InlineData("qconn", "0", "qconn port 0 is not 1-65535")]
+    [InlineData("qconn", "-1", "qconn port -1 is not 1-65535")]
+    [InlineData("qconn", "65536", "qconn port 65536 is not 1-65535")]
     [InlineData("user", "ro ot", "user")]
     [InlineData("user", "-oProxyCommand=x", "user")]
     [InlineData("arch", "arm", "architecture 'arm'")]
@@ -395,6 +444,7 @@ public sealed class TargetStoreTests : IDisposable
             "name" => pi with { Name = value },
             "host" => pi with { Host = value },
             "port" => pi with { Port = int.Parse(value) },
+            "qconn" => pi with { QconnPort = int.Parse(value) },
             "user" => pi with { User = value },
             "arch" => pi with { Arch = value },
             "root" => pi with { Root = value },
@@ -412,6 +462,11 @@ public sealed class TargetStoreTests : IDisposable
     [InlineData("::1")]
     [InlineData("qnx-vm")]
     public void Validated_HostNamesAndAddresses_Pass(string host) => (Pi() with { Host = host }).Validated();
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(65535)]
+    public void Validated_QconnPortAtTheLimits_Passes(int port) => (Pi() with { QconnPort = port }).Validated();
 
     private TargetStore StoreWithPiDefaultAndQemu()
     {

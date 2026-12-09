@@ -1,6 +1,7 @@
 namespace QClr.Run.Tests;
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -1529,5 +1530,438 @@ public sealed class ProgramTests : IDisposable
         var (_, output, _) = await RunTool("target", "list", "--targets-file", other);
 
         Assert.Contains($"no targets in {other}", output);
+    }
+
+    // target add --qconn-port (task 0019): validated before any connection
+
+    [Theory]
+    [InlineData("0", "qconn port 0 is not 1-65535")]
+    [InlineData("65536", "qconn port 65536 is not 1-65535")]
+    [InlineData("-5", "qconn port -5 is not 1-65535")]
+    [InlineData("eight", "qconn port 0 is not 1-65535")]
+    public async Task TargetAdd_BadQconnPort_IsRefusedBeforeConnectingAndTheFileIsUnchanged(string port, string expected)
+    {
+        AddTarget("pi", isDefault: true);
+        var before = File.ReadAllBytes(targetsFile);
+
+        var (code, output, error) = await RunTool("target", "add", "qemu", "--host", "192.0.2.2", "--identity", temp.Combine("no-key"),
+                                                  "--known-hosts", temp.Combine("known_hosts"), "--qconn-port", port);
+
+        Assert.Equal(125, code);
+        Assert.Equal($"qclr-run : error: target 'qemu': {expected}", error.Trim());
+        Assert.Equal("", output);
+        Assert.Equal(before, File.ReadAllBytes(targetsFile));
+    }
+
+    [Fact]
+    public async Task Usage_DescribesGdbOptionsAndQconnPort()
+    {
+        var (_, output, _) = await RunTool("--help");
+
+        Assert.Contains("qclr-run gdb-options [@rsp] --executable ARCH|FILE... --app-name NAME --relay QCLR-GDB --qnx-host DIR", output);
+        Assert.Contains("[--qconn-port 8000]", output);
+    }
+
+    // gdb-options (task 0019): MIEngine's launch options; connects to nothing, so everything here runs offline
+
+    private static readonly System.Xml.Linq.XNamespace gdbNs = GdbLaunchOptions.Namespace;
+
+    private void AddGdbTarget(string arch = "x86_64", string host = "192.0.2.1", int qconnPort = Target.DefaultQconnPort)
+    {
+        var store = TargetStore.Load(targetsFile);
+        store.Put(new Target("pi", host, 22, "root", temp.Combine("no-key"), temp.Combine("known_hosts"), arch, "/tmp/qclr", true, qconnPort));
+        store.Save();
+    }
+
+    private string Relay() => temp.File(Path.Combine("tools", "qclr-gdb.exe"), "");
+
+    private string QnxHost(params string[] arches)
+    {
+        foreach (var arch in arches) temp.File(Path.Combine("sdp", "host", "win64", "x86_64", "usr", "bin", $"nto{arch}-gdb.exe"), "");
+        return temp.Combine("sdp", "host", "win64", "x86_64");
+    }
+
+    private string GdbOut => temp.Combine("obj", "debug", "options.xml");
+
+    // The options with everything present for x86_64 (and the target added first); extra goes last
+    private async Task<(int Code, string Out, string Error)> RunGdbOptions(params string[] extra)
+    {
+        if (TargetStore.Load(targetsFile).Targets.Count == 0) AddGdbTarget();
+        return await RunTool(["gdb-options", "--app-name", "App", "--relay", Relay(), "--qnx-host", QnxHost("x86_64", "aarch64"),
+                              "--qnx-target", temp.Combine("sdp", "target", "qnx"), "--out", GdbOut, .. extra]);
+    }
+
+    private System.Xml.Linq.XElement GdbOptionsXml() => System.Xml.Linq.XDocument.Load(GdbOut).Root!;
+
+    private List<string> GdbCommands() =>
+        GdbOptionsXml().Element(gdbNs + "CustomLaunchSetupCommands")!.Elements(gdbNs + "Command").Select(c => c.Value).ToList();
+
+    [Fact]
+    public async Task GdbOptions_WritesTheOptionsAndPrintsWhereAndHowToLaunch()
+    {
+        var exe = X64Executable();
+
+        var (code, output, error) = await RunGdbOptions("--runtime", "native", "--executable", "x86_64|" + exe);
+
+        Assert.Equal(0, code);
+        Assert.Equal("", error);
+        var root = GdbOptionsXml();
+        Assert.Equal(gdbNs + "LocalLaunchOptions", root.Name);
+        Assert.Equal(exe, (string?)root.Attribute("ExePath"));
+        Assert.Equal(temp.Combine("tools", "qclr-gdb.exe"), (string?)root.Attribute("MIDebuggerPath"));
+        Assert.Equal("x64", (string?)root.Attribute("TargetArchitecture"));
+        var lines = output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, lines.Length);
+        Assert.Equal($"[qclr-run] gdb options: {GdbOut} (target pi, qconn 192.0.2.1:8000, x86_64)", lines[0]);
+        var remote = System.Text.RegularExpressions.Regex.Match(lines[1], @"^\[qclr-run\] remote program: (/tmp/qclr-debug-[0-9a-f]{32}-App)$");
+        Assert.True(remote.Success, lines[1]);
+        static string Quoted(string p) => p.Contains(' ') ? $"\"{p}\"" : p; // a temp folder with a space (e.g. the user name)
+        Assert.Equal($"[qclr-run] in VS's Command Window: Debug.MIDebugLaunch /Executable:{Quoted(exe)} /OptionsFile:{Quoted(GdbOut)}", lines[2]);
+        Assert.Contains($"-interpreter-exec console \"set nto-executable {remote.Groups[1].Value}\"", GdbCommands());
+    }
+
+    [Fact]
+    public async Task GdbOptions_EachRunHasItsOwnRemoteProgram()
+    {
+        var exe = X64Executable();
+
+        var first = (await RunGdbOptions("--executable", "x86_64|" + exe)).Out.Split(Environment.NewLine)[1];
+        var second = (await RunGdbOptions("--executable", "x86_64|" + exe)).Out.Split(Environment.NewLine)[1];
+
+        Assert.StartsWith("[qclr-run] remote program: /tmp/qclr-debug-", first);
+        Assert.NotEqual(first, second);
+    }
+
+    [Fact]
+    public async Task GdbOptions_UsesTheTargetsHostAndQconnPort()
+    {
+        AddGdbTarget(host: "qemu.local", qconnPort: 8100);
+
+        var (code, output, _) = await RunGdbOptions("--executable", "x86_64|" + X64Executable());
+
+        Assert.Equal(0, code);
+        Assert.Contains("(target pi, qconn qemu.local:8100, x86_64)", output);
+        Assert.Equal("-target-select qnx qemu.local:8100", GdbCommands()[1]);
+    }
+
+    [Fact]
+    public async Task GdbOptions_ProgramArgumentsAfterDashDash_ReachExecArguments()
+    {
+        var (code, _, _) = await RunGdbOptions("--executable", "x86_64|" + X64Executable(), "--", "2000", "a b", @"C:\x");
+
+        Assert.Equal(0, code);
+        Assert.Contains("-exec-arguments \"2000\" \"a b\" \"C:\\\\x\"", GdbCommands());
+    }
+
+    [Fact]
+    public async Task GdbOptions_NoProgramArguments_HasNoExecArguments()
+    {
+        await RunGdbOptions("--executable", "x86_64|" + X64Executable());
+
+        Assert.DoesNotContain(GdbCommands(), c => c.StartsWith("-exec-arguments"));
+    }
+
+    [Fact]
+    public async Task GdbOptions_EmptyProgramArgument_IsQclr1069AndWritesNothing()
+    {
+        var (code, _, error) = await RunGdbOptions("--executable", "x86_64|" + X64Executable(), "--", "a", "");
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1069: a program argument is empty", error);
+        Assert.False(File.Exists(GdbOut));
+    }
+
+    [Fact]
+    public async Task GdbOptions_Aarch64Target_PicksTheAarch64ExecutableAndGdb()
+    {
+        AddGdbTarget(arch: "aarch64");
+        var arm = Arm64Executable();
+
+        var (code, output, _) = await RunGdbOptions("--executable", "x86_64|" + X64Executable(), "--executable", "aarch64|" + arm);
+
+        Assert.Equal(0, code);
+        Assert.Contains(", aarch64)", output);
+        var root = GdbOptionsXml();
+        Assert.Equal(arm, (string?)root.Attribute("ExePath"));
+        Assert.Equal("arm64", (string?)root.Attribute("TargetArchitecture"));
+        Assert.Contains("ntoaarch64-gdb.exe", (string?)root.Attribute("MIDebuggerArgs"));
+    }
+
+    [Fact]
+    public async Task GdbOptions_ArchOption_OverridesTheTargets()
+    {
+        var arm = Arm64Executable();
+
+        var (code, _, _) = await RunGdbOptions("--arch", "aarch64", "--executable", "aarch64|" + arm, "--executable", "x86_64|" + X64Executable());
+
+        Assert.Equal(0, code);
+        Assert.Equal(arm, (string?)GdbOptionsXml().Attribute("ExePath"));
+    }
+
+    [Theory]
+    [InlineData("arm64")]
+    [InlineData("X86_64")]
+    public async Task GdbOptions_UnknownArch_IsQclr1043(string arch)
+    {
+        var (code, _, error) = await RunGdbOptions("--arch", arch, "--executable", "x86_64|" + X64Executable());
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1043: --arch must be one of", error);
+    }
+
+    [Theory]
+    [InlineData("mono")]
+    [InlineData("nanoclr")]
+    [InlineData("Native")]
+    public async Task GdbOptions_RuntimeOtherThanNative_IsQclr1043(string runtime)
+    {
+        var (code, _, error) = await RunGdbOptions("--runtime", runtime, "--executable", "x86_64|" + X64Executable());
+
+        Assert.Equal(125, code);
+        Assert.Equal($"qclr-run : error QCLR1043: gdb-options is for Tier 0 (--runtime native) programs, not {runtime}", error.Trim());
+        Assert.False(File.Exists(GdbOut));
+    }
+
+    [Fact]
+    public async Task GdbOptions_PositionalFile_IsQclr1043()
+    {
+        var file = AppFile();
+
+        var (code, _, error) = await RunGdbOptions("--executable", "x86_64|" + X64Executable(), file);
+
+        Assert.Equal(125, code);
+        Assert.Equal($"qclr-run : error QCLR1043: gdb-options takes no files ('{file}'); program arguments go after --", error.Trim());
+    }
+
+    [Fact]
+    public async Task GdbOptions_NoTarget_IsQclr1040()
+    {
+        var (code, _, error) = await RunTool("gdb-options", "--app-name", "App", "--relay", Relay(), "--qnx-host", QnxHost("x86_64"),
+                                             "--qnx-target", temp.Combine("sdp", "target", "qnx"), "--out", GdbOut,
+                                             "--executable", "x86_64|" + X64Executable());
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1040: ", error);
+    }
+
+    [Fact]
+    public async Task GdbOptions_TargetsFileOption_IsHonoured()
+    {
+        var other = temp.Combine("other.json");
+        var store = TargetStore.Load(other);
+        store.Put(new Target("vm", "192.0.2.9", 22, "root", temp.Combine("no-key"), null, "x86_64", "/tmp/qclr", true, 8200));
+        store.Save();
+        AddGdbTarget();
+
+        var (code, output, _) = await RunGdbOptions("--targets-file", other, "--executable", "x86_64|" + X64Executable());
+
+        Assert.Equal(0, code);
+        Assert.Contains("(target vm, qconn 192.0.2.9:8200, x86_64)", output);
+    }
+
+    [Fact]
+    public async Task GdbOptions_MissingRelay_IsQclr1069()
+    {
+        AddGdbTarget();
+        var missing = temp.Combine("nowhere", "qclr-gdb.exe");
+
+        var (code, _, error) = await RunTool("gdb-options", "--app-name", "App", "--relay", missing, "--qnx-host", QnxHost("x86_64"),
+                                             "--qnx-target", temp.Combine("sdp", "target", "qnx"), "--out", GdbOut,
+                                             "--executable", "x86_64|" + X64Executable());
+
+        Assert.Equal(125, code);
+        Assert.Equal($"qclr-run : error QCLR1069: no qclr-gdb at {missing}", error.Trim());
+    }
+
+    [Fact]
+    public async Task GdbOptions_NoGdbForTheArch_IsQclr1069NamingItsPath()
+    {
+        AddGdbTarget(arch: "aarch64");
+        var host = QnxHost("x86_64");
+
+        var (code, _, error) = await RunTool("gdb-options", "--app-name", "App", "--relay", Relay(), "--qnx-host", host,
+                                             "--qnx-target", temp.Combine("sdp", "target", "qnx"), "--out", GdbOut,
+                                             "--executable", "aarch64|" + Arm64Executable());
+
+        Assert.Equal(125, code);
+        Assert.StartsWith($"qclr-run : error QCLR1069: no GDB for aarch64 at {Path.Combine(host, "usr", "bin", "ntoaarch64-gdb.exe")}", error);
+        Assert.Contains("--qnx-host must be the SDP's host\\win64\\x86_64 folder", error);
+    }
+
+    [Fact]
+    public async Task GdbOptions_NoExecutableForTheArch_IsQclr1054()
+    {
+        var (code, _, error) = await RunGdbOptions("--executable", "aarch64|" + Arm64Executable());
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1054: no Tier 0 executable for x86_64", error);
+    }
+
+    [Fact]
+    public async Task GdbOptions_MissingExecutable_IsQclr1054()
+    {
+        var (code, _, error) = await RunGdbOptions("--executable", "x86_64|" + temp.Combine("qnx", "x86_64", "Gone"));
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1054: Tier 0 executable ", error);
+    }
+
+    [Fact]
+    public async Task GdbOptions_BadAppName_IsRefused()
+    {
+        AddGdbTarget();
+
+        var (code, _, error) = await RunTool("gdb-options", "--app-name", "-App", "--relay", Relay(), "--qnx-host", QnxHost("x86_64"),
+                                             "--qnx-target", temp.Combine("sdp", "target", "qnx"), "--out", GdbOut,
+                                             "--executable", "x86_64|" + X64Executable());
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error: --app-name '-App' must be", error);
+    }
+
+    [Fact]
+    public async Task GdbOptions_Ipv6Target_IsQclr1069()
+    {
+        AddGdbTarget(host: "::1");
+
+        var (code, _, error) = await RunGdbOptions("--executable", "x86_64|" + X64Executable());
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1069: the target host '::1' must be a host name or IPv4 address", error);
+        Assert.False(File.Exists(GdbOut));
+    }
+
+    [Fact]
+    public async Task GdbOptions_UnknownOption_IsRefused()
+    {
+        var (code, _, error) = await RunGdbOptions("--executable", "x86_64|" + X64Executable(), "--debug", "0");
+
+        Assert.Equal(125, code);
+        Assert.Equal("qclr-run : error: unknown option --debug", error.Trim());
+    }
+
+    [Fact]
+    public async Task GdbOptions_SourceRoots_AreMappedByDrive()
+    {
+        var (code, _, _) = await RunGdbOptions("--executable", "x86_64|" + X64Executable(), "--source-root", temp.Path, "--source-root", temp.Combine("src"));
+
+        Assert.Equal(0, code);
+        var entry = Assert.Single(GdbOptionsXml().Element(gdbNs + "SourceMap")!.Elements(gdbNs + "SourceMapEntry"));
+        Assert.Equal(Path.GetPathRoot(temp.Path), (string?)entry.Attribute("EditorPath"));
+    }
+
+    private List<(string? Editor, string? Compile)> GdbSourceMap() =>
+        GdbOptionsXml().Element(gdbNs + "SourceMap")!.Elements(gdbNs + "SourceMapEntry")
+                       .Select(e => ((string?)e.Attribute("EditorPath"), (string?)e.Attribute("CompileTimePath"))).ToList();
+
+    [Fact]
+    public async Task GdbOptions_SourceMaps_ComeFirstAsFullPathsInTheirOrder()
+    {
+        var (code, _, error) = await RunGdbOptions("--executable", "x86_64|" + X64Executable(),
+                                                   "--source-map", temp.Combine("work") + "|" + temp.Combine("ci", "work"),
+                                                   "--source-map", @"E:\lib|F:\build\lib\");
+
+        Assert.Equal("", error);
+        Assert.Equal(0, code);
+        var map = GdbSourceMap();
+        Assert.Equal([(temp.Combine("work") + "\\", temp.Combine("ci", "work") + "\\"), (@"E:\lib\", @"F:\build\lib\")], map[..2]);
+        Assert.Equal((Path.GetPathRoot(temp.Path), Path.GetPathRoot(temp.Path)), map[2]);
+    }
+
+    [Fact]
+    public async Task GdbOptions_RelativeSourceMap_IsMadeAFullPath()
+    {
+        var (code, _, _) = await RunGdbOptions("--executable", "x86_64|" + X64Executable(), "--source-map", @"src|obj\ci");
+
+        Assert.Equal(0, code);
+        Assert.Equal((Path.GetFullPath("src") + "\\", Path.GetFullPath(@"obj\ci") + "\\"), GdbSourceMap()[0]);
+    }
+
+    [Fact]
+    public async Task GdbOptions_SourceMapArch_IsTheChosenArch()
+    {
+        AddGdbTarget(arch: "aarch64");
+
+        var (code, _, _) = await RunGdbOptions("--executable", "aarch64|" + Arm64Executable(),
+                                               "--source-map", @"C:\src\{arch}|C:\ci\{arch}\obj\{arch}");
+
+        Assert.Equal(0, code);
+        Assert.Equal((@"C:\src\aarch64\", @"C:\ci\aarch64\obj\aarch64\"), GdbSourceMap()[0]);
+    }
+
+    [Fact]
+    public async Task GdbOptions_SourceMapArch_FollowsTheArchOption()
+    {
+        var (code, _, _) = await RunGdbOptions("--arch", "aarch64", "--executable", "aarch64|" + Arm64Executable(),
+                                               "--source-map", @"C:\src\{arch}|C:\ci\{arch}");
+
+        Assert.Equal(0, code);
+        Assert.Equal((@"C:\src\aarch64\", @"C:\ci\aarch64\"), GdbSourceMap()[0]);
+    }
+
+    [Theory]
+    [InlineData(@"C:\src")]
+    [InlineData(@"C:\src|")]
+    [InlineData(@"|C:\ci")]
+    [InlineData("|")]
+    [InlineData(@"C:\a|C:\b|C:\c")]
+    public async Task GdbOptions_MalformedSourceMap_IsQclr1043AndWritesNothing(string spec)
+    {
+        var (code, _, error) = await RunGdbOptions("--executable", "x86_64|" + X64Executable(), "--source-map", spec);
+
+        Assert.Equal(125, code);
+        Assert.Equal($"qclr-run : error QCLR1043: --source-map '{spec}' must be EDITOR_FOLDER|COMPILE_TIME_FOLDER", error.Trim());
+        Assert.False(File.Exists(GdbOut));
+    }
+
+    [Fact]
+    public async Task GdbOptions_PathsWithSpaces_AreQuotedInTheLaunchLine()
+    {
+        AddGdbTarget();
+        var exe = temp.File(Path.Combine("my apps", "x86_64", "App"), "x86_64 executable");
+        var output = temp.Combine("my obj", "options.xml");
+
+        var (code, text, _) = await RunTool("gdb-options", "--app-name", "App", "--relay", Relay(), "--qnx-host", QnxHost("x86_64"),
+                                            "--qnx-target", temp.Combine("sdp", "target", "qnx"), "--out", output, "--executable", "x86_64|" + exe);
+
+        Assert.Equal(0, code);
+        Assert.Contains($"[qclr-run] in VS's Command Window: Debug.MIDebugLaunch /Executable:\"{exe}\" /OptionsFile:\"{output}\"{Environment.NewLine}", text);
+        Assert.Contains($"[qclr-run] gdb options: {output} (", text);
+    }
+
+    [Fact]
+    public async Task TargetList_EndsEachLineWithTheQconnPort()
+    {
+        AddGdbTarget(qconnPort: 8100);
+
+        var (code, output, _) = await RunTool("target", "list");
+
+        Assert.Equal(0, code);
+        Assert.EndsWith("/tmp/qclr  qconn 8100", output.TrimEnd());
+    }
+
+    [Fact]
+    public async Task TargetList_DefaultQconnPort_Is8000()
+    {
+        AddTarget("pi", isDefault: true);
+
+        var (_, output, _) = await RunTool("target", "list");
+
+        Assert.EndsWith("  qconn 8000", output.TrimEnd());
+    }
+
+    [Fact]
+    public async Task GdbOptions_ResponseFile_IsRead()
+    {
+        AddGdbTarget();
+        var exe = X64Executable();
+        var rsp = temp.File("gdb.rsp", string.Join("\n", "--runtime", "native", "--app-name", "App", "--relay", Relay(), "--qnx-host", QnxHost("x86_64"),
+                                                    "--qnx-target", temp.Combine("sdp", "target", "qnx"), "--out", GdbOut, "--executable", "x86_64|" + exe));
+
+        var (code, _, error) = await RunTool("gdb-options", "@" + rsp);
+
+        Assert.Equal(0, code);
+        Assert.Equal("", error);
+        Assert.Equal(exe, (string?)GdbOptionsXml().Attribute("ExePath"));
     }
 }

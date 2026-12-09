@@ -269,7 +269,7 @@
 
   <!-- the response files are written after the build's IncrementalClean, so FileWrites can't record them -->
   <Target Name="_QClrCleanResponseFiles" AfterTargets="Clean" Condition="'$(TargetFramework)' != ''">
-    <Delete Files="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-run.rsp'));$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-deploy.rsp'))" />
+    <Delete Files="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-run.rsp'));$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-deploy.rsp'));$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-gdb.rsp'));$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-gdb.xml'))" />
   </Target>
 
   <UsingTask TaskName="QClrWriteResponseFile" TaskFactory="RoslynCodeTaskFactory"
@@ -292,6 +292,12 @@
       <DebugTokenFile ParameterType="System.String" />
       <DebugInterpreterBuild ParameterType="System.String" />
       <StopOnStdin ParameterType="System.String" />
+      <GdbRelay ParameterType="System.String" />
+      <QnxHost ParameterType="System.String" />
+      <QnxTarget ParameterType="System.String" />
+      <OptionsFile ParameterType="System.String" />
+      <SourceRoots ParameterType="Microsoft.Build.Framework.ITaskItem[]" />
+      <SourceMap ParameterType="System.String" />
       <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
     </ParameterGroup>
     <Task>
@@ -331,6 +337,17 @@
             }
         }
         if (string.Equals(StopOnStdin, "true", StringComparison.OrdinalIgnoreCase)) lines.Add("--stop-on-stdin");
+        // gdb-options (task 0019): Tier 0 debugging in VS
+        option("--relay", GdbRelay);
+        option("--qnx-host", QnxHost);
+        option("--qnx-target", QnxTarget);
+        option("--out", OptionsFile);
+        foreach (var root in SourceRoots ?? new Microsoft.Build.Framework.ITaskItem[0])
+        {
+            lines.Add("--source-root");
+            lines.Add(root.GetMetadata("FullPath"));
+        }
+        option("--source-map", SourceMap);
         foreach (var e in Environment ?? new Microsoft.Build.Framework.ITaskItem[0])
         {
             if (e.ItemSpec.Contains("="))

@@ -8,9 +8,12 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 
-/// <summary>A QNX target reached over SSH (task 0011, "Targets").</summary>
+/// <summary>
+/// A QNX target reached over SSH (task 0011, "Targets"); <paramref name="QconnPort"/> is its qconn, which Tier 0
+/// debugging in VS reaches with GDB (task 0019).
+/// </summary>
 public sealed record Target(string Name, string Host, int Port, string User, string Identity, string? KnownHosts, string Arch,
-                            string Root, bool IsDefault)
+                            string Root, bool IsDefault, int QconnPort = Target.DefaultQconnPort)
 {
     #region Properties
     public static IReadOnlyList<string> Architectures { get; } = ["x86_64", "aarch64"];
@@ -28,11 +31,16 @@ public sealed record Target(string Name, string Host, int Port, string User, str
         RemoteShell.Name(Name, "target name");
         if (Uri.CheckHostName(Host) == UriHostNameType.Unknown) throw new ToolException($"target '{Name}': '{Host}' is not a host name or address");
         if (Port is < 1 or > 65535) throw new ToolException($"target '{Name}': port {Port} is not 1-65535");
+        if (QconnPort is < 1 or > 65535) throw new ToolException($"target '{Name}': qconn port {QconnPort} is not 1-65535");
         RemoteShell.Name(User, $"target '{Name}': user");
         if (!Architectures.Contains(Arch)) throw new ToolException($"target '{Name}': architecture '{Arch}' is not one of {string.Join(", ", Architectures)}");
         RemoteShell.AbsolutePath(Root, $"target '{Name}': root");
         return string.IsNullOrWhiteSpace(Identity) ? throw new ToolException($"target '{Name}' has no identity file") : this;
     }
+    #endregion
+
+    #region Fields
+    public const int DefaultQconnPort = 8000;
     #endregion
 }
 
@@ -107,6 +115,7 @@ public sealed class TargetStore
         node["knownHosts"] = target.KnownHosts;
         node["arch"] = target.Arch;
         node["root"] = target.Root;
+        node["qconnPort"] = target.QconnPort;
         if (NodeOf(target.Name) is null) TargetNodes.Add(node);
         if (target.IsDefault) SetDefault(target.Name);
         else node["default"] = false;
@@ -167,7 +176,7 @@ public sealed class TargetStore
             return node is JsonObject o
                 ? new((string?)o["name"] ?? "", (string?)o["host"] ?? "", (int?)o["port"] ?? 22, (string?)o["user"] ?? "root",
                       (string?)o["identity"] ?? "", (string?)o["knownHosts"], (string?)o["arch"] ?? "x86_64",
-                      (string?)o["root"] ?? DefaultRoot, (bool?)o["default"] ?? false)
+                      (string?)o["root"] ?? DefaultRoot, (bool?)o["default"] ?? false, (int?)o["qconnPort"] ?? Target.DefaultQconnPort)
                 : throw new ToolException($"{Path}: a target is not an object");
         }
         catch (Exception e) when (e is InvalidOperationException or FormatException)

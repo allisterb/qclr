@@ -13,7 +13,9 @@
          QClrArch                 x86_64 or aarch64: build only that one (default both; dotnet run uses the target's).
          QClrRtDir                QClr.Rt's folder (QClr.Rt.dll and native/); default the SDK's, or src/QClr.Rt in the
                                   repository.
-         QClrNativeDebug          true: DWARF debug info in the executable (ILCompiler -g, qcc -g), for source-level C#
+         QClrGdbRelay             qclr-gdb.exe, for -t:QClrWriteNativeDebugOptions (task 0019); default src/QClr.Gdb's
+                                  Debug build in the repository; elsewhere the QCLR extension sets it.
+         QClrNativeDebug         true: DWARF debug info in the executable (ILCompiler -g, qcc -g), for source-level C#
                                   debugging with the SDP's GDB (task 0018); default true for Debug, false otherwise. A
                                   build without it is byte-for-byte what it was before this property existed.
 
@@ -286,4 +288,59 @@
   </Target>
 
   <Target Name="_QClrInnerDeployFiles" DependsOnTargets="QClrGetDeployFiles" Returns="@(QClrDeployFile)" />
+
+  <!-- dotnet build -t:QClrWriteNativeDebugOptions (task 0019): builds, then writes VS's MIEngine launch options for the
+       target's architecture to obj/.../qclr-gdb.xml (qclr-run gdb-options), for Debug.MIDebugLaunch or the QCLR
+       extension's F5. MIEngine starts qclr-gdb (QClrGdbRelay), which starts the SDP's GDB, which reaches the target's
+       qconn (its qconnPort in the targets file, default 8000). Returns the options file, with metadata ResponseFile,
+       RunTool and Dotnet; the program gets no arguments, so for some, run Dotnet exec RunTool with that response file,
+       then options that replace its own (another out file, say), then the arguments after a double dash. A failure
+       returns nothing (with qclr-run's error logged). QClr.Rt's native layer is compiled from a copy in obj\, so a
+       source map sends its breakpoints there. -->
+  <PropertyGroup>
+    <QClrGdbRelay Condition="'$(QClrGdbRelay)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)src\QClr.Gdb\bin\Debug\net10.0\qclr-gdb.exe</QClrGdbRelay>
+  </PropertyGroup>
+
+  <Target Name="QClrWriteNativeDebugOptions" DependsOnTargets="_QClrCheckNativeDebuggable;Build;QClrGetDeployFiles"
+          Condition="'$(TargetFramework)' != ''" Returns="@(QClrNativeDebugOptions)">
+    <PropertyGroup>
+      <_QClrGdbResponseFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-gdb.rsp'))</_QClrGdbResponseFile>
+      <_QClrGdbOptionsFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-gdb.xml'))</_QClrGdbOptionsFile>
+    </PropertyGroup>
+    <ItemGroup>
+      <_QClrGdbExecutable Include="@(QClrDeployFile)" Condition="'%(QClrDeployFile.QClrExecutableArch)' != ''" />
+      <_QClrGdbSourceRoot Include="$(MSBuildProjectDirectory)" />
+    </ItemGroup>
+    <QClrWriteResponseFile File="$(_QClrGdbResponseFile)" Command="gdb-options" Runtime="native" AppName="$(AssemblyName)"
+                           Target="$(QClrTarget)" Arch="$(QClrArch)" TargetsFile="$(QClrTargetsFile)" GdbRelay="$(QClrGdbRelay)"
+                           QnxHost="$(_QClrQnxHost)" QnxTarget="$(_QClrQnxTarget)" OptionsFile="$(_QClrGdbOptionsFile)"
+                           SourceRoots="@(_QClrGdbSourceRoot)" SourceMap="$(QClrRtDir)native|$(_QClrNativeObj){arch}"
+                           Files="@(_QClrGdbExecutable)" />
+    <Exec Command="&quot;$(_QClrDotnet)&quot; exec &quot;$(QClrRunTool)&quot; &quot;@$(_QClrGdbResponseFile)&quot;"
+          IgnoreExitCode="true" StandardOutputImportance="high" StandardErrorImportance="high" EchoOff="true" ConsoleToMSBuild="true">
+      <Output TaskParameter="ExitCode" PropertyName="_QClrGdbOptionsExit" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_QClrGdbOptionsOutput" />
+    </Exec>
+    <PropertyGroup>
+      <_QClrGdbOptionsText>@(_QClrGdbOptionsOutput, '%0a')</_QClrGdbOptionsText>
+    </PropertyGroup>
+    <Error Condition="'$(_QClrGdbOptionsExit)' != '0' and !$(_QClrGdbOptionsText.Contains('qclr-run : error'))" Code="QCLR1045"
+           Text="qclr-run gdb-options failed (exit $(_QClrGdbOptionsExit))." />
+    <ItemGroup Condition="'$(_QClrGdbOptionsExit)' == '0'">
+      <QClrNativeDebugOptions Include="$(_QClrGdbOptionsFile)" ResponseFile="$(_QClrGdbResponseFile)" RunTool="$(QClrRunTool)" Dotnet="$(_QClrDotnet)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- before building: a Release build has no DWARF to debug with -->
+  <Target Name="_QClrCheckNativeDebuggable" Condition="'$(TargetFramework)' != ''">
+    <Error Condition="'$(OutputType)' != 'Exe'" Code="QCLR1069" Text="$(MSBuildProjectName) is a library: debug the Tier 0 program that references it." />
+    <Error Condition="'$(QClrNativeDebug)' != 'true'" Code="QCLR1069"
+           Text="Debugging a Tier 0 program needs a Debug build (QClrNativeDebug is $(QClrNativeDebug) for $(Configuration)): build with -c Debug." />
+    <Error Condition="!Exists('$(QClrRunTool)')" Code="QCLR1047"
+           Text="qclr-run not found at '$(QClrRunTool)'. Set QClrRunTool to qclr-run.dll (src/QClr.Run's build output inside the QCLR repository)." />
+    <Error Condition="'$(QClrGdbRelay)' == ''" Code="QCLR1069"
+           Text="QClrGdbRelay isn't set: it names qclr-gdb.exe, which the QCLR extension sets (inside the QCLR repository, build src/QClr.Gdb)." />
+    <Error Condition="'$(QClrGdbRelay)' != '' and !Exists('$(QClrGdbRelay)')" Code="QCLR1069"
+           Text="qclr-gdb not found at '$(QClrGdbRelay)'. Set QClrGdbRelay to qclr-gdb.exe (inside the QCLR repository, build src/QClr.Gdb first)." />
+  </Target>
 </Project>
