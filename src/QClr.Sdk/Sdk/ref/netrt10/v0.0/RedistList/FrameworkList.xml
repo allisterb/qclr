@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- QClr.Sdk: an empty reference-assembly layout for netrt10 (Tier 0, task 0017; TargetFrameworkRootPath), so MSBuild's
-     GetReferenceAssemblyPaths finds the framework. Its one reference, QClr.Rt, comes from the SDK. The identifier and
-     version are the ones NuGet parses "netrt10" to (netrt10, v0.0), so restore and the build agree. -->
-<FileList Name="QCLR Tier 0 (netrt10)" TargetFrameworkDirectory="" />
