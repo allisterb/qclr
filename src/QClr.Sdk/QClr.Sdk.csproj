@@ -3,8 +3,8 @@
   <!-- Packs QClr.Sdk (ADR 0005), an MSBuild project SDK: <Project Sdk="QClr.Sdk/x.y.z">. Everything lives under Sdk/ in
        the package (ref/ and tools/ at the package root have NuGet meanings): Sdk.props/Sdk.targets, the empty
        .NETnanoFramework reference layout (Sdk/ref/), the .NET 10 MetadataProcessor (Sdk/tools/MetadataProcessor/),
-       qclr-run (Sdk/tools/QClr.Run/, task 0011), Tier 0's QClr.Rt and its native layer (Sdk/tools/QClr.Rt/, task 0017)
-       and the interpreter's native_assemblies.json. The project builds no
+       qclr-run (Sdk/tools/QClr.Run/, task 0011), Tier 0's QClr.Rt and its native layer (Sdk/tools/QClr.Rt/, task 0017),
+       the Tier 0 analyzer (Sdk/tools/QClr.Analyzers/, task 0020) and the interpreter's native_assemblies.json. The project builds no
        code of its own.
 
        dotnet pack src/QClr.Sdk/QClr.Sdk.csproj -o <feed>
@@ -99,6 +99,25 @@
             Pack="true" PackagePath="Sdk\tools\QClr.Rt\native\" />
     </ItemGroup>
     <Error Condition="!Exists('$(_QClrRtOut)QClr.Rt.dll')" Text="Building QClr.Rt ($(_QClrRtProject)) gave no QClr.Rt.dll." />
+  </Target>
+
+  <!-- the Tier 0 analyzer (task 0020) under Sdk/tools/QClr.Analyzers, which QClr.Native.targets adds to netrt1.0
+       projects; one DLL (the compiler supplies Roslyn) -->
+  <Target Name="QClrPackAnalyzer" BeforeTargets="_GetPackageFiles">
+    <PropertyGroup>
+      <_QClrAnalyzerProject>$(MSBuildThisFileDirectory)..\QClr.Analyzers\QClr.Analyzers.csproj</_QClrAnalyzerProject>
+      <_QClrAnalyzerOut>$([System.IO.Path]::GetFullPath('$(BaseIntermediateOutputPath)qclr-analyzers\'))</_QClrAnalyzerOut>
+      <_QClrAnalyzerNotInherited>NoBuild;Version;PackageVersion;VersionPrefix;VersionSuffix;TargetFramework;RuntimeIdentifier;OutputPath;IntermediateOutputPath</_QClrAnalyzerNotInherited>
+    </PropertyGroup>
+    <RemoveDir Directories="$(_QClrAnalyzerOut)" />
+    <MSBuild Projects="$(_QClrAnalyzerProject)" Targets="Restore" RemoveProperties="$(_QClrAnalyzerNotInherited)"
+             Properties="Configuration=Release;RestoreLockedMode=true;_QClrRestoreSession=$([System.Guid]::NewGuid())" />
+    <MSBuild Projects="$(_QClrAnalyzerProject)" Targets="Build" RemoveProperties="$(_QClrAnalyzerNotInherited)"
+             Properties="Configuration=Release;OutDir=$(_QClrAnalyzerOut)" />
+    <ItemGroup>
+      <None Include="$(_QClrAnalyzerOut)QClr.Analyzers.dll" Pack="true" PackagePath="Sdk\tools\QClr.Analyzers\" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(_QClrAnalyzerOut)QClr.Analyzers.dll')" Text="Building QClr.Analyzers ($(_QClrAnalyzerProject)) gave no QClr.Analyzers.dll." />
   </Target>
 
   <Target Name="QClrCheckPackInputs" BeforeTargets="GenerateNuspec">

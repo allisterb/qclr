@@ -60,7 +60,7 @@
     <!-- netrt1.0, Tier 0 (task 0017): a framework of QCLR's own, so NuGet refuses ordinary .NET packages (NU1202) and
          projects (NU1201) at restore. NuGet knows no such name; the build states it as identifier netrt, version 1.0
          (as netnano1.0 is .NETnanoFramework 1.0), which restore takes as the assets target netrt,Version=v1.0
-         (measured 2026-12-09; NuGet's own short name for it is netrt1.0). -->
+         (measured 2026-12-09; NuGet's own short name for it is netrt10, which its NU1201/NU1202 text shows). -->
     <_QClrFrameworkRuntime Condition="'$(TargetFramework.ToLowerInvariant())' == 'netrt1.0'">native</_QClrFrameworkRuntime>
     <TargetFrameworkIdentifier Condition="'$(_QClrFrameworkRuntime)' == 'native'">netrt</TargetFrameworkIdentifier>
     <TargetFrameworkVersion Condition="'$(_QClrFrameworkRuntime)' == 'native'">v1.0</TargetFrameworkVersion>
@@ -141,7 +141,7 @@
     <!-- The SDK can't find netrt1.0's entry in the restore output (it parses the short name back to an unsupported
          framework), so it doesn't read package assets: NETSDK1005 otherwise. Restore itself still runs and refuses
          incompatible packages; QClr.Native.targets also empties RunResolvePackageDependencies (no switch) and
-         replaces IncludeTransitiveProjectReferences. Known limits: package assets (lib/netrt1.0, analyzers) are unused
+         replaces IncludeTransitiveProjectReferences. Known limits: package assets (lib/netrt10, analyzers) are unused
          (QCLR1066), and dotnet list package can't read the assets file. -->
     <SkipResolvePackageAssets>true</SkipResolvePackageAssets>
     <!-- netrt1.0 is unknown to NuGet's pruning data -->

@@ -3,19 +3,28 @@
 // scheduling call that failed.
 //
 // Tier 0 is a subset of C#: no heap (no escaping `new` of a class, no boxing, no `new T[n]`), no exceptions, no string
-// concatenation. Things to try in the IDE:
-//   - `var o = new object();` that escapes (store it in a static): the build fails with QCLR1063 at link time;
-//   - `string s = "a" + n;`: the compiler can't find String.Concat, because QClr.Rt has none;
-//   - `throw new System.Exception();`: allocates, so QCLR1063 again.
+// concatenation. The Tier 0 analyzer (task 0020) marks these in the editor as you type. Things to try:
+//   - `object o = samples;`: boxing, QCLR2003;
+//   - `int[] a = new int[samples];`: a heap array, QCLR2002;
+//   - `string s = "a" + samples;`: string concatenation, QCLR2007;
+//   - `throw new System.Exception();`: QCLR2005, use Runtime.Fail instead.
 using QClr.Rt;
 using QClr.Rt.Qnx;
 using Tier0Sample.Lib;
+
+using System;
+
+
 
 static class Program
 {
     static int Main()
     {
+        
         int samples = Runtime.ArgumentCount > 1 ? ParseInt(Runtime.Argument(1)) : 2000;
+        //object o = samples;            // QCLR2003 boxing
+        //int[] a = new int[samples];    // QCLR2002 heap array
+        var  x = (long) samples; // to avoid a "no heap" warning
         if (samples <= 0)
         {
             Runtime.Fail(2, "the sample count must be a positive number");

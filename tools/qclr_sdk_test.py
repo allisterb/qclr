@@ -2188,10 +2188,11 @@ def check_tier0_qclr1061(ctx):
 
 
 def check_tier0_qclr1063(ctx):
-    """tests/tier0/Alloc (an escaping new): QCLR1063 naming RhpNew and the map to look the method up in."""
+    """tests/tier0/Alloc (an escaping new): QCLR1063 naming RhpNew and the map to look the method up in. The Tier 0
+    analyzer is off: it would stop the build first with QCLR2001 (task 0020)."""
     proj = tier0_project(ctx, "T0Alloc", "Alloc")
     problems = tier0_error(ctx, "qclr1063", proj, "QCLR1063", ["allocates on the heap", "RhpNew", "T0Alloc.map.xml"],
-                           *tier0_props(ctx))
+                           "-p:QClrTier0Analyzer=false", *tier0_props(ctx))
     if any(tier0_exe(proj, arch).exists() for arch in TIER0_ARCHS):
         problems.append("an executable was left behind by the failed link")
     return problems

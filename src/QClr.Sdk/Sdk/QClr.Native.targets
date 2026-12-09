@@ -19,6 +19,9 @@
          QClrNativeDebug          true: DWARF debug info in the executable (ILCompiler -g, qcc -g), for source-level C#
                                   debugging with the SDP's GDB (task 0018); default true for Debug, false otherwise. A
                                   build without it is byte-for-byte what it was before this property existed.
+         QClrTier0Analyzer        false: no Tier 0 analyzer (QCLR2001-QCLR2009, task 0020); default true.
+         QClrAnalyzerPath         the analyzer DLL (default: the SDK's tools\QClr.Analyzers; in the QCLR repository,
+                                  src/QClr.Analyzers' Release build, which the build makes first).
 
        What the language subset rules out shows at build time: an escaping `new` or a box links to RhpNewFast, which
        Tier 0 doesn't have (QCLR1063, naming the map to find the method in). A static constructor ILCompiler can't
@@ -72,6 +75,53 @@
     <UpToDateCheckInput Include="@(_QClrRtNativeSource);$(QClrIlc)" />
   </ItemGroup>
 
+  <!-- The Tier 0 analyzer (task 0020): the subset's violations as errors at the source line, while editing too. Tier 0
+       reads no package assets, so it's added here as an Analyzer item. In the QCLR repository the SDK builds it
+       (Release) before resolving references, unless QClrAnalyzerPath names another DLL. -->
+  <PropertyGroup>
+    <QClrTier0Analyzer Condition="'$(QClrTier0Analyzer)' == ''">true</QClrTier0Analyzer>
+    <_QClrAnalyzerProject Condition="'$(QClrAnalyzerPath)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)src\QClr.Analyzers\</_QClrAnalyzerProject>
+    <QClrAnalyzerPath Condition="'$(_QClrAnalyzerProject)' != ''">$(_QClrAnalyzerProject)bin\Release\netstandard2.0\QClr.Analyzers.dll</QClrAnalyzerPath>
+    <QClrAnalyzerPath Condition="'$(QClrAnalyzerPath)' == ''">$(MSBuildThisFileDirectory)tools\QClr.Analyzers\QClr.Analyzers.dll</QClrAnalyzerPath>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(QClrTier0Analyzer)' == 'true'">
+    <UpToDateCheckInput Include="$(QClrAnalyzerPath)" />
+  </ItemGroup>
+
+  <!-- Builds the in-repository analyzer: not in design-time builds, which must stay quick (the IDE gets it once a build
+       has made it), nor with NoBuild. Restored first only when it never was or its lock file changed. The build's global
+       properties are removed or fixed (the restore's session too), so every Tier 0 project in a build asks for the same
+       project instances and it restores and builds once. A solution that also lists QClr.Analyzers builds it a second
+       time with other global properties (Platform): keep Tier 0 projects out of qclr.sln, or build it first. -->
+  <Target Name="_QClrBuildAnalyzer" BeforeTargets="_QClrAddAnalyzer"
+          Condition="'$(TargetFramework)' != '' and '$(QClrTier0Analyzer)' == 'true' and '$(_QClrAnalyzerProject)' != '' and '$(DesignTimeBuild)' != 'true' and '$(NoBuild)' != 'true'">
+    <PropertyGroup>
+      <!-- not Configuration or _QClrRestoreSession: the task removes these after setting Properties, so they'd be lost -->
+      <_QClrAnalyzerNotInherited>Platform;TargetFramework;RuntimeIdentifier;SelfContained;QClrArch;OutputPath;OutDir;IntermediateOutputPath;NoBuild;BuildProjectReferences;DesignTimeBuild</_QClrAnalyzerNotInherited>
+      <_QClrAnalyzerAssets>$(_QClrAnalyzerProject)obj\project.assets.json</_QClrAnalyzerAssets>
+      <_QClrAnalyzerLock>$(_QClrAnalyzerProject)packages.lock.json</_QClrAnalyzerLock>
+      <_QClrAnalyzerRestore Condition="!Exists('$(_QClrAnalyzerAssets)')">true</_QClrAnalyzerRestore>
+      <_QClrAnalyzerRestore Condition="Exists('$(_QClrAnalyzerAssets)') and $([System.IO.File]::GetLastWriteTime('$(_QClrAnalyzerLock)').Ticks) &gt; $([System.IO.File]::GetLastWriteTime('$(_QClrAnalyzerAssets)').Ticks)">true</_QClrAnalyzerRestore>
+    </PropertyGroup>
+    <MSBuild Projects="$(_QClrAnalyzerProject)QClr.Analyzers.csproj" Targets="Restore" RemoveProperties="$(_QClrAnalyzerNotInherited)"
+             Properties="Configuration=Release;RestoreLockedMode=true;_QClrRestoreSession=analyzer"
+             Condition="'$(_QClrAnalyzerRestore)' == 'true'" />
+    <MSBuild Projects="$(_QClrAnalyzerProject)QClr.Analyzers.csproj" Targets="Build" RemoveProperties="$(_QClrAnalyzerNotInherited)"
+             Properties="Configuration=Release" />
+  </Target>
+
+  <!-- an item added by a target, not statically: it reaches the compiler and the IDE (CollectAnalyzersDesignTime) as soon
+       as the DLL exists, without the project being evaluated again -->
+  <Target Name="_QClrAddAnalyzer" BeforeTargets="ResolveReferences;CollectAnalyzersDesignTime"
+          Condition="'$(TargetFramework)' != '' and '$(QClrTier0Analyzer)' == 'true'">
+    <Warning Condition="'$(_QClrAnalyzerProject)' == '' and !Exists('$(QClrAnalyzerPath)')" Code="QCLR1071"
+             Text="The Tier 0 analyzer isn't at '$(QClrAnalyzerPath)', so the subset's violations show only when linking. Set QClrAnalyzerPath, or QClrTier0Analyzer=false." />
+    <ItemGroup Condition="Exists('$(QClrAnalyzerPath)')">
+      <Analyzer Remove="$(QClrAnalyzerPath)" />
+      <Analyzer Include="$(QClrAnalyzerPath)" />
+    </ItemGroup>
+  </Target>
+
   <!-- Replaces Microsoft.NET.Sdk's (a later definition wins): its CheckForTargetInAssetsFile looks netrt1.0 up in the
        restore output by parsing the short name, which NuGet can't map back to netrt1.0's entry (NETSDK1005). Restore
        has already checked the packages; Tier 0 takes none (SkipResolvePackageAssets, Sdk.targets). -->
@@ -112,7 +162,7 @@
            Text="No QNX SDP: set QClrQnxSdp to the SDP's root (its host\win64\x86_64\usr\bin\qcc.exe is used), or set QNX_HOST and QNX_TARGET." />
     <Error Condition="'$(OutputType)' == 'Exe' and !Exists('$(QClrRtDir)native\qclr_rt.c')" Code="QCLR1060" Text="QClr.Rt's native layer isn't at '$(QClrRtDir)native' (set QClrRtDir)." />
     <!-- restore refuses packages with a lib folder for another framework (NU1202); one it accepts (analyzers only, or
-         lib/netrt1.0) still contributes nothing, since Tier 0 reads no package assets -->
+         lib/netrt10) still contributes nothing, since Tier 0 reads no package assets -->
     <Warning Condition="'@(PackageReference)' != ''" Code="QCLR1066"
              Text="Tier 0 (netrt1.0) uses no package assets, so @(PackageReference->'%(Identity)', ', ') add nothing to the build (analyzers included). Reference Tier 0 libraries as projects." />
   </Target>

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The Tier 0 analyzer (task 0020): reports C# that Tier 0 (netrt1.0) can't run, such as heap allocation, boxing,
+       delegates, exceptions and string work, as QCLR2xxx errors while editing. QClr.Sdk adds the built DLL as an
+       <Analyzer> item to netrt1.0 projects, because netrt1.0 never reads package analyzers.
+       netstandard2.0 against Roslyn 4.8.0, so it loads in VS 2022 17.8 and later and in the .NET SDK's compiler. The
+       host supplies Roslyn and System.Collections.Immutable, so the output is this one DLL. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <RootNamespace>QClr.Analyzers</RootNamespace>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <!-- a component loaded by the compiler, never a package of its own -->
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <!-- release tracking for the rule IDs (RS2008) -->
+  <ItemGroup>
+    <AdditionalFiles Include="AnalyzerReleases.Shipped.md;AnalyzerReleases.Unshipped.md" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

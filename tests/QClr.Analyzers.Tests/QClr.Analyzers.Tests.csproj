@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Unit tests for src/QClr.Analyzers (task 0020 step 3): C# snippets compiled against QClr.Rt.dll with the analyzer
+       through CompilationWithAnalyzers, checked against {|QCLR2xxx:…|} markup. xunit v3 test projects are
+       executables. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>QClr.Analyzers.Tests</RootNamespace>
+    <!-- As in QClr.Run.Tests: a VSTest project, because Microsoft.Testing.Platform.MSBuild 2.5.2 fails dotnet test's
+         VSTest mode for an MTP app (https://aka.ms/dotnet-test-mtp-error) -->
+    <IsTestingPlatformApplication>false</IsTestingPlatformApplication>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="xunit.v3" Version="4.0.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\QClr.Analyzers\QClr.Analyzers.csproj" />
+    <!-- QClr.Rt is netrt1.0, which net10.0 can't reference: built only, never referenced. Naming the framework and
+         skipping the TFM negotiation lets MSBuild accept it, and restore ignores it (spec 0020 fact 16). -->
+    <ProjectReference Include="..\..\src\QClr.Rt\QClr.Rt.csproj" ReferenceOutputAssembly="false"
+                      SetTargetFramework="TargetFramework=netrt1.0" SkipGetTargetFrameworkProperties="true"
+                      OutputItemType="QClrRtBuilt" />
+  </ItemGroup>
+
+  <!-- The tests compile their snippets against the QClr.Rt.dll just built: its path reaches them as assembly
+       metadata "QClrRtDll" -->
+  <Target Name="QClrRtDllMetadata" AfterTargets="ResolveProjectReferences" BeforeTargets="GenerateAssemblyInfo">
+    <Error Condition="'@(QClrRtBuilt)' == ''" Text="QClr.Rt.dll wasn't built: the QClr.Rt project reference gave no output" />
+    <ItemGroup>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>QClrRtDll</_Parameter1>
+        <_Parameter2>%(QClrRtBuilt.FullPath)</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
+  </Target>
+
+  <!-- Microsoft.Testing.Platform's telemetry hook removed, as in QClr.Run.Tests -->
+  <ItemGroup>
+    <TestingPlatformBuilderHook Remove="98058041-B5B6-4A75-9834-58E6DF796A22" />
+  </ItemGroup>
+
+</Project>
