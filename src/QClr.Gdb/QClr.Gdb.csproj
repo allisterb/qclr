@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- qclr-gdb: an MI relay between Visual Studio's MIEngine and the QNX SDP's GDB, for debugging Tier 0 programs
+       (docs/internal/agent/tasks/0019-vs-tier0-debugging.md). MIEngine starts it as its "MIDebuggerPath" (so it needs
+       an apphost .exe); it starts the real nto<arch>-gdb and relays MI line by line, making -exec-interrupt work on
+       the synchronous QNX target and dropping GDB's duplicate =thread-group-started. Windows only. No packages. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>qclr-gdb</AssemblyName>
+    <RootNamespace>QClr.Gdb</RootNamespace>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <UseAppHost>true</UseAppHost>
+    <!-- LibraryImport's generated marshalling (GenerateConsoleCtrlEvent) -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+</Project>

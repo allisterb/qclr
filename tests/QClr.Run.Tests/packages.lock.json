@@ -190,6 +190,12 @@
           "xunit.v3.runner.common": "[4.0.3]"
         }
       },
+      "fake-gdb": {
+        "type": "Project"
+      },
+      "qclr-gdb": {
+        "type": "Project"
+      },
       "qclr-run": {
         "type": "Project",
         "dependencies": {

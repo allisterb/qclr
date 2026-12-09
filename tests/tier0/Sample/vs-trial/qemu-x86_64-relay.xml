@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Task 0019 step 1: qemu-x86_64-long.xml (30,000 samples, about 30 s) through qclr-gdb, the MI relay in
+     src/QClr.Gdb. It makes Break All and Stop work while the program runs, drops QNX GDB's duplicate
+     =thread-group-started (the "same key" dialog), and gives GDB QNX_HOST and QNX_TARGET itself, so VS needn't be
+     started from the SDP's environment.
+
+     Build src/QClr.Gdb first (dotnet build src/QClr.Gdb/QClr.Gdb.csproj), and the sample in Debug. Then in VS's
+     Command Window:
+       Debug.MIDebugLaunch /Executable:C:\Projects\qflat\tests\tier0\Sample\App\bin\Debug\netrt10\qnx\x86_64\App /OptionsFile:C:\Projects\qflat\tests\tier0\Sample\vs-trial\qemu-x86_64-relay.xml
+     Try: a breakpoint; Break All while it runs, then Continue; a breakpoint added while it runs; Stop while it runs. -->
+<LocalLaunchOptions xmlns="http://schemas.microsoft.com/vstudio/MDDDebuggerOptions/2014"
+    MIDebuggerPath="C:\Projects\qflat\src\QClr.Gdb\bin\Debug\net10.0\qclr-gdb.exe"
+    MIDebuggerArgs="--gdb D:\qnx800\host\win64\x86_64\usr\bin\ntox86_64-gdb.exe --qnx-host D:\qnx800\host\win64\x86_64 --qnx-target D:\qnx800\target\qnx -nx"
+    ExePath="C:\Projects\qflat\tests\tier0\Sample\App\bin\Debug\netrt10\qnx\x86_64\App"
+    MIMode="gdb"
+    TargetArchitecture="x64"
+    WaitDynamicLibLoad="false">
+  <CustomLaunchSetupCommands>
+    <Command Description="Loading the symbols">-file-exec-and-symbols C:/Projects/qflat/tests/tier0/Sample/App/bin/Debug/netrt10/qnx/x86_64/App</Command>
+    <Command Description="Connecting to the target's qconn">-target-select qnx 192.168.8.202:8000</Command>
+    <Command Description="Uploading the program">-interpreter-exec console "upload C:/Projects/qflat/tests/tier0/Sample/App/bin/Debug/netrt10/qnx/x86_64/App /tmp/qclr-vs-App"</Command>
+    <Command>-interpreter-exec console "set nto-executable /tmp/qclr-vs-App"</Command>
+    <Command>-exec-arguments 30000</Command>
+    <Command>-break-insert -t main</Command>
+  </CustomLaunchSetupCommands>
+  <LaunchCompleteCommand>exec-run</LaunchCompleteCommand>
+</LocalLaunchOptions>

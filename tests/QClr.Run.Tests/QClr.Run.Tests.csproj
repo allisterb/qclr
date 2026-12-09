@@ -19,6 +19,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\QClr.Run\QClr.Run.csproj" />
+    <!-- qclr-gdb (task 0019): MiRelay is tested in process, Program as a process with fake-gdb as its GDB; both
+         executables' apphosts are copied to the test output -->
+    <ProjectReference Include="..\..\src\QClr.Gdb\QClr.Gdb.csproj" />
+    <ProjectReference Include="..\QClr.Gdb.FakeGdb\QClr.Gdb.FakeGdb.csproj" />
   </ItemGroup>
 
   <!-- QNX probe libraries for the ELF tests (Fixtures/README.md) -->
