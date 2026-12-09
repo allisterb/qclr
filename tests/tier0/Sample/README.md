@@ -78,7 +78,7 @@ content:
   `{ "qnx.projects.autoConfigure": "no" }`.
 - **Trust the folder:** in VS Code's Restricted Mode, tasks and debugging are off.
 - **Locals:** some show `<optimized out>`, since Tier 0 is always compiled with ILCompiler's `-O`.
-- **Not yet:** F5 through QCLR's own adapter (VS 2022, or VS Code without the QNX Toolkit) is later work.
+- **Not yet:** VS Code without the QNX Toolkit. Visual Studio has its own route (below).
 
 **Measured:** in VS Code with the QNX Toolkit, on the QEMU x86_64 guest and on a Raspberry Pi 4 (aarch64):
 - the upload and launch;
@@ -93,6 +93,45 @@ running while the program is paused.
 and adding a breakpoint mid-run may not work; set breakpoints before starting. QNX lists a similar Windows issue for
 the Toolkit. Measured in Visual Studio (task 0019); not checked with the Toolkit itself.
 
+## Debugging in Visual Studio 2022
+
+With the QCLR extension (`src/QClr.Vsix`), F5 on `App` debugs it on the target (task 0019). The extension:
+1. builds with `-t:QClrWriteNativeDebugOptions`, with the output going to the **QCLR** pane of the Output window;
+2. starts Visual Studio's own native MI debugger (MIEngine) with the options that writes;
+3. removes the uploaded program from the target when the session ends.
+
+MIEngine runs the extension's `qclr-gdb`, which runs the SDP's GDB against the target's `qconn`.
+
+**Prerequisites:**
+- **A qclr-run target** (above). Its `qconnPort` defaults to 8000; set another with `target add --qconn-port`.
+- **The target running `qconn`.** It's an open, unauthenticated root port, so use it only on development targets.
+- **A Debug build.** Release has no debug info and is refused (QCLR1069).
+- **MIEngine**, which comes with Visual Studio's .NET or C++ debugging.
+
+**A launch profile** in `App/Properties/launchSettings.json` sets the target and the program's arguments:
+
+```json
+{ "profiles": { "QNX": { "commandName": "QClr", "target": "qemu", "args": [ "30000" ] } } }
+```
+
+**What works:**
+- breakpoints in `Program.cs`, in `Lib`, and in QClr.Rt's `qclr_rt.c` (the build compiles a copy in `obj\`, and the
+  options map it back);
+- stepping, the call stack and locals;
+- Break All and Stop while the program runs, and breakpoints added while it runs.
+
+A fail-fast (`Runtime.Fail`, a checked overflow) stops at `qclr_rt_fail` as an exception. On x86_64, a divide by zero
+or a null dereference stops first at the C# line as SIGFPE or SIGSEGV.
+
+**Limits:**
+- The program gets qconn's environment, so `QClrRunEnvironment` isn't passed (QCLR1070 says so); `dotnet run` passes it.
+- The local path must be ASCII: the SDP's GDB can't open others as MIEngine sends them.
+- The upload is a file in the target's `/tmp`. If VS closes mid-session it stays there:
+  `qclr-run gdb-clean /tmp/qclr-debug-…` removes it.
+
+**By hand:** `dotnet build App -c Debug -t:QClrWriteNativeDebugOptions -tl:off` prints a
+`Debug.MIDebugLaunch /Executable:… /OptionsFile:…` line for VS's Command Window.
+
 ## Things to try
 
 | Try | Expect |
@@ -103,4 +142,5 @@ the Toolkit. Measured in Visual Studio (task 0019); not checked with the Toolkit
 | Uncomment the `Reference` in `App.csproj` | QCLR1065, before compiling |
 | In `Program.cs`, store a `new object()` in a static field | QCLR1063 at link time (Tier 0 has no heap) |
 | `string s = "a" + samples;` | A compiler error: QClr.Rt has no `String.Concat` |
-| F5 in VS 2022 (QCLR's adapter) | Fails: QCLR's own adapter doesn't debug Tier 0 yet, and qclr-run refuses `--debug` for it (QCLR1043). Run without debugging (Ctrl+F5) or `dotnet run` instead; in VS Code, use the QNX Toolkit configuration above |
+| F5 in VS 2022 with the QCLR extension | Builds (QCLR pane), uploads, stops at your breakpoint; see "Debugging in Visual Studio 2022" |
+| F5 in the Release configuration | Refused: QCLR1069, "needs a Debug build" |

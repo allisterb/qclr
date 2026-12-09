@@ -235,6 +235,74 @@ public sealed class GdbLaunchOptionsTests
     public void RemotePath_IsAPerSessionFileInTmp() =>
         Assert.Equal("/tmp/qclr-debug-" + Session + "-Loop", GdbLaunchOptions.RemotePath("Loop", Session));
 
+    // IsRemotePath (task 0019 step 3): gdb-clean deletes only what gdb-options makes
+
+    [Theory]
+    [InlineData("Loop")]
+    [InlineData("App")]
+    [InlineData("a")]
+    [InlineData("my.app-1_x+y")]
+    [InlineData("libc++.so.1")]
+    [InlineData("...")]
+    [InlineData("a-")]
+    public void IsRemotePath_RemotePathsForValidAppNames_AreTrue(string app) =>
+        Assert.True(GdbLaunchOptions.IsRemotePath(GdbLaunchOptions.RemotePath(app, Session)));
+
+    [Fact]
+    public void IsRemotePath_RoundTripsFreshSessions()
+    {
+        for (var i = 0; i < 100; i++)
+            Assert.True(GdbLaunchOptions.IsRemotePath(GdbLaunchOptions.RemotePath("Loop", Guid.NewGuid().ToString("N"))));
+    }
+
+    [Fact]
+    public void IsRemotePath_AppNameStartingWithTheSessionsDash_IsTrue() =>
+        Assert.True(GdbLaunchOptions.IsRemotePath("/tmp/qclr-debug-" + Session + "-a-b"));
+
+    [Theory]
+    [InlineData("/tmp/qclr-debug-0123456789ABCDEF0123456789abcdef-Loop")]   // upper-case hex
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcde-Loop")]    // 31 hex
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef0-Loop")]  // 33 hex
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdefLoop")]    // no dash
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef_Loop")]   // not a dash
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-")]       // empty app
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef")]        // no app at all
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdeg-Loop")]   // not hex
+    [InlineData("/tmp/qclr-debug-{0123456789abcdef0123456789abcde}-Loop")]  // braces
+    [InlineData("/tmp/qclr-debug-01234567-89ab-cdef-0123-456789abcdef-Loop")] // a GUID's "D" form
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-..")]
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-.")]
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef--x")]     // app starting with -
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-a/b")]
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-a/../../etc/passwd")]
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-Loop/")]  // trailing slash
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-Loop ")]  // trailing space
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-Loop\n")] // trailing newline
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-a b")]
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-a;rm")]
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-a*")]
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-$HOME")]
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-é")]
+    [InlineData(" /tmp/qclr-debug-0123456789abcdef0123456789abcdef-Loop")]  // leading space
+    [InlineData("/tmp//qclr-debug-0123456789abcdef0123456789abcdef-Loop")]
+    [InlineData("/tmp/x/qclr-debug-0123456789abcdef0123456789abcdef-Loop")] // another folder
+    [InlineData("/var/qclr-debug-0123456789abcdef0123456789abcdef-Loop")]
+    [InlineData("tmp/qclr-debug-0123456789abcdef0123456789abcdef-Loop")]    // relative
+    [InlineData("/TMP/qclr-debug-0123456789abcdef0123456789abcdef-Loop")]
+    [InlineData("/tmp/QCLR-debug-0123456789abcdef0123456789abcdef-Loop")]
+    [InlineData("/tmp/qclr-debug0123456789abcdef0123456789abcdef-Loop")]
+    [InlineData("/tmp/qclr-run-0123456789abcdef0123456789abcdef-Loop")]
+    [InlineData("\\tmp\\qclr-debug-0123456789abcdef0123456789abcdef-Loop")]
+    [InlineData("/tmp/qclr-debug-")]
+    [InlineData("/tmp")]
+    [InlineData("/")]
+    [InlineData("")]
+    public void IsRemotePath_AnythingElse_IsFalse(string path) => Assert.False(GdbLaunchOptions.IsRemotePath(path));
+
+    [Fact]
+    public void IsRemotePath_FullWidthDigits_AreFalse() =>
+        Assert.False(GdbLaunchOptions.IsRemotePath("/tmp/qclr-debug-" + new string('０', 32) + "-Loop"));
+
     [Theory]
     [InlineData("x86_64", @"C:\qnx800\host\win64\x86_64\usr\bin\ntox86_64-gdb.exe")]
     [InlineData("aarch64", @"C:\qnx800\host\win64\x86_64\usr\bin\ntoaarch64-gdb.exe")]
@@ -463,12 +531,12 @@ public sealed class GdbLaunchOptionsTests
                      CommandLineToArgv("qclr-gdb " + args));
     }
 
-    private static void RequireWindows()
+    internal static void RequireWindows()
     {
         if (!OperatingSystem.IsWindows()) Assert.Skip("CommandLineToArgvW is Windows-only");
     }
 
-    private static string[] CommandLineToArgv(string commandLine)
+    internal static string[] CommandLineToArgv(string commandLine)
     {
         var argv = CommandLineToArgvW(commandLine, out var count);
         if (argv == IntPtr.Zero) throw new InvalidOperationException($"CommandLineToArgvW failed ({Marshal.GetLastWin32Error()})");

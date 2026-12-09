@@ -34,6 +34,7 @@ public static class Program
                 "clean" => Clean(rest),
                 "check-references" => CheckReferences(rest),
                 "gdb-options" => GdbOptions(rest),
+                "gdb-clean" => GdbClean(rest),
                 "restore-log" => rest switch
                 {
                     [var assets, var project] => RestoreLog.Print(assets, project),
@@ -421,7 +422,7 @@ public static class Program
     private static int GdbOptions(string[] args)
     {
         var a = Arguments.Parse(args).Only("--runtime", "--executable", "--app-name", "--target", "--targets-file", "--arch", "--relay",
-                                           "--qnx-host", "--qnx-target", "--source-root", "--source-map", "--out");
+                                           "--qnx-host", "--qnx-target", "--source-root", "--source-map", "--arguments-file", "--out");
         if (a.Positional.Count > 0) throw new ToolException($"gdb-options takes no files ('{a.Positional[0]}'); program arguments go after --", "QCLR1043");
         // the SDK's response file says so; GDB debugs Tier 0 programs only
         if (a.Option("--runtime") is { } runtime && runtime != "native")
@@ -435,7 +436,8 @@ public static class Program
         if (!File.Exists(GdbLaunchOptions.GdbPath(qnxHost, arch)))
             throw new ToolException($"no GDB for {arch} at {GdbLaunchOptions.GdbPath(qnxHost, arch)}: --qnx-host must be the SDP's host\\win64\\x86_64 folder", "QCLR1069");
         var request = new GdbLaunchRequest(Path.GetFullPath(Executable(a.All("--executable"), arch, appName).Local), arch, appName, target.Host,
-                                           target.QconnPort, relay, qnxHost, qnxTarget, a.Program, Guid.NewGuid().ToString("N"),
+                                           target.QconnPort, relay, qnxHost, qnxTarget,
+                                           [.. ArgumentsFile(a.Option("--arguments-file")), .. a.Program], Guid.NewGuid().ToString("N"),
                                            a.All("--source-root").Select(Path.GetFullPath).ToList(),
                                            a.All("--source-map").Select(m => SourceMap(m, arch)).ToList());
         var xml = GdbLaunchOptions.Build(request);
@@ -445,6 +447,36 @@ public static class Program
         Console.WriteLine($"[qclr-run] gdb options: {output} (target {target.Name}, qconn {target.Host}:{target.QconnPort}, {arch})");
         Console.WriteLine($"[qclr-run] remote program: {GdbLaunchOptions.RemotePath(appName, request.SessionId)}");
         Console.WriteLine($"[qclr-run] in VS's Command Window: Debug.MIDebugLaunch /Executable:{CommandWindowPath(request.Executable)} /OptionsFile:{CommandWindowPath(output)}");
+        return 0;
+    }
+
+    /// <summary>
+    /// <c>--arguments-file</c>: one program argument per line (UTF-8, a BOM ignored; a CR ending a line dropped, the last
+    /// one included; no line after a final LF), so an IDE passes arguments without a command line's quoting. None without
+    /// a file, or for an empty one.
+    /// </summary>
+    public static IReadOnlyList<string> ArgumentsFile(string? path)
+    {
+        if (path is null) return [];
+        if (!File.Exists(path)) throw new ToolException($"--arguments-file {path} doesn't exist", "QCLR1043");
+        var text = File.ReadAllText(path, new System.Text.UTF8Encoding(false));
+        if (text.Length == 0) return [];
+        var lines = text.Split('\n').Select(l => l.EndsWith('\r') ? l[..^1] : l).ToList();
+        return text.EndsWith('\n') ? lines[..^1] : lines;
+    }
+
+    // Removes a gdb-options upload from the target (task 0019): QNX's GDB can't delete remote files, so the IDE calls
+    // this when its session ends. Only a path gdb-options makes is accepted.
+    private static int GdbClean(string[] args)
+    {
+        var a = Arguments.Parse(args, "-v").Only("--target", "--targets-file");
+        var remote = a.Positional is [var one] ? one : throw new ToolException("gdb-clean [--target NAME] REMOTE_PROGRAM", "QCLR1043");
+        if (!GdbLaunchOptions.IsRemotePath(remote))
+            throw new ToolException($"'{remote}' isn't a gdb-options upload ({GdbLaunchOptions.RemoteFolder}/qclr-debug-<32 hex>-<app>)", "QCLR1043");
+        var target = TargetStore.Load(a.Option("--targets-file")).Resolve(a.Option("--target"));
+        using var session = TargetSession.Connect(target, Logger(a.Flag("-v")));
+        session.Checked($"rm -f {RemoteShell.Quote(remote)}", "removing the upload");
+        Console.WriteLine($"[qclr-run] removed {target.Name}:{remote}");
         return 0;
     }
 
@@ -495,10 +527,13 @@ public static class Program
                            is an error
           qclr-run gdb-options [@rsp] --executable ARCH|FILE... --app-name NAME --relay QCLR-GDB --qnx-host DIR
                            --qnx-target DIR --out FILE [--target NAME] [--arch ARCH] [--source-root DIR]...
-                           [--source-map EDITOR_DIR|COMPILE_DIR]... ({arch} allowed) [-- ARGS]:
+                           [--source-map EDITOR_DIR|COMPILE_DIR]... ({arch} allowed) [--arguments-file FILE] [-- ARGS]:
                            VS's MIEngine launch options for debugging a Tier 0 Debug build on the target through its
                            qconn port and qclr-gdb (task 0019); connects to nothing. The program is uploaded to the
-                           "remote program" path it prints, which nothing deletes.
+                           "remote program" path it prints; --arguments-file has one program argument per line, before
+                           any after --.
+          qclr-run gdb-clean [--target NAME] REMOTE_PROGRAM: deletes that upload from the target over SSH, after the
+                           debugging session (GDB can't)
 
         The target is --target, else QCLR_TARGET, else the default in the targets file (QCLR_TARGETS_FILE or
         --targets-file overrides its location). --interpreter and --mono-runtime may contain {arch}.

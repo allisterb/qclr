@@ -15,7 +15,8 @@
                                   repository.
          QClrGdbRelay             qclr-gdb.exe, for -t:QClrWriteNativeDebugOptions (task 0019); default src/QClr.Gdb's
                                   Debug build in the repository; elsewhere the QCLR extension sets it.
-         QClrNativeDebug         true: DWARF debug info in the executable (ILCompiler -g, qcc -g), for source-level C#
+         QClrDebugArgumentsFile   the program's arguments for -t:QClrWriteNativeDebugOptions, one per line.
+         QClrNativeDebug          true: DWARF debug info in the executable (ILCompiler -g, qcc -g), for source-level C#
                                   debugging with the SDP's GDB (task 0018); default true for Debug, false otherwise. A
                                   build without it is byte-for-byte what it was before this property existed.
 
@@ -306,6 +307,8 @@
     <PropertyGroup>
       <_QClrGdbResponseFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-gdb.rsp'))</_QClrGdbResponseFile>
       <_QClrGdbOptionsFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-gdb.xml'))</_QClrGdbOptionsFile>
+      <!-- relative to the project, as other paths in it are (qclr-run runs elsewhere) -->
+      <_QClrDebugArgumentsFile Condition="'$(QClrDebugArgumentsFile)' != ''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(QClrDebugArgumentsFile)'))</_QClrDebugArgumentsFile>
     </PropertyGroup>
     <ItemGroup>
       <_QClrGdbExecutable Include="@(QClrDeployFile)" Condition="'%(QClrDeployFile.QClrExecutableArch)' != ''" />
@@ -315,7 +318,10 @@
                            Target="$(QClrTarget)" Arch="$(QClrArch)" TargetsFile="$(QClrTargetsFile)" GdbRelay="$(QClrGdbRelay)"
                            QnxHost="$(_QClrQnxHost)" QnxTarget="$(_QClrQnxTarget)" OptionsFile="$(_QClrGdbOptionsFile)"
                            SourceRoots="@(_QClrGdbSourceRoot)" SourceMap="$(QClrRtDir)native|$(_QClrNativeObj){arch}"
-                           Files="@(_QClrGdbExecutable)" />
+                           ArgumentsFile="$(_QClrDebugArgumentsFile)" Files="@(_QClrGdbExecutable)" />
+    <!-- qconn starts the program with its own environment (task 0019, fact 10) -->
+    <Warning Condition="'@(QClrRunEnvironment)' != ''" Code="QCLR1070"
+             Text="QClrRunEnvironment (@(QClrRunEnvironment->'%(Identity)', ', ')) isn't passed when debugging a Tier 0 program in Visual Studio: qconn starts it with its own environment. dotnet run passes it." />
     <Exec Command="&quot;$(_QClrDotnet)&quot; exec &quot;$(QClrRunTool)&quot; &quot;@$(_QClrGdbResponseFile)&quot;"
           IgnoreExitCode="true" StandardOutputImportance="high" StandardErrorImportance="high" EchoOff="true" ConsoleToMSBuild="true">
       <Output TaskParameter="ExitCode" PropertyName="_QClrGdbOptionsExit" />
@@ -329,6 +335,28 @@
     <ItemGroup Condition="'$(_QClrGdbOptionsExit)' == '0'">
       <QClrNativeDebugOptions Include="$(_QClrGdbOptionsFile)" ResponseFile="$(_QClrGdbResponseFile)" RunTool="$(QClrRunTool)" Dotnet="$(_QClrDotnet)" />
     </ItemGroup>
+  </Target>
+
+  <!-- -t:QClrRemoveNativeDebugUpload -p:QClrDebugUpload=<remote program>: deletes a session's upload over SSH (qclr-run
+       gdb-clean), which QNX's GDB can't; the IDE runs it when the session ends. Builds nothing. -->
+  <Target Name="QClrRemoveNativeDebugUpload" Condition="'$(TargetFramework)' != ''">
+    <Error Condition="'$(QClrDebugUpload)' == ''" Code="QCLR1069" Text="QClrDebugUpload names the upload to remove (qclr-run gdb-options' remote program)." />
+    <ItemGroup>
+      <_QClrGdbCleanArgument Include="gdb-clean;$(QClrDebugUpload)" />
+      <_QClrGdbCleanArgument Include="--target;$(QClrTarget)" Condition="'$(QClrTarget)' != ''" />
+      <_QClrGdbCleanArgument Include="--targets-file;$(QClrTargetsFile)" Condition="'$(QClrTargetsFile)' != ''" />
+    </ItemGroup>
+    <Exec Command="&quot;$(_QClrDotnet)&quot; exec &quot;$(QClrRunTool)&quot; @(_QClrGdbCleanArgument->'&quot;%(Identity)&quot;', ' ')"
+          IgnoreExitCode="true" StandardOutputImportance="high" StandardErrorImportance="high" EchoOff="true" ConsoleToMSBuild="true">
+      <Output TaskParameter="ExitCode" PropertyName="_QClrGdbCleanExit" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_QClrGdbCleanOutput" />
+    </Exec>
+    <PropertyGroup>
+      <_QClrGdbCleanText>@(_QClrGdbCleanOutput, '%0a')</_QClrGdbCleanText>
+    </PropertyGroup>
+    <!-- qclr-run's own error lines are the build's errors already -->
+    <Error Condition="'$(_QClrGdbCleanExit)' != '0' and !$(_QClrGdbCleanText.Contains('qclr-run : error'))" Code="QCLR1045"
+           Text="qclr-run gdb-clean failed (exit $(_QClrGdbCleanExit))." />
   </Target>
 
   <!-- before building: a Release build has no DWARF to debug with -->

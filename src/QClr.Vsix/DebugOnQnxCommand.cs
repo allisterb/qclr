@@ -15,7 +15,8 @@ namespace QClr.Vsix
     /// "Debug on QNX" (task 0015): writes the launch configuration for the startup project to a file and starts it with
     /// DebugAdapterHost.Launch under the qclr-debug engine that QClrDebugAdapter.pkgdef registers. The adapter then builds,
     /// deploys and starts the app with dotnet run, as it does for VS Code. Start Debugging (F5) does the same when the
-    /// sole startup project uses QClr.Sdk and nothing is being debugged.
+    /// sole startup project uses QClr.Sdk and nothing is being debugged. A Tier 0 (netrt10) project goes to
+    /// <see cref="Tier0Debug"/> instead.
     /// </summary>
     internal static class DebugOnQnxCommand
     {
@@ -31,6 +32,7 @@ namespace QClr.Vsix
             // F5: Start Debugging on a QClr.Sdk startup project runs Debug on QNX instead of VS's own launch
             if (await package.GetServiceAsync(typeof(DTE)) is DTE2 dte)
             {
+                Tier0Debug.Initialize(package, dte);
                 startEvents = dte.Events.CommandEvents[StartCommandSet, StartCommandId];
                 startEvents.BeforeExecute += (string guid, int id, object customIn, object customOut, ref bool cancelDefault) =>
                 {
@@ -55,8 +57,19 @@ namespace QClr.Vsix
                     throw new InvalidOperationException($"{Path.GetFileName(project)} doesn't use QClr.Sdk: Debug on QNX debugs QClr.Sdk projects.");
                 dte.ExecuteCommand("File.SaveAll");
                 var settings = Path.Combine(Path.GetDirectoryName(project), "Properties", "launchSettings.json");
-                var json = LaunchConfiguration.For(project, dte.Solution.SolutionBuild.ActiveConfiguration?.Name ?? "Debug",
-                                                   File.Exists(settings) ? File.ReadAllText(settings) : null);
+                var settingsText = File.Exists(settings) ? File.ReadAllText(settings) : null;
+                var configuration = dte.Solution.SolutionBuild.ActiveConfiguration?.Name ?? "Debug";
+                // Tier 0: VS's MIEngine with the SDP's GDB (task 0019), not qclr-debug
+                var profile = LaunchConfiguration.Profile(settingsText);
+                switch (Tier0Launch.Classify(File.ReadAllText(project), (string?)profile?["framework"]))
+                {
+                    case Tier0Project.Yes:
+                        await Tier0Debug.LaunchAsync(package, project, configuration, profile);
+                        return;
+                    case Tier0Project.NeedsFramework:
+                        throw new InvalidOperationException($"{Path.GetFileName(project)} targets netrt10 among other frameworks: choose one with \"framework\" in its QClr launch profile (Properties\\launchSettings.json).");
+                }
+                var json = LaunchConfiguration.For(project, configuration, settingsText);
 
                 // DebugAdapterHost.Launch with the configuration in a file, as VSDebugAdapterHost's EngineLauncher does
                 var file = Path.Combine(Path.GetTempPath(), "qclr-vs", Path.GetFileNameWithoutExtension(project) + ".launch.json");

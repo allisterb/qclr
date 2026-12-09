@@ -1964,4 +1964,285 @@ public sealed class ProgramTests : IDisposable
         Assert.Equal("", error);
         Assert.Equal(exe, (string?)GdbOptionsXml().Attribute("ExePath"));
     }
+
+    // ArgumentsFile (task 0019 step 3): one program argument per line
+
+    private string ArgumentsBytes(byte[] bytes)
+    {
+        var path = temp.Combine("args.txt");
+        File.WriteAllBytes(path, bytes);
+        return path;
+    }
+
+    private string ArgumentsText(string text) => ArgumentsBytes(new System.Text.UTF8Encoding(false).GetBytes(text));
+
+    [Fact]
+    public void ArgumentsFile_Null_IsNone() => Assert.Empty(Program.ArgumentsFile(null));
+
+    [Fact]
+    public void ArgumentsFile_EmptyFile_IsNone() => Assert.Empty(Program.ArgumentsFile(ArgumentsText("")));
+
+    [Theory]
+    [InlineData("a\nb\nc", new[] { "a", "b", "c" })]
+    [InlineData("a\nb\nc\n", new[] { "a", "b", "c" })]
+    [InlineData("a\r\nb\r\nc\r\n", new[] { "a", "b", "c" })]
+    [InlineData("a\r\nb\nc", new[] { "a", "b", "c" })]
+    [InlineData("2000", new[] { "2000" })]
+    [InlineData("2000\n", new[] { "2000" })]
+    [InlineData("2000\r\n", new[] { "2000" })]
+    public void ArgumentsFile_OneArgumentPerLine(string text, string[] expected) =>
+        Assert.Equal(expected, Program.ArgumentsFile(ArgumentsText(text)));
+
+    [Theory]
+    [InlineData("a\n\nb", new[] { "a", "", "b" })]
+    [InlineData("a\r\n\r\nb\r\n", new[] { "a", "", "b" })]
+    [InlineData("a\n\n", new[] { "a", "" })]
+    [InlineData("\n", new[] { "" })]
+    [InlineData("\r\n", new[] { "" })]
+    [InlineData("\na", new[] { "", "a" })]
+    public void ArgumentsFile_EmptyLines_AreEmptyArguments(string text, string[] expected) =>
+        Assert.Equal(expected, Program.ArgumentsFile(ArgumentsText(text)));
+
+    [Theory]
+    [InlineData("a b\n", "a b")]
+    [InlineData("  padded  \n", "  padded  ")]
+    [InlineData("\ttab\n", "\ttab")]
+    [InlineData("say \"hi\"\n", "say \"hi\"")]
+    [InlineData("'single'\n", "'single'")]
+    [InlineData(@"C:\x\ y" + "\n", @"C:\x\ y")]
+    [InlineData("$HOME;*|&\n", "$HOME;*|&")]
+    [InlineData("grüße ελληνικά 日本\n", "grüße ελληνικά 日本")]
+    [InlineData("😀\n", "😀")]
+    [InlineData("@rsp\n", "@rsp")]
+    [InlineData("--\n", "--")]
+    [InlineData("--target\n", "--target")]
+    public void ArgumentsFile_LinesAreKeptVerbatim(string text, string expected) =>
+        Assert.Equal([expected], Program.ArgumentsFile(ArgumentsText(text)));
+
+    [Theory]
+    [InlineData("a\rb\n", "a\rb")]       // a CR not before an LF stays
+    [InlineData("a\r\r\n", "a\r")]       // only one CR is dropped
+    [InlineData("a\r", "a")]             // the last line's CR too, with no LF after it
+    [InlineData("a\r\r", "a\r")]
+    public void ArgumentsFile_OnlyOneCrEndingALine_IsDropped(string text, string expected) =>
+        Assert.Equal([expected], Program.ArgumentsFile(ArgumentsText(text)));
+
+    [Theory]
+    [InlineData("a\r\nb\r", new[] { "a", "b" })]
+    [InlineData("a\nb\r", new[] { "a", "b" })]
+    [InlineData("\r", new[] { "" })]
+    public void ArgumentsFile_FinalCrWithoutLf_IsDropped(string text, string[] expected) =>
+        Assert.Equal(expected, Program.ArgumentsFile(ArgumentsText(text)));
+
+    [Fact]
+    public void ArgumentsFile_Utf8Bom_IsNotPartOfTheFirstArgument() =>
+        Assert.Equal(["a", "b"], Program.ArgumentsFile(ArgumentsBytes([0xEF, 0xBB, 0xBF, (byte)'a', (byte)'\n', (byte)'b', (byte)'\n'])));
+
+    [Fact]
+    public void ArgumentsFile_Missing_IsQclr1043()
+    {
+        var missing = temp.Combine("nowhere", "args.txt");
+
+        var e = Assert.Throws<ToolException>(() => Program.ArgumentsFile(missing));
+
+        Assert.Equal("QCLR1043", e.Code);
+        Assert.Equal($"--arguments-file {missing} doesn't exist", e.Message);
+    }
+
+    [Fact]
+    public void ArgumentsFile_AFolder_IsQclr1043() =>
+        Assert.Equal("QCLR1043", Assert.Throws<ToolException>(() => Program.ArgumentsFile(temp.Path)).Code);
+
+    [Fact]
+    public async Task GdbOptions_ArgumentsFile_ComeBeforeThoseAfterDashDash()
+    {
+        var file = ArgumentsText("one\r\ntwo words\r\nsay \"hi\"\r\n");
+
+        var (code, _, error) = await RunGdbOptions("--executable", "x86_64|" + X64Executable(), "--arguments-file", file, "--", "last", "x y");
+
+        Assert.Equal("", error);
+        Assert.Equal(0, code);
+        Assert.Contains("-exec-arguments \"one\" \"two words\" \"say \\\"hi\\\"\" \"last\" \"x y\"", GdbCommands());
+    }
+
+    [Fact]
+    public async Task GdbOptions_ArgumentsFileAlone_ReachesExecArguments()
+    {
+        var (code, _, _) = await RunGdbOptions("--executable", "x86_64|" + X64Executable(), "--arguments-file", ArgumentsText("2000\ngrüße\n"));
+
+        Assert.Equal(0, code);
+        Assert.Contains("-exec-arguments \"2000\" \"grüße\"", GdbCommands());
+    }
+
+    [Fact]
+    public async Task GdbOptions_EmptyArgumentsFile_HasNoExecArguments()
+    {
+        var (code, _, _) = await RunGdbOptions("--executable", "x86_64|" + X64Executable(), "--arguments-file", ArgumentsText(""));
+
+        Assert.Equal(0, code);
+        Assert.DoesNotContain(GdbCommands(), c => c.StartsWith("-exec-arguments"));
+    }
+
+    [Fact]
+    public async Task GdbOptions_ArgumentsFileWithAnEmptyLine_IsQclr1069AndWritesNothing()
+    {
+        var (code, _, error) = await RunGdbOptions("--executable", "x86_64|" + X64Executable(), "--arguments-file", ArgumentsText("a\n\nb\n"));
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1069: a program argument is empty", error);
+        Assert.False(File.Exists(GdbOut));
+    }
+
+    [Fact]
+    public async Task GdbOptions_ArgumentsFileWithALoneCr_IsQclr1069AndWritesNothing()
+    {
+        var (code, _, error) = await RunGdbOptions("--executable", "x86_64|" + X64Executable(), "--arguments-file", ArgumentsText("a\rb\n"));
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1069: a program argument contains a control character", error);
+        Assert.False(File.Exists(GdbOut));
+    }
+
+    [Fact]
+    public async Task GdbOptions_MissingArgumentsFile_IsQclr1043AndWritesNothing()
+    {
+        var missing = temp.Combine("nowhere", "args.txt");
+
+        var (code, _, error) = await RunGdbOptions("--executable", "x86_64|" + X64Executable(), "--arguments-file", missing);
+
+        Assert.Equal(125, code);
+        Assert.Equal($"qclr-run : error QCLR1043: --arguments-file {missing} doesn't exist", error.Trim());
+        Assert.False(File.Exists(GdbOut));
+    }
+
+    [Fact]
+    public async Task GdbOptions_ArgumentsFileInAResponseFile_IsRead()
+    {
+        AddGdbTarget();
+        var args = ArgumentsText("from file\n");
+        var rsp = temp.File("gdb.rsp", string.Join("\n", "--app-name", "App", "--relay", Relay(), "--qnx-host", QnxHost("x86_64"),
+                                                    "--qnx-target", temp.Combine("sdp", "target", "qnx"), "--out", GdbOut,
+                                                    "--executable", "x86_64|" + X64Executable(), "--arguments-file", args));
+
+        var (code, _, error) = await RunTool("gdb-options", "@" + rsp, "--", "after");
+
+        Assert.Equal("", error);
+        Assert.Equal(0, code);
+        Assert.Contains("-exec-arguments \"from file\" \"after\"", GdbCommands());
+    }
+
+    // gdb-clean (task 0019 step 3): refusals come before the target is looked up or connected to
+
+    private const string CleanPath = "/tmp/qclr-debug-0123456789abcdef0123456789abcdef-App";
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task GdbClean_NotOnePath_IsQclr1043NamingTheForm(int count)
+    {
+        AddGdbTarget();
+
+        var (code, output, error) = await RunTool(["gdb-clean", .. Enumerable.Repeat(CleanPath, count)]);
+
+        Assert.Equal(125, code);
+        Assert.Equal("qclr-run : error QCLR1043: gdb-clean [--target NAME] REMOTE_PROGRAM", error.Trim());
+        Assert.Equal("", output);
+    }
+
+    [Theory]
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-a/../../etc/passwd")]
+    [InlineData("/tmp/qclr-debug-0123456789ABCDEF0123456789abcdef-App")]
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-")]
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-..")]
+    [InlineData("/tmp/qclr-debug-0123456789abcdef0123456789abcdef-App/")]
+    [InlineData("/tmp/qclr/apps/App")]
+    [InlineData("/tmp")]
+    [InlineData("/")]
+    [InlineData("App")]
+    public async Task GdbClean_NotAGdbOptionsUpload_IsQclr1043BeforeConnecting(string path)
+    {
+        AddGdbTarget();
+
+        var (code, output, error) = await RunTool("gdb-clean", path);
+
+        Assert.Equal(125, code);
+        Assert.Equal($"qclr-run : error QCLR1043: '{path}' isn't a gdb-options upload (/tmp/qclr-debug-<32 hex>-<app>)", error.Trim());
+        Assert.Equal("", output);
+    }
+
+    [Fact]
+    public async Task GdbClean_BadPathAndNoTarget_IsQclr1043NotQclr1040()
+    {
+        var (code, _, error) = await RunTool("gdb-clean", "/etc/passwd");
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1043: '/etc/passwd' isn't a gdb-options upload", error);
+    }
+
+    [Fact]
+    public async Task GdbClean_BadPathAndUnknownTarget_IsQclr1043NotQclr1044()
+    {
+        AddGdbTarget();
+
+        var (code, _, error) = await RunTool("gdb-clean", "--target", "nope", "/etc/passwd");
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1043: ", error);
+    }
+
+    [Fact]
+    public async Task GdbClean_ValidPathAndNoTarget_IsQclr1040()
+    {
+        var (code, output, error) = await RunTool("gdb-clean", CleanPath);
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1040: ", error);
+        Assert.Equal("", output);
+    }
+
+    [Fact]
+    public async Task GdbClean_ValidPathAndUnknownTarget_IsQclr1044()
+    {
+        AddGdbTarget();
+
+        var (code, _, error) = await RunTool("gdb-clean", "--target", "nope", CleanPath);
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1044: target 'nope'", error);
+    }
+
+    [Fact]
+    public async Task GdbClean_UnknownOption_IsRefused()
+    {
+        AddGdbTarget();
+
+        var (code, _, error) = await RunTool("gdb-clean", "--debug", "0", CleanPath);
+
+        Assert.Equal(125, code);
+        Assert.Equal("qclr-run : error: unknown option --debug", error.Trim());
+    }
+
+    [Fact]
+    public async Task GdbClean_RemotePathFromGdbOptions_PassesTheCheck()
+    {
+        var (_, output, _) = await RunGdbOptions("--executable", "x86_64|" + X64Executable());
+        var remote = output.Split(Environment.NewLine)[1]["[qclr-run] remote program: ".Length..];
+        File.Delete(targetsFile);
+
+        var (code, _, error) = await RunTool("gdb-clean", remote);
+
+        // past the path check, it stops at the target lookup
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1040: ", error);
+    }
+
+    [Fact]
+    public async Task Usage_DescribesGdbCleanAndArgumentsFile()
+    {
+        var (_, output, _) = await RunTool("--help");
+
+        Assert.Contains("qclr-run gdb-clean [--target NAME] REMOTE_PROGRAM", output);
+        Assert.Contains("[--arguments-file FILE] [-- ARGS]", output);
+        Assert.Contains("--arguments-file has one program argument per line", output);
+    }
 }

@@ -114,7 +114,7 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    from Sdk/tools/QClr.Rt and its native layer from the package; programs are tests/tier0/<name>/Program.cs.
                    Needs ilc.exe of runtime.win-x64.Microsoft.DotNet.ILCompiler 10.0.15 in this user's NuGet cache (passed
                    as QClrIlc, since the fixtures restore into --work/packages) and the SDP at --sdp (default D:/qnx800,
-                   as QClrQnxSdp); without either, tier0-pack still runs and the other 30 are reported as skipped.
+                   as QClrQnxSdp); without either, tier0-pack still runs and the other 31 are reported as skipped.
                    tier0-pack: Sdk/QClr.Native.targets, QClr.Rt.dll and native/*.c, *.S, *.h (byte-identical to
                    src/QClr.Rt/native) in the package, and netrt10's reference layout, only
                    Sdk/ref/netrt10/v0.0/RedistList/FrameworkList.xml (byte-identical to src/QClr.Sdk's).
@@ -182,12 +182,12 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    qconnPort 8123, writes qclr-gdb.rsp (gdb-options with --relay, --qnx-host, --qnx-target, --out,
                    --source-root and both --executable lines) and qclr-gdb.xml (MIEngine options for the aarch64
                    executable, arm64, the relay, ntoaarch64-gdb, qconn at :8123), prints the Debug.MIDebugLaunch line,
-                   and rebuilds nothing; tier0-gdb-options-release: -c Release is QCLR1069 alone, nothing written.
+                   and rebuilds nothing (with QClrDebugArgumentsFile relative to the project reaching -exec-arguments); tier0-gdb-options-release: -c Release is QCLR1069 alone, nothing written; tier0-gdb-clean-refused: -t:QClrRemoveNativeDebugUpload with a path that isn't an upload is QCLR1043 alone, and without one QCLR1069.
                    tier0-clean: -t:Clean removes the
                    executables, obj/.../qnx/flags.txt and obj/.../qnx/<arch>'s program.o, program, the copied
                    qclr_rt.c and .S, .map.xml, ilc.log and link.log.
 
---only tier0 runs the setup and then the tier0-* checks alone (31 expected).
+--only tier0 runs the setup and then the tier0-* checks alone (32 expected).
 
 Every dotnet command's output is saved under --work/logs. Exits 1 unless every check passed (or was skipped as above).
 """
@@ -244,9 +244,9 @@ TIER0_STUBS = {"x86_64": "qclr_rt_x64.S", "aarch64": "qclr_rt_arm64.S"}  # copie
 TIER0_SPACED = "Tier0 Prüf é"  # qcc can't take a path with a space: the targets link in obj/ with relative names
 ILC_PACKAGE, ILC_VERSION = "runtime.win-x64.microsoft.dotnet.ilcompiler", "10.0.15"  # tests/tier0/Ilc.csproj's
 DEFAULT_SDP = Path("D:/qnx800")
-EXPECTED = 86  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
+EXPECTED = 87  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
 #                deployfiles-mono-references, 4 run-arguments, deploy-unicode, clean-response-files, 5 native-*,
-#                3 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean, 31 tier0-*
+#                3 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean, 32 tier0-*
 
 MAIN_CS = """namespace QClr.SdkTest
 {
@@ -2707,8 +2707,11 @@ def check_tier0_gdb_options(ctx):
     before = tier0_mtimes(proj)
     rsp, options = proj.parent / "obj" / "Debug" / RT / "qclr-gdb.rsp", proj.parent / "obj" / "Debug" / RT / "qclr-gdb.xml"
     options.unlink(missing_ok=True)
+    # relative to the project: the target makes it a full path for qclr-run
+    (proj.parent / "gdb-args.txt").write_text("1500\ntwo words\n", encoding="utf-8")
     r = ctx.build("tier0-gdb-options", proj, "-t:QClrWriteNativeDebugOptions", f"-p:QClrGdbRelay={relay}",
-                  "-p:QClrTarget=gdbtest", f"-p:QClrTargetsFile={targets}", *tier0_props(ctx))
+                  "-p:QClrTarget=gdbtest", f"-p:QClrTargetsFile={targets}", "-p:QClrDebugArgumentsFile=gdb-args.txt",
+                  *tier0_props(ctx))
     problems = []
     if not r.built(problems, "-t:QClrWriteNativeDebugOptions"):
         return problems
@@ -2721,7 +2724,7 @@ def check_tier0_gdb_options(ctx):
     pairs = dict(zip(lines[len(header)::2], lines[len(header) + 1::2]))
     for option, want in [("--relay", str(relay)), ("--qnx-host", str(ctx.a.sdp / "host" / "win64" / "x86_64")),
                          ("--qnx-target", str(ctx.a.sdp / "target" / "qnx")), ("--out", str(options)),
-                         ("--source-root", str(proj.parent))]:
+                         ("--source-root", str(proj.parent)), ("--arguments-file", str(proj.parent / "gdb-args.txt"))]:
         if norm(pairs.get(option, "")) != norm(want):
             problems.append(f"the rsp's {option} is {pairs.get(option)!r}, expected {want!r}")
     # QClr.Rt's native layer is compiled from its copy in obj\, which the map sends breakpoints to
@@ -2745,6 +2748,8 @@ def check_tier0_gdb_options(ctx):
     maps = [(e.get("EditorPath"), e.get("CompileTimePath")) for e in root.iter(GDB_NS + "SourceMapEntry")]
     if not maps or norm(maps[0][1]) != norm(f"{obj_native}\\aarch64\\"):
         problems.append(f"the first SourceMapEntry is {maps[:1]}, expected the aarch64 obj copy of QClr.Rt's native layer")
+    if '-exec-arguments "1500" "two words"' not in commands:
+        problems.append(f"no '-exec-arguments \"1500\" \"two words\"' among {commands}")
     if "-target-select qnx 192.0.2.7:8123" not in commands:
         problems.append(f"no '-target-select qnx 192.0.2.7:8123' among {commands}")
     if "Debug.MIDebugLaunch /Executable:" not in r.out:
@@ -2766,6 +2771,19 @@ def check_tier0_gdb_options_release(ctx):
                            "-t:QClrWriteNativeDebugOptions", f"-p:QClrGdbRelay={relay}", "-p:QClrTarget=gdbtest",
                            f"-p:QClrTargetsFile={targets}", *tier0_props(ctx))
     return problems + [f"{p} was written" for p in (obj / "qclr-gdb.xml", obj / "qclr-gdb.rsp") if p.exists()]
+
+
+def check_tier0_gdb_clean_refused(ctx):
+    """-t:QClrRemoveNativeDebugUpload with a path gdb-options doesn't make is qclr-run's QCLR1043 alone (no MSB3073 on
+    top), before any connection; with no QClrDebugUpload, QCLR1069."""
+    proj = getattr(ctx, "tier0_loop", None)
+    if not proj:
+        return ["no project from the tier0-build check"]
+    _, targets = gdb_options_setup(ctx)
+    common = ["-t:QClrRemoveNativeDebugUpload", "-p:QClrTarget=gdbtest", f"-p:QClrTargetsFile={targets}", *tier0_props(ctx)]
+    return tier0_error(ctx, "gdb-clean-refused", proj, "QCLR1043", ["isn't a gdb-options upload"],
+                       "-p:QClrDebugUpload=/tmp/../etc/passwd", *common) + \
+        tier0_error(ctx, "gdb-clean-missing", proj, "QCLR1069", ["QClrDebugUpload names the upload"], *common)
 
 
 def check_tier0_debug_toggle(ctx):
@@ -2885,6 +2903,7 @@ TIER0_CHECKS = [("tier0-build", check_tier0_build), ("tier0-spaced-path", check_
                 ("tier0-incremental", check_tier0_incremental),  # after tier0-rsp, which edits the Loop project
                 ("tier0-gdb-options", check_tier0_gdb_options),  # needs tier0-build's up-to-date Debug build
                 ("tier0-gdb-options-release", check_tier0_gdb_options_release),
+                ("tier0-gdb-clean-refused", check_tier0_gdb_clean_refused),
                 ("tier0-clean", check_tier0_clean)]  # last: removes tier0-build's outputs
 
 

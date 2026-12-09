@@ -49,8 +49,12 @@ namespace QClr.Vsix
             }
         }
 
-        /// <summary>Whether a project file's text uses QClr.Sdk (<c>Sdk="QClr.Sdk[/version]"</c> or <c>&lt;Sdk Name="QClr.Sdk"</c>; the VS Code extension's rule).</summary>
-        public static bool UsesQClrSdk(string? projectText) => projectText != null && UsesSdk.IsMatch(projectText);
+        /// <summary>
+        /// Whether a project file's text uses QClr.Sdk: <c>Sdk="QClr.Sdk[/version]"</c>, <c>&lt;Sdk Name="QClr.Sdk"</c> (the
+        /// VS Code extension's rule), or an import of its <c>Sdk\Sdk.props</c> by path, as projects inside the QCLR
+        /// repository do.
+        /// </summary>
+        public static bool UsesQClrSdk(string? projectText) => projectText != null && (UsesSdk.IsMatch(projectText) || Tier0Launch.ImportsQClrSdk(projectText));
         #endregion
 
         #region Fields

@@ -298,6 +298,7 @@
       <OptionsFile ParameterType="System.String" />
       <SourceRoots ParameterType="Microsoft.Build.Framework.ITaskItem[]" />
       <SourceMap ParameterType="System.String" />
+      <ArgumentsFile ParameterType="System.String" />
       <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
     </ParameterGroup>
     <Task>
@@ -348,6 +349,7 @@
             lines.Add(root.GetMetadata("FullPath"));
         }
         option("--source-map", SourceMap);
+        option("--arguments-file", ArgumentsFile);
         foreach (var e in Environment ?? new Microsoft.Build.Framework.ITaskItem[0])
         {
             if (e.ItemSpec.Contains("="))

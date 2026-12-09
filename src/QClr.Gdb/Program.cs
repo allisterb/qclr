@@ -98,7 +98,8 @@ public static partial class Program
 
     private static async Task<int> Relay(Process process)
     {
-        var relay = new MiRelay();
+        // GDB takes a break from 50 ms after it reports *running (measured); 100 to be safe
+        var relay = new MiRelay(settleMs: 100);
         var output = new StreamWriter(Console.OpenStandardOutput(), Encoding.Latin1) { AutoFlush = true, NewLine = "\n" };
         var errorOutput = new StreamWriter(Console.OpenStandardError(), Encoding.Latin1) { AutoFlush = true, NewLine = "\n" };
         var outputGate = new object();

@@ -99,6 +99,11 @@ public static class GdbLaunchOptions
     /// <summary>The program's file on the target: <c>/tmp/qclr-debug-&lt;session&gt;-&lt;app&gt;</c>.</summary>
     public static string RemotePath(string appName, string sessionId) => $"{RemoteFolder}/qclr-debug-{sessionId}-{appName}";
 
+    /// <summary>Whether <paramref name="path"/> has <see cref="RemotePath"/>'s form (a 32-hex session, a valid app name).</summary>
+    public static bool IsRemotePath(string path) =>
+        path.StartsWith(RemoteFolder + "/qclr-debug-", StringComparison.Ordinal) && path[(RemoteFolder.Length + 12)..] is var rest &&
+        rest.Length > 33 && rest[32] == '-' && rest[..32].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') && RemoteShell.IsName(rest[33..]);
+
     /// <summary>The SDP's GDB for <paramref name="arch"/>: <c>&lt;QNX_HOST&gt;\usr\bin\nto&lt;arch&gt;-gdb.exe</c>.</summary>
     public static string GdbPath(string qnxHost, string arch) => Path.Combine(qnxHost, "usr", "bin", $"nto{arch}-gdb.exe");
 
