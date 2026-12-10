@@ -1,0 +1,25 @@
+<Project>
+  <!-- On-target checks for QClr.Usb's UVC streaming and QClr.Rt's FileWriter (task 0022, step 3), run by
+       tools/qclr_uvc_test.py. A Tier 0 program (netrt1.0) with no unsafe code, built for both architectures. -->
+  <PropertyGroup>
+    <QClrSdkDir Condition="'$(QClrSdkDir)' == ''">$(MSBuildThisFileDirectory)..\..\..\src\QClr.Sdk\Sdk\</QClrSdkDir>
+    <QClrUsbDir Condition="'$(QClrUsbDir)' == ''">$(QClrSdkDir)..\..\QClr.Usb\</QClrUsbDir>
+  </PropertyGroup>
+
+  <Import Project="$(QClrSdkDir)Sdk.props" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>netrt1.0</TargetFramework>
+    <RootNamespace>QClr.Tests.UvcChecks</RootNamespace>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <QClrQnxSdp Condition="'$(QClrQnxSdp)' == '' and '$(QNX_HOST)' == ''">D:\qnx800</QClrQnxSdp>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(QClrUsbDir)QClr.Usb.csproj" />
+    <QClrNativeSource Include="$(QClrUsbDir)native\qclr_usbdi.c" Module="qclr_usbdi" Libraries="usbdi" />
+  </ItemGroup>
+
+  <Import Project="$(QClrSdkDir)Sdk.targets" />
+</Project>

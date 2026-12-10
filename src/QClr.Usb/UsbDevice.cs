@@ -54,12 +54,13 @@ namespace QClr.Usb
         /// <summary>
         /// Attaches to the <paramref name="index"/>-th distinct interface of class <paramref name="cls"/> /
         /// <paramref name="subclass"/>, waiting up to <paramref name="timeoutMs"/> for it to appear.
-        /// <paramref name="eventPriority"/> is libusbdi's event thread's (callbacks run on it): keep it below sshd's 10
-        /// while developing. NoDevice when none appears; EBUSY when another client holds it.
+        /// <paramref name="eventPriority"/> is libusbdi's event thread's (callbacks run on it, and the wait for the
+        /// interface too): it must be above any priority that can occupy every core, or nothing arrives, the timeout
+        /// included. NoDevice when none appears; EBUSY when another client holds it.
         /// </summary>
         [Allocates]
         public static UsbError OpenClass(int cls, int subclass, int index, int timeoutMs, out UsbDevice device,
-            int eventPriority = 9)
+            int eventPriority = DefaultEventPriority)
         {
             int h = 0;
             var error = (UsbError)UsbNative.OpenClass(cls, subclass, index, timeoutMs, eventPriority, &h);
@@ -132,6 +133,12 @@ namespace QClr.Usb
         #endregion
 
         #region Fields
+
+        /// <summary>
+        /// libusbdi's event thread priority (task 0022, measured on the Pi 4): at 15 a camera streams cleanly under a
+        /// priority-10 load on every core; at 9 the same load starves it, so Open blocks until the load stops.
+        /// </summary>
+        public const int DefaultEventPriority = 15;
 
         private int handle;
 

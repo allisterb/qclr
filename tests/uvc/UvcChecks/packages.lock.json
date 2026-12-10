@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "dependencies": {
+    "netrt,Version=v1.0": {
+      "qclr.rt": {
+        "type": "Project"
+      },
+      "qclr.usb": {
+        "type": "Project",
+        "dependencies": {
+          "QClr.Rt": "[0.1.0, )"
+        }
+      }
+    }
+  }
+}

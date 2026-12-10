@@ -1,0 +1,252 @@
+using System;
+
+namespace QClr.Rt.Qnx
+{
+    /// <summary>
+    /// A file opened for writing (created, or truncated, with mode 0644), so programs write files without unsafe code
+    /// (task 0022). A handle into a small static table (a slot and a generation), so copies agree: after any copy's
+    /// <see cref="Dispose"/> the others get EBADF instead of writing to a descriptor the process has reused. Results
+    /// are errno values, 0 on success. Single-threaded, as Tier 0 is.
+    /// </summary>
+    // SAFETY: pointers are only to a stackalloc'd path buffer (bounded by its length check) and to fixed spans passed
+    // to write() with their own length; the descriptor comes from the slot table, checked by generation.
+    public unsafe struct FileWriter : IDisposable
+    {
+        #region Properties
+
+        public readonly bool IsOpen => Slot(handle) >= 0;
+
+        #endregion
+
+        #region Methods
+
+        /// <summary>
+        /// Creates or truncates <paramref name="path"/> (ASCII). ENAMETOOLONG from <see cref="PathMax"/> characters on,
+        /// EINVAL for a NUL or non-ASCII character, EMFILE when all <see cref="Slots"/> writers are open, else creat()'s
+        /// errno.
+        /// </summary>
+        [Allocates]
+        public static int Create(string path, out FileWriter writer)
+        {
+            writer = default;
+            if (path == null)
+            {
+                return Libc.EINVAL;
+            }
+
+            if (path.Length >= PathMax)
+            {
+                return ENAMETOOLONG;
+            }
+
+            byte* name = stackalloc byte[PathMax];
+            return Libc.CopyCString(path, name, PathMax) ? Open(name, out writer) : Libc.EINVAL;
+        }
+
+        /// <summary>As <see cref="Create(string, out FileWriter)"/>, for a path's bytes (a program argument, say).</summary>
+        [Allocates]
+        public static int Create(ReadOnlySpan<byte> path, out FileWriter writer)
+        {
+            writer = default;
+            if (path.Length >= PathMax)
+            {
+                return ENAMETOOLONG;
+            }
+
+            byte* name = stackalloc byte[PathMax];
+            for (int i = 0; i < path.Length; i++)
+            {
+                if (path[i] == 0 || path[i] > 0x7F)
+                {
+                    return Libc.EINVAL;
+                }
+
+                name[i] = path[i];
+            }
+
+            name[path.Length] = 0;
+            return Open(name, out writer);
+        }
+
+        /// <summary>Writes all of <paramref name="data"/>, looping over short writes and EINTR.</summary>
+        public readonly int Write(ReadOnlySpan<byte> data)
+        {
+            int slot = Slot(handle);
+            if (slot < 0)
+            {
+                return EBADF;
+            }
+
+            fixed (byte* start = data)
+            {
+                int done = 0;
+                while (done < data.Length)
+                {
+                    nint written = Libc.Write(table.Fds[slot] - 1, start + done, (nuint)(data.Length - done));
+                    if (written < 0)
+                    {
+                        int error = Libc.Errno();
+                        if (error != EINTR)
+                        {
+                            return error;
+                        }
+                    }
+                    else if (written == 0)
+                    {
+                        return Libc.EIO;
+                    }
+                    else
+                    {
+                        done += (int)written;
+                    }
+                }
+            }
+
+            return 0;
+        }
+
+        /// <summary>Writes a string literal's characters (ASCII; others become '?'), as <see cref="Runtime.Write(string)"/>.</summary>
+        public readonly int Write(string text)
+        {
+            if (text == null)
+            {
+                return Libc.EINVAL;
+            }
+
+            Span<byte> buffer = stackalloc byte[128];
+            for (int start = 0; start < text.Length; start += buffer.Length)
+            {
+                int count = Math.Min(buffer.Length, text.Length - start);
+                for (int i = 0; i < count; i++)
+                {
+                    char c = text[start + i];
+                    buffer[i] = c < 128 ? (byte)c : (byte)'?';
+                }
+
+                int error = Write(buffer.Slice(0, count));
+                if (error != 0)
+                {
+                    return error;
+                }
+            }
+
+            return 0;
+        }
+
+        /// <summary>Writes <paramref name="value"/> in decimal (a '-' for negatives), with no string operations.</summary>
+        public readonly int WriteDecimal(long value)
+        {
+            Span<byte> digits = stackalloc byte[20];
+            int at = digits.Length;
+            ulong magnitude = value < 0 ? (ulong)(-(value + 1)) + 1 : (ulong)value;
+            do
+            {
+                digits[--at] = (byte)('0' + (int)(magnitude % 10));
+                magnitude /= 10;
+            }
+            while (magnitude != 0);
+
+            if (value < 0)
+            {
+                digits[--at] = (byte)'-';
+            }
+
+            return Write(digits.Slice(at));
+        }
+
+        /// <summary>Closes the file: close()'s errno, or EBADF if this or another copy already did.</summary>
+        [Allocates]
+        public int Close()
+        {
+            int slot = Slot(handle);
+            handle = 0;
+            if (slot < 0)
+            {
+                return EBADF;
+            }
+
+            int fd = table.Fds[slot] - 1;
+            table.Fds[slot] = 0;
+            table.Generations[slot]++;
+            return Libc.Close(fd) == 0 ? 0 : Libc.Errno();
+        }
+
+        [Allocates]
+        public void Dispose() => Close();
+
+        private static int Open(byte* name, out FileWriter writer)
+        {
+            writer = default;
+            int slot = -1;
+            for (int i = 0; i < Slots; i++)
+            {
+                if (table.Fds[i] == 0 && table.Generations[i] < MaxGeneration - 1)
+                {
+                    slot = i;
+                    break;
+                }
+            }
+
+            if (slot < 0)
+            {
+                return EMFILE;
+            }
+
+            int fd = Libc.Create(name, Libc.FileMode644);
+            if (fd < 0)
+            {
+                return Libc.Errno();
+            }
+
+            table.Fds[slot] = fd + 1;
+            writer = new FileWriter { handle = (table.Generations[slot] + 1) << SlotBits | slot };
+            return 0;
+        }
+
+        // the slot of a live handle, or -1 (a stale copy, the default value, or a forged number)
+        private static int Slot(int handle)
+        {
+            int slot = handle & (Slots - 1);
+            int generation = (handle >> SlotBits) - 1;
+            return handle > 0 && table.Fds[slot] != 0 && table.Generations[slot] == generation ? slot : -1;
+        }
+
+        #endregion
+
+        #region Fields
+
+        /// <summary>Path bytes, the terminator included (QNX's PATH_MAX).</summary>
+        public const int PathMax = 1024;
+
+        /// <summary>Writers open at once.</summary>
+        public const int Slots = 1 << SlotBits;
+
+        public const int EINTR = 4;
+        public const int EBADF = 9;
+        public const int EMFILE = 24;
+        public const int ENAMETOOLONG = 78;
+
+        private const int SlotBits = 3;
+
+        // a slot whose generation would wrap past the int's sign is retired, never reused
+        private const int MaxGeneration = int.MaxValue >> SlotBits;
+
+        // zero-initialized (.bss, no static constructor): all slots free
+        private static Table table;
+
+        private int handle;
+
+        #endregion
+
+        #region Child types
+
+        // Fds holds descriptor + 1 (0: free); a handle carries generation + 1, so it's never 0 (the default is closed)
+        private struct Table
+        {
+            public fixed int Fds[Slots];
+            public fixed int Generations[Slots];
+        }
+
+        #endregion
+    }
+}

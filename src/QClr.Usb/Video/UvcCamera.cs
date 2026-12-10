@@ -23,9 +23,9 @@ namespace QClr.Usb.Video
         /// <summary>
         /// Attaches to the <paramref name="index"/>-th UVC streaming interface, waiting up to <paramref name="timeoutMs"/>.
         /// NoDevice if none appears; EBUSY if another client (the Sensor Framework service, libcapture) holds it.
-        /// <paramref name="eventPriority"/>: libusbdi's event thread, where the URB callbacks run; 9 keeps a callback
-        /// storm below sshd. Compute at the caller's priority 10 lasting more than one URB (8 ms) starves that thread and
-        /// loses data at the bus (reported as a gap): block in <see cref="UvcStream.Next"/>, or run below it.
+        /// <paramref name="eventPriority"/>: libusbdi's event thread, where the URB callbacks run (default
+        /// <see cref="UsbDevice.DefaultEventPriority"/>, 15). Keep it above anything that can occupy every core: compute
+        /// above it lasting more than one URB (8 ms) loses data at the bus (reported as a gap), and starves Open.
         /// Open is where the camera's memory is allocated, all of it, once: libusbdi's connection, and a reservation of
         /// <paramref name="transferBytes"/> of DMA memory (≤ 16 MiB) with <paramref name="buffers"/> URBs (4-64) that
         /// every later stream's transfer buffers are carved from. Start and Stop allocate nothing; Close frees it. A
@@ -35,7 +35,7 @@ namespace QClr.Usb.Video
         /// open.
         /// </summary>
         [Allocates]
-        public static UvcError Open(int index, int timeoutMs, out UvcCamera camera, int eventPriority = 9,
+        public static UvcError Open(int index, int timeoutMs, out UvcCamera camera, int eventPriority = UsbDevice.DefaultEventPriority,
             uint transferBytes = DefaultTransferBytes, int buffers = DefaultBuffers)
         {
             camera = default;
