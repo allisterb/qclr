@@ -132,6 +132,42 @@ or a null dereference stops first at the C# line as SIGFPE or SIGSEGV.
 **By hand:** `dotnet build App -c Debug -t:QClrWriteNativeDebugOptions -tl:off` prints a
 `Debug.MIDebugLaunch /Executable:… /OptionsFile:…` line for VS's Command Window.
 
+## Tier 0's subset, checked as you type
+
+Tier 0 compiles a subset of C#: no heap, no exceptions, no string operations. The Tier 0 analyzer (task 0020) marks
+what falls outside it while you edit, in Visual Studio, VS Code and `dotnet build`, before ILCompiler runs. The link-time
+check (QCLR1063) stays the final word.
+
+| Rule | Reports | Instead |
+|---|---|---|
+| QCLR2001 | `new` of a class, anonymous types, `new T()` | a struct; `stackalloc`; an object created once in a `static readonly` field |
+| QCLR2002 | arrays created at run time (`new int[n]`, `[1, 2]`, `params`), multi-dimensional arrays | `Span<T>` over `stackalloc`; a `static readonly` array of constant numbers (see below) |
+| QCLR2003 | boxing: a struct as `object` or an interface, `Equals`/`GetHashCode` a struct doesn't override, `is IThing` on a struct | generics constrained to the interface |
+| QCLR2004 | lambdas, method groups converted to delegates, events | function pointers (`delegate*`, `&Method`) |
+| QCLR2005 | `throw` | `Runtime.Fail(reason, message)` |
+| QCLR2006 | `catch` (it never runs) | `try`/`finally` still works |
+| QCLR2007 | string `+`, `+=`, interpolation, `==`, string `switch` | `Runtime.Write` each part; compare `"x"u8` spans |
+| QCLR2008 | `lock`, `async`/`await`, `typeof` | a periodic loop; a libc mutex |
+| QCLR2009 | a `DllImport` other than exactly `"libc"`, `"libc.so"` or `"*"` | link the function in and import it from `libc` |
+
+**Static initialization** (static field initializers and static constructors), where ILCompiler can freeze objects
+into the executable at compile time:
+- A constant array of numbers, enums or structs without references, at most 8192 elements, stored as is in the type's
+  own static field, is static data: no diagnostic. So is an empty array.
+- Other `new` of a class or array there is a warning: it links only if ILCompiler freezes it, and otherwise fails with
+  QCLR1063. `TreatWarningsAsErrors` makes these errors too.
+- Arrays ILCompiler can't freeze (of strings or objects, or longer than 8192) are errors, as are multi-dimensional
+  arrays anywhere, anonymous types and `new T()`.
+
+**Turning it off:** `<QClrTier0Analyzer>false</QClrTier0Analyzer>` in the project, or one rule in `.editorconfig`
+(`dotnet_diagnostic.QCLR2001.severity = none`) or with `#pragma warning disable QCLR2001`.
+
+**Requirements:**
+- For squiggles: Visual Studio 2022 17.8 or later (the analyzer is built against Roslyn 4.8), or VS Code's C#
+  extension. Builds report the rules with any .NET 10 SDK, older VS 2022 included, since they use the SDK's compiler.
+- In this repository, the build makes `src/QClr.Analyzers` (Release) first. Visual Studio caches analyzer DLLs, so
+  restart it after the analyzer changes.
+
 ## Things to try
 
 | Try | Expect |
@@ -140,7 +176,9 @@ or a null dereference stops first at the C# line as SIGFPE or SIGSEGV.
 | Build in the IDE | Both executables built; a list of static constructors only if a type can't be pre-initialized |
 | Manage NuGet Packages on App, or uncomment the `PackageReference` in `App.csproj` | NU1202: not compatible with netrt1.0 |
 | Uncomment the `Reference` in `App.csproj` | QCLR1065, before compiling |
-| In `Program.cs`, store a `new object()` in a static field | QCLR1063 at link time (Tier 0 has no heap) |
-| `string s = "a" + samples;` | A compiler error: QClr.Rt has no `String.Concat` |
+| In `Main`, `object o = samples;` | A QCLR2003 squiggle while you type; the build stops there |
+| `string s = "a" + samples;` | QCLR2007: QClr.Rt has no `String.Concat` |
+| `throw new System.Exception();` | QCLR2005, pointing at `Runtime.Fail` |
+| With `<QClrTier0Analyzer>false</QClrTier0Analyzer>`, in `Main` store a `new object()` in a static field | Reaches the link: QCLR1063 (Tier 0 has no heap) |
 | F5 in VS 2022 with the QCLR extension | Builds (QCLR pane), uploads, stops at your breakpoint; see "Debugging in Visual Studio 2022" |
 | F5 in the Release configuration | Refused: QCLR1069, "needs a Debug build" |

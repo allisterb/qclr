@@ -114,7 +114,7 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    from Sdk/tools/QClr.Rt and its native layer from the package; programs are tests/tier0/<name>/Program.cs.
                    Needs ilc.exe of runtime.win-x64.Microsoft.DotNet.ILCompiler 10.0.15 in this user's NuGet cache (passed
                    as QClrIlc, since the fixtures restore into --work/packages) and the SDP at --sdp (default D:/qnx800,
-                   as QClrQnxSdp); without either, tier0-pack still runs and the other 31 are reported as skipped.
+                   as QClrQnxSdp); without either, tier0-pack still runs and the other 35 are reported as skipped.
                    tier0-pack: Sdk/QClr.Native.targets, QClr.Rt.dll and native/*.c, *.S, *.h (byte-identical to
                    src/QClr.Rt/native) in the package, and netrt1.0's reference layout, only
                    Sdk/ref/netrt/v1.0/RedistList/FrameworkList.xml (byte-identical to src/QClr.Sdk's).
@@ -135,7 +135,15 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    QClrRuntime native; nothing compiled), each naming netrt1.0; tier0-qclr1060 (QClrArch=arm, a
                    QClrIlc that doesn't exist, and a QClrRtDir with the native layer but no QClr.Rt.dll; nothing
                    compiled), tier0-qclr1061 (no QClrQnxSdp, QNX_HOST and QNX_TARGET removed from the child's
-                   environment), tier0-qclr1063 (Alloc: names RhpNew and the map; no executable left),
+                   environment), tier0-qclr1063 (Alloc with QClrTier0Analyzer=false: names RhpNew and the map; no
+                   executable left). The Tier 0 analyzer (task 0020): tier0-analyzer (a program with boxing, a run-time
+                   array and a throw fails with exactly QCLR2003, QCLR2002 and QCLR2005 at their file(line,col) and
+                   nothing compiled; with VS 2022's MSBuild.exe too, if installed), tier0-analyzer-clean (Hello and
+                   Checks build without warnings), tier0-analyzer-design-time (DesignTimeBuild=true has the package's
+                   Sdk/tools/QClr.Analyzers/QClr.Analyzers.dll as its one Analyzer item; none with
+                   QClrTier0Analyzer=false), tier0-qclr1071 (a missing QClrAnalyzerPath: the build succeeds with that
+                   one warning). tier0-pack also checks the package's Sdk/tools/QClr.Analyzers holds only
+                   QClr.Analyzers.dll, defining the rules.
                    tier0-qclr1041 (QClrRunLocal=true), tier0-nu1202 (a PackageReference to the local feed's net10.0
                    UnixAsset package: "is not compatible with netrt10 (netrt,Version=v1.0)"; nothing compiled),
                    tier0-nu1201 (a ProjectReference to a net10.0 class library; nothing compiled), tier0-qclr1065 (a raw
@@ -187,7 +195,7 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    executables, obj/.../qnx/flags.txt and obj/.../qnx/<arch>'s program.o, program, the copied
                    qclr_rt.c and .S, .map.xml, ilc.log and link.log.
 
---only tier0 runs the setup and then the tier0-* checks alone (32 expected).
+--only tier0 runs the setup and then the tier0-* checks alone (36 expected).
 
 Every dotnet command's output is saved under --work/logs. Exits 1 unless every check passed (or was skipped as above).
 """
@@ -245,9 +253,9 @@ TIER0_STUBS = {"x86_64": "qclr_rt_x64.S", "aarch64": "qclr_rt_arm64.S"}  # copie
 TIER0_SPACED = "Tier0 Prüf é"  # qcc can't take a path with a space: the targets link in obj/ with relative names
 ILC_PACKAGE, ILC_VERSION = "runtime.win-x64.microsoft.dotnet.ilcompiler", "10.0.15"  # tests/tier0/Ilc.csproj's
 DEFAULT_SDP = Path("D:/qnx800")
-EXPECTED = 87  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
+EXPECTED = 91  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
 #                deployfiles-mono-references, 4 run-arguments, deploy-unicode, clean-response-files, 5 native-*,
-#                3 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean, 32 tier0-*
+#                3 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean, 36 tier0-*
 
 MAIN_CS = """namespace QClr.SdkTest
 {
@@ -1975,8 +1983,14 @@ def check_tier0_pack(ctx, nupkg_path):
     with zipfile.ZipFile(nupkg_path) as z:
         names = {n for n in z.namelist() if not n.endswith("/")}
         sources = sorted(p for p in TIER0_NATIVE.iterdir() if p.suffix in (".c", ".S", ".h"))
-        need = ["Sdk/QClr.Native.targets", TIER0_IN_PACKAGE + "QClr.Rt.dll"]
+        need = ["Sdk/QClr.Native.targets", TIER0_IN_PACKAGE + "QClr.Rt.dll", TIER0_ANALYZER_IN_PACKAGE]
         problems += [f"{n} missing from the package" for n in need if n not in names]
+        # the analyzer is one DLL (the compiler supplies Roslyn), and it's ours: its messages name the rules
+        analyzer_folder = TIER0_ANALYZER_IN_PACKAGE.rsplit("/", 1)[0] + "/"
+        if extra := sorted(n for n in names if n.startswith(analyzer_folder) and n != TIER0_ANALYZER_IN_PACKAGE):
+            problems.append(f"{analyzer_folder} holds more than QClr.Analyzers.dll: {extra}")
+        if TIER0_ANALYZER_IN_PACKAGE in names and "QCLR2009".encode("utf-16-le") not in z.read(TIER0_ANALYZER_IN_PACKAGE):
+            problems.append(f"{TIER0_ANALYZER_IN_PACKAGE} doesn't define QCLR2009")
         ref_source = SDK_DIR / TIER0_REF
         if TIER0_REF not in names:
             problems.append(f"{TIER0_REF} missing from the package")
@@ -2195,6 +2209,101 @@ def check_tier0_qclr1063(ctx):
                            "-p:QClrTier0Analyzer=false", *tier0_props(ctx))
     if any(tier0_exe(proj, arch).exists() for arch in TIER0_ARCHS):
         problems.append("an executable was left behind by the failed link")
+    return problems
+
+
+TIER0_ANALYZER_IN_PACKAGE = "Sdk/tools/QClr.Analyzers/QClr.Analyzers.dll"
+# Tier 0 analyzer violations (task 0020) at known places: boxing, a run-time array, a throw
+T0_VIOLATIONS_CS = """using QClr.Rt;
+static class Program
+{
+    private static object stored;
+    static int Main()
+    {
+        stored = Runtime.ArgumentCount;
+        int[] a = new int[Runtime.ArgumentCount];
+        if (a.Length > 9) throw new System.Exception();
+        return stored == null ? 1 : 0;
+    }
+}
+"""
+T0_VIOLATIONS = ["Program.cs(7,18): error QCLR2003", "Program.cs(8,19): error QCLR2002", "Program.cs(9,27): error QCLR2005"]
+
+
+def analyzer_problems(what, r, proj):
+    """A build of T0_VIOLATIONS_CS must stop at the analyzer: exactly its three errors at their lines, and nothing
+    compiled, so ILCompiler never ran."""
+    problems = []
+    if not r.rc:
+        problems.append(f"{what} succeeded (log {r.log})")
+    if r.errors != ["QCLR2002", "QCLR2003", "QCLR2005"]:
+        problems.append(f"{what}: error codes {r.errors}, expected QCLR2002, QCLR2003 and QCLR2005 (log {r.log})")
+    problems += [f"{what} has no '{e}' (log {r.log})" for e in T0_VIOLATIONS if e not in r.out]
+    if compiled := tier0_compiled(proj):
+        problems.append(f"{what} compiled {compiled}: the analyzer's errors didn't stop it before ILCompiler")
+    return problems
+
+
+def check_tier0_analyzer(ctx):
+    """Task 0020's analyzer, from the package's Sdk/tools/QClr.Analyzers: a program with boxing, a run-time array and a
+    throw fails with exactly QCLR2003, QCLR2002 and QCLR2005 at their file(line,col), before anything is compiled;
+    VS 2022's MSBuild.exe, if installed, gives the same."""
+    proj = tier0_project(ctx, "T0Violations", None, text=T0_VIOLATIONS_CS)
+    problems = analyzer_problems("dotnet build", ctx.build("tier0-analyzer", proj, *tier0_props(ctx)), proj)
+    if VS_MSBUILD.is_file():
+        vs = tier0_project(ctx, "T0ViolationsVs", None, text=T0_VIOLATIONS_CS)
+        r = ctx.run("tier0-analyzer-vs", [str(VS_MSBUILD), str(vs), "-restore", "-t:Build", "-nologo", "-nodeReuse:false",
+                                          "-v:m", *tier0_props(ctx)], vs.parent)
+        problems += analyzer_problems("VS 2022 MSBuild", r, vs)
+    else:
+        print(f"tier0-analyzer: no {VS_MSBUILD}, the VS 2022 MSBuild part is left out", flush=True)
+    return problems
+
+
+def check_tier0_analyzer_clean(ctx):
+    """With the analyzer on (the default), tests/tier0's Hello and Checks build without warnings (Loop is
+    tier0-build's)."""
+    problems = []
+    for name in ("Hello", "Checks"):
+        proj = tier0_project(ctx, f"T0Clean{name}", name)
+        ctx.build(f"tier0-analyzer-clean-{name.lower()}", proj, *tier0_props(ctx)).built(problems, f"{name} with the analyzer")
+    return problems
+
+
+def analyzer_items(r):
+    return [i.get("FullPath", i.get("Identity", "")) for i in r.json().get("Items", {}).get("Analyzer", [])]
+
+
+def check_tier0_analyzer_design_time(ctx):
+    """A design-time build (DesignTimeBuild=true, -t:ResolveReferences) has one Analyzer item, the restored package's
+    Sdk/tools/QClr.Analyzers/QClr.Analyzers.dll; with QClrTier0Analyzer=false it has none."""
+    proj = tier0_project(ctx, "T0DesignTime", "Loop")
+    problems = []
+    r = ctx.msbuild("tier0-analyzer-design-time", proj, "-restore", "-t:ResolveReferences", "-p:DesignTimeBuild=true",
+                    "-getItem:Analyzer", *tier0_props(ctx))
+    items = analyzer_items(r) if not r.rc else None
+    want = ctx.packages / "qclr.sdk" / ctx.version.lower() / TIER0_ANALYZER_IN_PACKAGE
+    if items is None:
+        problems.append(f"the design-time build failed (exit {r.rc}, errors {r.errors}, log {r.log})")
+    elif [norm(i) for i in items if i.endswith("QClr.Analyzers.dll")] != [norm(want)] or not want.is_file():
+        problems.append(f"the design-time Analyzer items are {items}, expected one, {want} (log {r.log})")
+    r = ctx.msbuild("tier0-analyzer-design-time-off", proj, "-t:ResolveReferences", "-p:DesignTimeBuild=true",
+                    "-p:QClrTier0Analyzer=false", "-getItem:Analyzer", *tier0_props(ctx))
+    if r.rc or any(i.endswith("QClr.Analyzers.dll") for i in analyzer_items(r)):
+        problems.append(f"with QClrTier0Analyzer=false: exit {r.rc} or the analyzer is still an item (log {r.log})")
+    return problems
+
+
+def check_tier0_qclr1071(ctx):
+    """QClrAnalyzerPath naming a file that doesn't exist: the build still succeeds, with the one warning QCLR1071."""
+    proj = tier0_project(ctx, "T0NoAnalyzer", "Loop")
+    r = ctx.build("tier0-qclr1071", proj, f"-p:QClrAnalyzerPath={ctx.work / 'missing' / 'QClr.Analyzers.dll'}",
+                  *tier0_props(ctx))
+    problems = []
+    if r.built(problems, "the build without the analyzer", warnings=False) and r.warning_codes != ["QCLR1071"]:
+        problems.append(f"warning codes {r.warning_codes}, expected [QCLR1071] (log {r.log})")
+    elif "The Tier 0 analyzer isn't at" not in r.out:
+        problems.append(f"QCLR1071's message is missing (log {r.log})")
     return problems
 
 
@@ -2890,6 +2999,9 @@ TIER0_CHECKS = [("tier0-build", check_tier0_build), ("tier0-spaced-path", check_
                 ("tier0-qclr1001", check_tier0_qclr1001), ("tier0-qclr1001-net", check_tier0_qclr1001_net),
                 ("tier0-qclr1060", check_tier0_qclr1060),
                 ("tier0-qclr1061", check_tier0_qclr1061), ("tier0-qclr1063", check_tier0_qclr1063),
+                ("tier0-analyzer", check_tier0_analyzer), ("tier0-analyzer-clean", check_tier0_analyzer_clean),
+                ("tier0-analyzer-design-time", check_tier0_analyzer_design_time),
+                ("tier0-qclr1071", check_tier0_qclr1071),
                 ("tier0-qclr1041", check_tier0_qclr1041), ("tier0-nu1202", check_tier0_nu1202),
                 ("tier0-nu1201", check_tier0_nu1201), ("tier0-qclr1065", check_tier0_qclr1065),
                 ("tier0-library", check_tier0_library), ("tier0-defines", check_tier0_defines),
