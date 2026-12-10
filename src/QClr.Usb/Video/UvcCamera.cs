@@ -204,7 +204,10 @@ namespace QClr.Usb.Video
             return UvcError.Ok;
         }
 
-        /// <summary>Stops any stream and detaches. EBADF if already closed (by any copy).</summary>
+        /// <summary>
+        /// Stops any stream and detaches. EBADF if already closed (by any copy); ETIMEDOUT if the stream didn't stop, and
+        /// the device is leaked.
+        /// </summary>
         [Allocates]
         public UvcError Close() => (UvcError)device.Close();
 

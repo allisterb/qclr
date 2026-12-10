@@ -13,7 +13,10 @@ namespace QClr.Usb.Video
         /// <summary>A closed or stale handle (any copy was disposed).</summary>
         EBADF = 9,
 
-        /// <summary>Open couldn't reserve the transfer memory (DMA pool, URBs) or the doorbell channel.</summary>
+        /// <summary>
+        /// Open couldn't allocate DMA memory or URBs (control, or the transfer reservation). A doorbell channel failure returns ChannelCreate's
+        /// or ConnectAttach's own errno (EAGAIN, for one).
+        /// </summary>
         ENOMEM = 12,
 
         /// <summary>A stream is running, or another client holds the camera's interface (the Sensor Framework service, libcapture).</summary>
@@ -99,7 +102,11 @@ namespace QClr.Usb.Video
         /// <summary>Frames returned by this stream, this one included.</summary>
         public uint Sequence;
 
-        /// <summary>Frames dropped (short, errored, overlong, or lost to a gap) since the previous one returned.</summary>
+        /// <summary>
+        /// Frames dropped (short, errored, overlong, or cut by a gap) since the previous one returned. Whole frames
+        /// inside a gap aren't seen, so aren't counted: see <see cref="UvcStats.Overruns"/> and <see
+        /// cref="UvcStats.BusLosses"/>.
+        /// </summary>
         public uint DroppedBefore;
     }
 

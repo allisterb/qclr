@@ -175,7 +175,7 @@ namespace QClr.Usb.Video
             return UvcPushResult.None;
         }
 
-        /// <summary>Data was lost: drops any partial frame (counted if it had bytes) and forgets the FID.</summary>
+        /// <summary>Data was lost: drops any partial frame (counted if it had bytes or was bad) and forgets the FID.</summary>
         public void Gap()
         {
             if (state == FillingState && (fill > 0 || bad))

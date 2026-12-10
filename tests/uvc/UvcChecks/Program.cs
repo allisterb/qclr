@@ -5,8 +5,8 @@
 //   UvcChecks nodevice                           Open with no camera: NoDevice within the timeout plus 1 s
 //   UvcChecks camera                             busy start, small storage, stale copies, a bigger second mode
 //   UvcChecks busy <evtprio|0> <frames> <workMs> CPU work after each frame at the caller's priority (evtprio 0: the
-//                                                default): frames keep
-//                                                coming, losses are counted, not errors ("[UVC] busy ..." line)
+//                                                default): frames keep coming, losses are counted, not errors
+//                                                ("[UVC] busy ..." line)
 using System;
 using QClr.Rt;
 using QClr.Rt.Qnx;
@@ -95,6 +95,7 @@ static class Program
         Check("file_reuse_create", error == 0, error);
         Check("file_reuse_stale_copy", !stale.IsOpen && stale.Write("x") == FileWriter.EBADF &&
             stale.Close() == FileWriter.EBADF && reused.Write("ok\n") == 0);
+        Check("file_write_null", reused.Write((string)null) == Libc.EINVAL);
         Check("file_reuse_close", reused.Close() == 0);
 
         Span<byte> tooLong = stackalloc byte[FileWriter.PathMax];
