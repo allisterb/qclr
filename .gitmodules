@@ -20,3 +20,6 @@
 [submodule "ext/debugger-libs"]
 	path = ext/debugger-libs
 	url = https://github.com/allisterb/debugger-libs.git
+[submodule "ext/qclr-examples"]
+	path = ext/qclr-examples
+	url = https://github.com/allisterb/qclr-examples.git
