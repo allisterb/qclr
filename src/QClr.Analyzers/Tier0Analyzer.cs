@@ -107,7 +107,9 @@ namespace QClr.Analyzers
                 ? $"This call's params array ('{Display(array.Type)}')"
                 : $"'new {Display(array.Type)}'";
             var constant = constantSizes && (array.Initializer is null || IsConstant(array.Initializer));
-            ReportArray(c.ReportDiagnostic, array.Syntax, what, constant && IsStaticStore(array, c.ContainingSymbol), InStaticInitialization(array, c.ContainingSymbol));
+            var length = array.DimensionSizes.Length == 1 ? array.DimensionSizes[0].ConstantValue.Value as int? : null;
+            ReportArray(c.ReportDiagnostic, array.Syntax, what, array.Type as IArrayTypeSymbol, length,
+                constant && IsStaticStore(array, c.ContainingSymbol), InStaticInitialization(array, c.ContainingSymbol));
         }
 
         // QCLR2002: a collection expression typed as an array (from syntax: Roslyn 4.8 has no ICollectionExpressionOperation)
@@ -124,8 +126,8 @@ namespace QClr.Analyzers
             var constant = node.Elements.All(e => e is ExpressionElementSyntax x && c.SemanticModel.GetConstantValue(x.Expression, c.CancellationToken).HasValue);
             var insideFunction = node.Ancestors().TakeWhile(a => !(a is MemberDeclarationSyntax))
                 .Any(a => a is AnonymousFunctionExpressionSyntax || a is LocalFunctionStatementSyntax);
-            ReportArray(c.ReportDiagnostic, node, $"This collection expression ('{Display(type)}')",
-                constant && IsStaticStore(node, c.SemanticModel, c.ContainingSymbol, c.CancellationToken), !insideFunction && IsStaticInitializer(c.ContainingSymbol));
+            ReportArray(c.ReportDiagnostic, node, $"This collection expression ('{Display(type)}')", type, node.Elements.Count,
+                constant &&IsStaticStore(node, c.SemanticModel, c.ContainingSymbol, c.CancellationToken), !insideFunction && IsStaticInitializer(c.ContainingSymbol));
         }
 
         // QCLR2003: a concrete value type converted to object, an interface, ValueType or Enum
@@ -358,18 +360,34 @@ namespace QClr.Analyzers
         }
 
         // constantStore: constant sizes and elements, stored as is in a static field or property, which task 0017 measured
-        // pre-initializing to static data; other arrays in static initialization get the warning
-        private static void ReportArray(System.Action<Diagnostic> report, SyntaxNode node, string what, bool constantStore, bool staticInitialization)
+        // pre-initializing to static data; other arrays in static initialization get the warning. ILCompiler's
+        // pre-initializer (TypePreinit.cs) freezes only one-dimensional arrays of up to 8192 elements without references;
+        // QClr.Rt can't compile multi-dimensional arrays at all
+        private static void ReportArray(System.Action<Diagnostic> report, SyntaxNode node, string what, IArrayTypeSymbol? type, int? length,
+            bool constantStore, bool staticInitialization)
         {
-            if (staticInitialization && constantStore)
+            var location = node.GetLocation();
+            if (type is { Rank: > 1 })
+            {
+                report(Diagnostic.Create(Tier0Descriptors.heapArray, location,
+                    $"{what} is a multi-dimensional array, which Tier 0 doesn't have: use a one-dimensional array indexed row * width + column"));
+                return;
+            }
+
+            // an empty array of references freezes too; Align8 limits apply only to 32-bit targets, which QCLR has none of
+            var preinitializable = type is { Rank: 1 } && (length == 0 || type.ElementType.IsUnmanagedType && (length ?? 0) <= 8192);
+            if (staticInitialization && constantStore && preinitializable)
             {
                 return;
             }
 
-            report(staticInitialization
-                ? Diagnostic.Create(Tier0Descriptors.heapArray, node.GetLocation(), DiagnosticSeverity.Warning, null, null,
+            report(staticInitialization && preinitializable
+                ? Diagnostic.Create(Tier0Descriptors.heapArray, location, DiagnosticSeverity.Warning, null, null,
                     $"{what} in static initialization links only if ILCompiler pre-initializes it; if it can't, the link fails (QCLR1063)")
-                : Diagnostic.Create(Tier0Descriptors.heapArray, node.GetLocation(),
+                : staticInitialization
+                ? Diagnostic.Create(Tier0Descriptors.heapArray, location,
+                    $"{what} in static initialization can't be pre-initialized by ILCompiler (its elements hold references, or it has more than 8192), so it allocates on the heap, which Tier 0 doesn't have")
+                : Diagnostic.Create(Tier0Descriptors.heapArray, location,
                     $"{what} allocates an array on the heap, which Tier 0 doesn't have: use stackalloc with Span<T>, or a static readonly array with constant elements"));
         }
 
@@ -495,7 +513,10 @@ namespace QClr.Analyzers
 
         private static bool IsNullConstant(IOperation op) => op.ConstantValue.HasValue && op.ConstantValue.Value is null;
 
-        private static string Display(ITypeSymbol? type) => type?.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat) ?? "?";
+        // multi-dimensional arrays as C# writes them (int[,], not int[*,*])
+        private static string Display(ITypeSymbol? type) => type is IArrayTypeSymbol { Rank: > 1 } array
+            ? $"{Display(array.ElementType)}[{new string(',', array.Rank - 1)}]"
+            : type?.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat) ?? "?";
         #endregion
     }
 }
