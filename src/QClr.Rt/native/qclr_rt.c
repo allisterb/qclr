@@ -164,6 +164,7 @@ void RhDebugBreak(void)
 /* ---- QClr.Rt.Qnx helpers: what libc offers only as inline functions, macros or structures. ---- */
 
 #include <sys/neutrino.h>
+#include <sys/siginfo.h>
 #include <sys/syspage.h>
 
 /* errno, read by managed code right after the call that set it (DllImport SetLastError isn't supported). */
@@ -332,6 +333,69 @@ int qclr_rt_receive_pulse_until(int chid, int code, int64_t deadlineNs, int *val
             return 0;
         }
     }
+}
+
+/* One pulse of any code, kernel (negative) codes included, on chid until CLOCK_MONOTONIC reaches deadlineNs (absolute;
+   a passed deadline still takes a queued pulse, so it polls). Nothing is dropped, so each call costs the caller exactly
+   one pulse: a flood can't hold it here. 0 with *code, *value and *scoid (the sender's connection) set, ETIMEDOUT, or
+   errno. (task 0023) */
+int qclr_rt_receive_any_pulse_until(int chid, int64_t deadlineNs, int *code, int *value, int *scoid)
+{
+    struct _pulse pulse;
+    if (deadlineNs < 0)
+    {
+        deadlineNs = 0;
+    }
+
+    for (;;)
+    {
+        uint64_t deadline = (uint64_t)deadlineNs;
+        if (TimerTimeout(CLOCK_MONOTONIC, TIMER_ABSTIME | _NTO_TIMEOUT_RECEIVE, NULL, &deadline, NULL) == -1)
+        {
+            return errno;
+        }
+
+        if (MsgReceivePulse(chid, &pulse, sizeof(pulse), NULL) == -1)
+        {
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            return errno;
+        }
+
+        *code = pulse.code;
+        *value = pulse.value.sival_int;
+        *scoid = pulse.scoid;
+        return 0;
+    }
+}
+
+/* The pid of the process behind a server connection id (a pulse's or message's scoid), from the kernel: the pid, or
+   -errno. No group list is asked for, so the fixed-size structure suffices. (task 0023) */
+int qclr_rt_sender_pid(int scoid)
+{
+    struct _client_info info;
+    if (ConnectClientInfo(scoid, &info, 0) == -1)
+    {
+        return -errno;
+    }
+    return info.pid;
+}
+
+/* A channel with a private pool of `pulses` kernel pulses (ChannelCreatePulsePool). options = _NTO_CHO_CUSTOM_EVENT
+   with a SIGEV_NONE event: when the pool is empty further sends fail with EAGAIN (measured on QNX 8); without it the
+   kernel SIGKILLs the channel's owner. The chid, or -errno. (task 0023) */
+int qclr_rt_channel_create_pool(unsigned flags, unsigned pulses)
+{
+    struct nto_channel_config config;
+    memset(&config, 0, sizeof(config));
+    SIGEV_NONE_INIT(&config.event);
+    config.num_pulses = pulses;
+    config.rearm_threshold = 0;
+    config.options = _NTO_CHO_CUSTOM_EVENT;
+    int chid = ChannelCreatePulsePool(flags, &config);
+    return chid == -1 ? -errno : chid;
 }
 
 /*

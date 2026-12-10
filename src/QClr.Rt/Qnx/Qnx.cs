@@ -238,12 +238,26 @@ namespace QClr.Rt.Qnx
 
         /// <summary>
         /// A channel to receive pulses on: its chid (≥ 0), or -errno. Fixed priority (the default) keeps a pulse from a
-        /// lower-priority sender from changing the receiving thread's priority.
+        /// lower-priority sender from changing the receiving thread's priority. <paramref name="pulsePool"/> &gt; 0 gives
+        /// the channel its own pool of that many kernel pulses: a flood then can't use system memory, and once the pool
+        /// is empty further sends fail with EAGAIN in the sender (a pool made without QNX's custom event would SIGKILL
+        /// the owner instead). Received pulses return to the pool.
         /// </summary>
         [Allocates]
-        public static int CreateChannel(bool fixedPriority = true)
+        public static int CreateChannel(bool fixedPriority = true, int pulsePool = 0)
         {
-            int chid = Native.ChannelCreate(fixedPriority ? ChannelFixedPriority : 0);
+            if (pulsePool < 0)
+            {
+                return -EINVAL;
+            }
+
+            int flags = fixedPriority ? ChannelFixedPriority : 0;
+            if (pulsePool > 0)
+            {
+                return Native.ChannelCreatePool((uint)flags, (uint)pulsePool);
+            }
+
+            int chid = Native.ChannelCreate(flags);
             return chid == -1 ? -Native.Errno() : chid;
         }
 
@@ -325,6 +339,26 @@ namespace QClr.Rt.Qnx
             return error;
         }
 
+        /// <summary>
+        /// Takes one pulse of any code from <paramref name="channel"/>, waiting until CLOCK_MONOTONIC reaches
+        /// <paramref name="deadlineNanoseconds"/> (absolute; a passed deadline polls). Kernel pulses (negative codes)
+        /// are returned too, never dropped inside the call, so a caller that budgets calls budgets pulses.
+        /// <paramref name="scoid"/> identifies the sender's connection (<see cref="SenderPid"/>). 0, ETIMEDOUT, or
+        /// another errno (EBADF, ESRCH for a bad channel).
+        /// </summary>
+        public static int ReceiveAnyUntil(int channel, long deadlineNanoseconds, out int code, out int value, out int scoid)
+        {
+            int c = 0, v = 0, s = 0;
+            int error = Native.ReceiveAnyPulseUntil(channel, deadlineNanoseconds, &c, &v, &s);
+            code = c;
+            value = v;
+            scoid = s;
+            return error;
+        }
+
+        /// <summary>The pid of the process behind <paramref name="scoid"/>, from the kernel, or -errno.</summary>
+        public static int SenderPid(int scoid) => Native.SenderPid(scoid);
+
         /// <summary>Closes a connection from <see cref="Connect"/> or <see cref="Open"/>. Errno.</summary>
         [Allocates]
         public static int Disconnect(int connection) => Native.ConnectDetach(connection) == -1 ? Native.Errno() : 0;
@@ -343,6 +377,17 @@ namespace QClr.Rt.Qnx
         private const uint MaxPulseCode = 127;
         private const int EINVAL = 22;
         private const int ENAMETOOLONG = 78;
+
+        #endregion
+    }
+
+    /// <summary>This process.</summary>
+    public static class Process
+    {
+        #region Properties
+
+        /// <summary>The process id (getpid).</summary>
+        public static int Id => Native.GetPid();
 
         #endregion
     }
@@ -398,6 +443,19 @@ namespace QClr.Rt.Qnx
 
         [DllImport("libc", EntryPoint = "qclr_rt_receive_pulse_until")]
         internal static extern int ReceivePulseUntil(int chid, int code, long deadlineNs, int* value);
+
+        [DllImport("libc", EntryPoint = "qclr_rt_receive_any_pulse_until")]
+        internal static extern int ReceiveAnyPulseUntil(int chid, long deadlineNs, int* code, int* value, int* scoid);
+
+        [DllImport("libc", EntryPoint = "qclr_rt_sender_pid")]
+        internal static extern int SenderPid(int scoid);
+
+        [Allocates]
+        [DllImport("libc", EntryPoint = "qclr_rt_channel_create_pool")]
+        internal static extern int ChannelCreatePool(uint flags, uint pulses);
+
+        [DllImport("libc", EntryPoint = "getpid")]
+        internal static extern int GetPid();
 
         [Allocates]
         [DllImport("libc", EntryPoint = "ChannelCreate")]

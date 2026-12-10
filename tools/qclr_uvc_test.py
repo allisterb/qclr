@@ -44,8 +44,9 @@ BUSY = re.compile(r"\[UVC\] busy frames=(\d+) errors=(\d+) dropped=(\d+) overrun
 
 
 class Target:
-    def __init__(self, host, known_hosts, identity):
+    def __init__(self, host, known_hosts, identity, remote=REMOTE):
         self.dest = "root" + "@" + host
+        self.remote = remote  # the folder upload fills and run works in (qclr_vision_test.py passes its own)
         self.opts = ["-i", str(identity), "-o", f"UserKnownHostsFile={Path(known_hosts).as_posix()}",
                      "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
 
@@ -54,20 +55,21 @@ class Target:
                               encoding="utf-8", errors="replace", timeout=timeout)
 
     def upload(self, files):
-        if self.ssh(qnx_procs.kill_from("KILL", REMOTE) + f"\nrm -rf {REMOTE} && mkdir -p {REMOTE}").returncode:
+        d = self.remote
+        if self.ssh(qnx_procs.kill_from("KILL", d) + f"\nrm -rf {d} && mkdir -p {d}").returncode:
             return False
         for f in files:
-            if subprocess.run(["scp", "-q", *self.opts, f.name, f"{self.dest}:{REMOTE}/"], cwd=f.parent,
+            if subprocess.run(["scp", "-q", *self.opts, f.name, f"{self.dest}:{d}/"], cwd=f.parent,
                               timeout=300).returncode:
                 return False
-        return self.ssh(f"cd {REMOTE} && chmod +x " + " ".join(shlex.quote(f.name) for f in files)).returncode == 0
+        return self.ssh(f"cd {d} && chmod +x " + " ".join(shlex.quote(f.name) for f in files)).returncode == 0
 
     def fetch(self, remote, local):
         return subprocess.run(["scp", "-q", *self.opts, f"{self.dest}:{remote}", str(local)], timeout=120).returncode == 0
 
     def run(self, command, limit):
-        """Runs command in REMOTE under a priority-20 kill timer of limit seconds: (exit status, output)."""
-        script = (f"cd {REMOTE}; {command} & P=$!; on -p 20 sh -c \"sleep {limit}; kill -9 $P 2>/dev/null && "
+        """Runs command in self.remote under a priority-20 kill timer of limit seconds: (exit status, output)."""
+        script = (f"cd {self.remote}; {command} & P=$!; on -p 20 sh -c \"sleep {limit}; kill -9 $P 2>/dev/null && "
                   f"echo '[TIMER] killed'\" & T=$!; wait $P; E=$?; kill $T 2>/dev/null; echo \"[EXIT] $E\"")
         r = self.ssh(script, timeout=limit + 60)
         out = r.stdout + r.stderr

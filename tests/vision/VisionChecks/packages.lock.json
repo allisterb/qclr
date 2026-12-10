@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "dependencies": {
+    "netrt,Version=v1.0": {
+      "qclr.rt": {
+        "type": "Project"
+      }
+    }
+  }
+}

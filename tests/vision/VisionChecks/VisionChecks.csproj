@@ -1,0 +1,23 @@
+<Project>
+  <!-- On-target checks for QClr.Rt's SharedMemory and pulse additions (task 0023, step 1), run by
+       tools/qclr_vision_test.py. A Tier 0 program (netrt1.0) with no unsafe code, built for both architectures. -->
+  <PropertyGroup>
+    <QClrSdkDir Condition="'$(QClrSdkDir)' == ''">$(MSBuildThisFileDirectory)..\..\..\src\QClr.Sdk\Sdk\</QClrSdkDir>
+  </PropertyGroup>
+
+  <Import Project="$(QClrSdkDir)Sdk.props" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>netrt1.0</TargetFramework>
+    <RootNamespace>QClr.Tests.VisionChecks</RootNamespace>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <QClrQnxSdp Condition="'$(QClrQnxSdp)' == '' and '$(QNX_HOST)' == ''">D:\qnx800</QClrQnxSdp>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <QClrNativeSource Include="native\vision_checks.c" Module="vision_checks" />
+  </ItemGroup>
+
+  <Import Project="$(QClrSdkDir)Sdk.targets" />
+</Project>
