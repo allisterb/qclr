@@ -22,6 +22,14 @@
     <None Include="Fixtures\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- TEMPORARY (task 0022): tests/QClr.Usb.Tests has no test packages yet (the user adds them); until then its tests
+       compile here. Remove this group once QClr.Usb.Tests restores. -->
+  <ItemGroup Label="QClrUsbTestsLinked">
+    <ProjectReference Include="..\..\src\QClr.Usb\QClr.Usb.csproj" />
+    <Compile Include="..\QClr.Usb.Tests\**\*.cs" Exclude="..\QClr.Usb.Tests\bin\**;..\QClr.Usb.Tests\obj\**" LinkBase="QClr.Usb.Tests" />
+    <None Include="..\QClr.Usb.Tests\Data\**" LinkBase="Data" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <!-- Microsoft.Testing.Platform's telemetry extension registers itself through this build hook (see QClr.Run.Tests) -->
   <ItemGroup>
     <TestingPlatformBuilderHook Remove="98058041-B5B6-4A75-9834-58E6DF796A22" />

@@ -240,6 +240,7 @@ namespace QClr.Rt.Qnx
         /// A channel to receive pulses on: its chid (≥ 0), or -errno. Fixed priority (the default) keeps a pulse from a
         /// lower-priority sender from changing the receiving thread's priority.
         /// </summary>
+        [Allocates]
         public static int CreateChannel(bool fixedPriority = true)
         {
             int chid = Native.ChannelCreate(fixedPriority ? ChannelFixedPriority : 0);
@@ -247,6 +248,7 @@ namespace QClr.Rt.Qnx
         }
 
         /// <summary>A connection to channel <paramref name="channelId"/> of process <paramref name="processId"/> (0: this one): its coid, or -errno.</summary>
+        [Allocates]
         public static int Connect(int processId, int channelId)
         {
             int coid = Native.ConnectAttach(0, processId, channelId, SideChannel, 0);
@@ -259,6 +261,7 @@ namespace QClr.Rt.Qnx
         /// limit). Start-up only: it waits for the server to answer, which a lower tier's GC can delay, so call it before
         /// the deadline loop (or use <see cref="Connect"/>).
         /// </summary>
+        [Allocates]
         public static int Open(string name)
         {
             byte* text = stackalloc byte[NameMax + 1];
@@ -323,9 +326,11 @@ namespace QClr.Rt.Qnx
         }
 
         /// <summary>Closes a connection from <see cref="Connect"/> or <see cref="Open"/>. Errno.</summary>
+        [Allocates]
         public static int Disconnect(int connection) => Native.ConnectDetach(connection) == -1 ? Native.Errno() : 0;
 
         /// <summary>Destroys a channel from <see cref="CreateChannel"/>. Errno.</summary>
+        [Allocates]
         public static int DestroyChannel(int channel) => Native.ChannelDestroy(channel) == -1 ? Native.Errno() : 0;
 
         #endregion
@@ -394,18 +399,23 @@ namespace QClr.Rt.Qnx
         [DllImport("libc", EntryPoint = "qclr_rt_receive_pulse_until")]
         internal static extern int ReceivePulseUntil(int chid, int code, long deadlineNs, int* value);
 
+        [Allocates]
         [DllImport("libc", EntryPoint = "ChannelCreate")]
         internal static extern int ChannelCreate(int flags);
 
+        [Allocates]
         [DllImport("libc", EntryPoint = "ChannelDestroy")]
         internal static extern int ChannelDestroy(int chid);
 
+        [Allocates]
         [DllImport("libc", EntryPoint = "ConnectAttach")]
         internal static extern int ConnectAttach(uint nd, int pid, int chid, uint index, int flags);
 
+        [Allocates]
         [DllImport("libc", EntryPoint = "ConnectDetach")]
         internal static extern int ConnectDetach(int coid);
 
+        [Allocates]
         [DllImport("libc", EntryPoint = "name_open")]
         internal static extern int NameOpen(byte* name, int flags);
 

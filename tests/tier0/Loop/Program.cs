@@ -11,6 +11,8 @@ static class Program
     private const long PeriodNs = 1000000;
     private static int failures;
 
+    // creates and destroys its channels and connections: start-up and shutdown (QCLR2010)
+    [Allocates]
     static unsafe int Main()
     {
         int samples = Runtime.ArgumentCount > 1 ? ParseInt(Runtime.Argument(1)) : 5000;

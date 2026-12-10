@@ -9,11 +9,12 @@ using Xunit;
 public sealed class AnalyzerTests
 {
     [Fact]
-    public void SupportedDiagnostics_AreQclr2001To2009_ErrorsInQClrTier0()
+    public void SupportedDiagnostics_AreQclr2001To2010_ErrorsInQClrTier0()
     {
         var descriptors = new Tier0Analyzer().SupportedDiagnostics;
 
-        Assert.Equal(Enumerable.Range(2001, 9).Select(n => $"QCLR{n}"), descriptors.Select(d => d.Id).Order());
+        // QCLR2010 (allocation outside [Allocates] code) joined in task 0022
+        Assert.Equal(Enumerable.Range(2001, 10).Select(n => $"QCLR{n}"), descriptors.Select(d => d.Id).Order());
         Assert.All(descriptors, d =>
         {
             Assert.Equal(DiagnosticSeverity.Error, d.DefaultSeverity);

@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Unit tests for src/QClr.Usb's pure parts (task 0022 step 2): the descriptor walker, the UVC parser, the probe
+       block, the reassembler and the Next loop (UvcPump) over a replay of a real C270 capture (Data/README.md). The
+       tests on a QNX target are tools/qclr_uvc_test.py. xunit v3 test projects are executables.
+       The test packages are the user's to add (CLAUDE.md): the same three as QClr.Debug.Tests, then restore to write
+       packages.lock.json. Until then QClr.Debug.Tests compiles these files (its QClrUsbTestsLinked item group). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>QClr.Usb.Tests</RootNamespace>
+    <!-- As in QClr.Run.Tests: a VSTest project, because Microsoft.Testing.Platform.MSBuild 2.5.2 fails VSTest for an MTP
+         app on the .NET 10 SDK -->
+    <IsTestingPlatformApplication>false</IsTestingPlatformApplication>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\QClr.Usb\QClr.Usb.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="Data\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- Microsoft.Testing.Platform's telemetry extension registers itself through this build hook (see QClr.Run.Tests) -->
+  <ItemGroup>
+    <TestingPlatformBuilderHook Remove="98058041-B5B6-4A75-9834-58E6DF796A22" />
+  </ItemGroup>
+
+</Project>

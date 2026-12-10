@@ -16,7 +16,7 @@ namespace QClr.Analyzers
     /// 4.8, which has no ICollectionExpressionOperation, so collection expressions are read from syntax.
     /// </summary>
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
-    public sealed class Tier0Analyzer : DiagnosticAnalyzer
+    public sealed partial class Tier0Analyzer : DiagnosticAnalyzer
     {
         #region Properties
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = Tier0Descriptors.All;
@@ -52,6 +52,7 @@ namespace QClr.Analyzers
                 start.RegisterOperationAction(c => CheckDllImport(((ILocalFunctionOperation)c.Operation).Symbol, modules, c.ReportDiagnostic, c.CancellationToken),
                     OperationKind.LocalFunction);
             });
+            InitializeAllocation(context);
         }
 
         /// <summary>

@@ -150,6 +150,7 @@ namespace QClr.Rt
         [DllImport("libc", EntryPoint = "qclr_rt_fail")]
         internal static extern void Fail(int reason, char* message, int length);
 
+        [Allocates]
         [DllImport("libc", EntryPoint = "qclr_rt_static_arena_allocate")]
         internal static extern byte* StaticArenaAllocate(nuint size);
 

@@ -33,6 +33,8 @@ static class Program
     [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "procmgr_ability")]
     private static extern int ProcmgrAbility(int pid, uint ability, uint end);
 
+    // opens and closes connections (Pulses.Open, Disconnect): QCLR2010, should it build with the analyzer
+    [Allocates]
     static int Main()
     {
         int argc = Runtime.ArgumentCount; // 2 in every fault mode

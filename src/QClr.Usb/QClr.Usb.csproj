@@ -1,0 +1,35 @@
+<Project>
+  <!-- QClr.Usb (task 0022): USB devices through QNX's libusbdi with no QNX camera stack; QClr.Usb.Video streams UVC
+       webcams. netrt1.0 is the library for Tier 0 programs; the net10.0 build exists for the unit tests of the pure
+       parts (descriptors, probe block, reassembler, the Next loop), and Mono support is post-hackathon.
+       A Tier 0 program referencing it declares the shim too, which compiles and links it:
+         <QClrNativeSource Include="$(QClrUsbDir)native\qclr_usbdi.c" Module="qclr_usbdi" Libraries="usbdi" />
+       with QClrUsbDir = $(QClrSdkDir)..\..\QClr.Usb\ in this repository. Here the item only declares the module to
+       the Tier 0 analyzer (QCLR2009); a library compiles and links nothing. -->
+  <PropertyGroup>
+    <QClrSdkDir Condition="'$(QClrSdkDir)' == ''">$(MSBuildThisFileDirectory)..\QClr.Sdk\Sdk\</QClrSdkDir>
+  </PropertyGroup>
+
+  <Import Project="$(QClrSdkDir)Sdk.props" />
+
+  <PropertyGroup>
+    <TargetFrameworks>netrt1.0;net10.0</TargetFrameworks>
+    <OutputType>Library</OutputType>
+    <AssemblyName>QClr.Usb</AssemblyName>
+    <RootNamespace>QClr.Usb</RootNamespace>
+    <!-- P/Invoke into the shim and the reassembler's copy; net10.0 defaults to false -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <QClrNativeSource Include="native\qclr_usbdi.c" Module="qclr_usbdi" Libraries="usbdi" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <InternalsVisibleTo Include="QClr.Usb.Tests" />
+    <!-- TEMPORARY: QClr.Debug.Tests compiles QClr.Usb.Tests' files until that project has its test packages -->
+    <InternalsVisibleTo Include="QClr.Debug.Tests" />
+  </ItemGroup>
+
+  <Import Project="$(QClrSdkDir)Sdk.targets" />
+</Project>

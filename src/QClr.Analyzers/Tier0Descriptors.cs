@@ -11,7 +11,7 @@ namespace QClr.Analyzers
     {
         #region Properties
         // computed on use: a static initializer here would run before the fields below are set
-        public static ImmutableArray<DiagnosticDescriptor> All => ImmutableArray.Create(heapObject, heapArray, boxing, @delegate, @throw, @catch, stringWork, unsupported, dllImport);
+        public static ImmutableArray<DiagnosticDescriptor> All => ImmutableArray.Create(heapObject, heapArray, boxing, @delegate, @throw, @catch, stringWork, unsupported, dllImport, allocation);
         #endregion
 
         #region Fields
@@ -61,6 +61,11 @@ namespace QClr.Analyzers
         public static readonly DiagnosticDescriptor dllImport = new DiagnosticDescriptor("QCLR2009",
             "Tier 0 imports only from libc and declared native modules", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true,
             description: "Tier 0 (netrt1.0) links P/Invokes directly (--directpinvoke, compared case-sensitively): the module name must be exactly \"libc\", \"libc.so\" or \"*\", or the Module of one of the project's QClrNativeSource items.");
+
+        /// <summary>QCLR2010: allocation reached from a function that isn't [Allocates].</summary>
+        public static readonly DiagnosticDescriptor allocation = new DiagnosticDescriptor("QCLR2010",
+            "Allocation outside [Allocates] code", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true,
+            description: "A method marked [QClr.Rt.Allocates] may allocate or free memory or kernel resources. Only a function that is itself [Allocates] may call one, take its address, use one through a property, operator, using or foreach, or override or implement a member with one that is; and an import of a known allocating native function must be marked. So a function without the attribute (a control loop) is checked not to reach allocation through C#. Native code is trusted to be marked. Not followed: calls through function pointers, a generic `where T : IDisposable` Dispose, a class's implicit constructor calling a marked base constructor, foreach element and compound-assignment conversions, collection expressions' builders, list patterns' Length and indexer. Top-level statements can't be marked: put allocating start-up in a marked Main.");
         #endregion
     }
 }

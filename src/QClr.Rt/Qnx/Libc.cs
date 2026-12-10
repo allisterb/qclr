@@ -39,20 +39,25 @@ namespace QClr.Rt.Qnx
         /// <see cref="Write32"/>, not through the pointer: the compiler may cache or drop plain pointer reads, so a
         /// polling loop on one can spin forever.
         /// </summary>
+        [Allocates]
         [DllImport("libc", EntryPoint = "mmap_device_memory")]
         public static extern void* MapDeviceMemory(void* address, nuint length, int protection, int flags, ulong physical);
 
+        [Allocates]
         [DllImport("libc", EntryPoint = "munmap_device_memory")]
         public static extern int UnmapDeviceMemory(void* address, nuint length);
 
         /// <summary>posix_typed_mem_open(): a descriptor for a typed memory pool (e.g. <c>/sysram&amp;below1G</c>), or -1.</summary>
+        [Allocates]
         [DllImport("libc", EntryPoint = "posix_typed_mem_open")]
         public static extern int TypedMemoryOpen(byte* name, int flags, int typedFlags);
 
         /// <summary>mmap(): -1 (<see cref="MapFailed"/>) on failure.</summary>
+        [Allocates]
         [DllImport("libc", EntryPoint = "mmap")]
         public static extern void* Map(void* address, nuint length, int protection, int flags, int fd, long offset);
 
+        [Allocates]
         [DllImport("libc", EntryPoint = "munmap")]
         public static extern int Unmap(void* address, nuint length);
 
