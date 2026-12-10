@@ -172,6 +172,29 @@ int qclr_rt_errno(void)
     return errno;
 }
 
+/* A full barrier for device I/O: orders every earlier memory access, device registers and uncached DMA buffers
+   included, before every later one (dmb sy; mfence). The C compiler won't move accesses across it either. */
+void qclr_rt_memory_barrier(void)
+{
+#if defined(__aarch64__)
+    __asm__ __volatile__("dmb sy" ::: "memory");
+#else
+    __asm__ __volatile__("mfence" ::: "memory");
+#endif
+}
+
+/* 32-bit device register access: one real load or store each call, never cached, merged or moved by either
+   compiler (managed code has no volatile pointers). No barrier: pair with qclr_rt_memory_barrier where order matters. */
+uint32_t qclr_rt_read32(const volatile uint32_t *address)
+{
+    return *address;
+}
+
+void qclr_rt_write32(volatile uint32_t *address, uint32_t value)
+{
+    *address = value;
+}
+
 /* ClockCycles() is an inline function (RDTSC / CNTVCT_EL0), synchronized across cores on QNX 8. */
 uint64_t qclr_rt_clock_cycles(void)
 {
@@ -272,6 +295,42 @@ int qclr_rt_receive_pulse(int chid, int *code, int *value)
         *code = pulse.code;
         *value = pulse.value.sival_int;
         return 0;
+    }
+}
+
+/* Waits for a pulse with code `code` on chid until CLOCK_MONOTONIC reaches deadlineNs (absolute; a passed deadline
+   still takes a pulse already queued). Other codes (kernel pulses included) are dropped; signals resume the wait.
+   0 with *value set, ETIMEDOUT, or errno. (task 0022) */
+int qclr_rt_receive_pulse_until(int chid, int code, int64_t deadlineNs, int *value)
+{
+    struct _pulse pulse;
+    if (deadlineNs < 0)
+    {
+        deadlineNs = 0;
+    }
+
+    for (;;)
+    {
+        uint64_t deadline = (uint64_t)deadlineNs;
+        if (TimerTimeout(CLOCK_MONOTONIC, TIMER_ABSTIME | _NTO_TIMEOUT_RECEIVE, NULL, &deadline, NULL) == -1)
+        {
+            return errno;
+        }
+
+        if (MsgReceivePulse(chid, &pulse, sizeof(pulse), NULL) == -1)
+        {
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            return errno;
+        }
+
+        if (pulse.code == code)
+        {
+            *value = pulse.value.sival_int;
+            return 0;
+        }
     }
 }
 

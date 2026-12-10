@@ -23,6 +23,17 @@
          QClrAnalyzerPath         the analyzer DLL (default: the SDK's tools\QClr.Analyzers; in the QCLR repository,
                                   src/QClr.Analyzers' Release build, which the build makes first).
 
+       Items (task 0022):
+         QClrNativeSource         Include="x.c" Module="name" [Libraries="a;b"]: C compiled by qcc into the program's
+                                  libqclr_native.a, its functions P/Invoked as DllImport("name") (ILCompiler's
+                                  directpinvoke); each Libraries name is linked as -l<name> (as needed), for the C to
+                                  call, not C#.
+                                  One source per Module ([A-Za-z0-9_]+); the source is compiled alone (headers beside it
+                                  aren't found). A library declares the same item so its DllImports pass QCLR2009; only
+                                  a program compiles and links (QCLR1074: a missing file, a bad or duplicate Module, or
+                                  a bad Libraries name; QCLR1076: a compiler warning). Breakpoints in these sources
+                                  don't bind when debugging (they're compiled from renamed copies).
+
        What the language subset rules out shows at build time: an escaping `new` or a box links to RhpNewFast, which
        Tier 0 doesn't have (QCLR1063, naming the map to find the method in). A static constructor ILCompiler can't
        pre-initialize runs at start-up, before Main (QClr.Rt has no lazy class-constructor runner, so none runs on first
@@ -65,14 +76,18 @@
     </Reference>
     <_QClrRtNativeSource Include="$(QClrRtDir)native\*.c;$(QClrRtDir)native\*.S;$(QClrRtDir)native\*.h" />
     <_QClrNativeArch Include="$(_QClrNativeArchitectures)" />
-    <_QClrNativeArch Update="x86_64" IlcArch="x64" QccVariant="gcc_ntox86_64" Stubs="qclr_rt_x64.S" />
-    <_QClrNativeArch Update="aarch64" IlcArch="arm64" QccVariant="gcc_ntoaarch64le" Stubs="qclr_rt_arm64.S" />
+    <_QClrNativeArch Update="x86_64" IlcArch="x64" QccVariant="gcc_ntox86_64" Stubs="qclr_rt_x64.S" Archiver="ntox86_64-ar.exe" />
+    <_QClrNativeArch Update="aarch64" IlcArch="arm64" QccVariant="gcc_ntoaarch64le" Stubs="qclr_rt_arm64.S" Archiver="ntoaarch64-ar.exe" />
+  </ItemGroup>
+  <!-- the analyzer's QCLR2009 accepts the declared modules (_QClrNativeModules sets the property) -->
+  <ItemGroup Condition="'$(QClrTier0Analyzer)' != 'false'">
+    <CompilerVisibleProperty Include="QClrNativeModules" />
   </ItemGroup>
   <!-- a program's executables; the native layer and ilc change no assembly, so VS's fast up-to-date check must see them
        itself. A Tier 0 library is only an assembly: the programs that use it compile it. -->
   <ItemGroup Condition="'$(OutputType)' == 'Exe'">
     <UpToDateCheckBuilt Include="@(_QClrNativeArch->'$(_QClrNativeOut)%(Identity)\$(TargetName)')" />
-    <UpToDateCheckInput Include="@(_QClrRtNativeSource);$(QClrIlc)" />
+    <UpToDateCheckInput Include="@(_QClrRtNativeSource);$(QClrIlc);@(QClrNativeSource)" />
   </ItemGroup>
 
   <!-- The Tier 0 analyzer (task 0020): the subset's violations as errors at the source line, while editing too. Tier 0
@@ -167,6 +182,48 @@
              Text="Tier 0 (netrt1.0) uses no package assets, so @(PackageReference->'%(Identity)', ', ') add nothing to the build (analyzers included). Reference Tier 0 libraries as projects." />
   </Target>
 
+  <!-- QClrNativeSource (task 0022): the declared modules for the analyzer (QClrNativeModules, read through the
+       editorconfig the compiler gets, so set before it's written, design-time builds included) and the ILCompiler and
+       qcc arguments. Libraries names aren't modules: C# can't import them directly. -->
+  <Target Name="_QClrNativeModules" BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun;_QClrWriteNativeFlags"
+          Condition="'$(TargetFramework)' != ''">
+    <ItemGroup>
+      <_QClrNativeModule Include="@(QClrNativeSource->'%(Module)')" Condition="'%(QClrNativeSource.Module)' != ''" />
+      <!-- not with a wildcard, which an Include would expand against the project folder (QCLR1074 reports it) -->
+      <_QClrNativeLibraryName Include="%(QClrNativeSource.Libraries)"
+                              Condition="'%(QClrNativeSource.Libraries)' != '' and !$([System.String]::Copy('%(QClrNativeSource.Libraries)').Contains('*')) and !$([System.String]::Copy('%(QClrNativeSource.Libraries)').Contains('?'))" />
+    </ItemGroup>
+    <PropertyGroup>
+      <!-- commas: Roslyn's editorconfig parser takes ';' or '#' as the start of a comment -->
+      <QClrNativeModules>@(_QClrNativeModule->Distinct(), ',')</QClrNativeModules>
+      <_QClrDirectPInvokes>@(_QClrNativeModule->Distinct()->'--directpinvoke:%(Identity)', ' ')</_QClrDirectPInvokes>
+      <_QClrNativeLibraries>@(_QClrNativeLibraryName->Distinct()->'-l%(Identity)', ' ')</_QClrNativeLibraries>
+    </PropertyGroup>
+  </Target>
+
+  <!-- QCLR1074, in libraries too: a missing source, or a Module or library name that isn't a plain identifier (it becomes
+       a file name and a command-line argument), or two sources for one Module -->
+  <Target Name="_QClrCheckNativeSources" BeforeTargets="BeforeBuild" DependsOnTargets="_QClrNativeModules"
+          Condition="'$(TargetFramework)' != '' and '@(QClrNativeSource)' != ''">
+    <ItemGroup>
+      <_QClrMissingNativeSource Include="@(QClrNativeSource)" Condition="!Exists('%(FullPath)')" />
+      <_QClrBadNativeModule Include="@(QClrNativeSource)" Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('%(QClrNativeSource.Module)', '^[A-Za-z0-9_]+\z'))" />
+      <_QClrBadNativeLibrary Include="@(_QClrNativeLibraryName)" Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('%(Identity)', '^[A-Za-z0-9_][A-Za-z0-9_.+-]*\z'))" />
+      <_QClrBadNativeLibrary Include="@(QClrNativeSource->'%(Libraries)')"
+                             Condition="$([System.String]::Copy('%(QClrNativeSource.Libraries)').Contains('*')) or $([System.String]::Copy('%(QClrNativeSource.Libraries)').Contains('?'))" />
+      <_QClrNativeModuleUse Include="%(QClrNativeSource.Module)" Sources="@(QClrNativeSource->Count())" Condition="'%(QClrNativeSource.Module)' != ''" />
+      <_QClrDuplicateNativeModule Include="@(_QClrNativeModuleUse)" Condition="'%(Sources)' != '1'" />
+    </ItemGroup>
+    <!-- every problem in one error, which stops the build -->
+    <PropertyGroup>
+      <_QClrNativeSourceProblems Condition="'@(_QClrMissingNativeSource)' != ''">%0a  file not found: @(_QClrMissingNativeSource->'%(FullPath)', ', ')</_QClrNativeSourceProblems>
+      <_QClrNativeSourceProblems Condition="'@(_QClrBadNativeModule)' != ''">$(_QClrNativeSourceProblems)%0a  Module must be letters, digits and _ (the DllImport name): @(_QClrBadNativeModule->'%(Identity) (Module &quot;%(Module)&quot;)', ', ')</_QClrNativeSourceProblems>
+      <_QClrNativeSourceProblems Condition="'@(_QClrBadNativeLibrary)' != ''">$(_QClrNativeSourceProblems)%0a  Libraries names libraries as for -l (usbdi for libusbdi.so): @(_QClrBadNativeLibrary->'&quot;%(Identity)&quot;', ', ')</_QClrNativeSourceProblems>
+      <_QClrNativeSourceProblems Condition="'@(_QClrDuplicateNativeModule)' != ''">$(_QClrNativeSourceProblems)%0a  one source per Module: @(_QClrDuplicateNativeModule->'%(Identity) has %(Sources)', ', ')</_QClrNativeSourceProblems>
+    </PropertyGroup>
+    <Error Condition="'$(_QClrNativeSourceProblems)' != ''" Code="QCLR1074" Text="QClrNativeSource items are invalid:$(_QClrNativeSourceProblems)" />
+  </Target>
+
   <!-- NuGet's restore errors and warnings (NU1202 for an ordinary package, NU1201 for a net10.0 project): the SDK
        replays them from the assets file in ResolvePackageAssets, which netrt1.0 skips, and stops the build. dotnet build
        stops on a failed restore and prints them itself; Visual Studio restores apart from the build (its NuGet may also
@@ -247,7 +304,13 @@
        here) rebuilds the executables (timestamps alone wouldn't) -->
   <Target Name="_QClrWriteNativeFlags" BeforeTargets="QClrNativeCompile" Condition="'$(TargetFramework)' != '' and '$(OutputType)' == 'Exe'">
     <MakeDir Directories="$(_QClrNativeObj)" />
-    <WriteLinesToFile File="$(_QClrNativeObj)flags.txt" Lines="ilc=$(_QClrIlcFlags);qcc=$(_QClrQccFlags)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <!-- the declared modules and libraries too: adding or removing one must relink (task 0022, W-C) -->
+    <PropertyGroup>
+      <_QClrIlcFlagsLine>ilc=$(_QClrIlcFlags) $(_QClrDirectPInvokes)</_QClrIlcFlagsLine>
+      <!-- the sources' paths too: an item moved to an older file must still relink -->
+      <_QClrQccFlagsLine>qcc=$(_QClrQccFlags) -Wl,--as-needed $(_QClrNativeLibraries) -lm @(QClrNativeSource->'%(Module)=%(FullPath)', ' ')</_QClrQccFlagsLine>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_QClrNativeObj)flags.txt" Lines="$(_QClrIlcFlagsLine.Trim());$(_QClrQccFlagsLine.Trim())" Overwrite="true" WriteOnlyWhenDifferent="true" />
     <ItemGroup>
       <FileWrites Include="$(_QClrNativeObj)flags.txt" />
     </ItemGroup>
@@ -256,11 +319,14 @@
   <!-- after the build output is copied, before IncrementalClean records FileWrites; one batch per architecture, each
        rebuilt only when its executable is older than an input -->
   <Target Name="QClrNativeCompile" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(TargetFramework)' != '' and '$(OutputType)' == 'Exe'"
-          Inputs="@(IntermediateAssembly);@(ReferencePath);@(_QClrRtNativeSource);$(QClrIlc);$(_QClrNativeObj)flags.txt"
+          Inputs="@(IntermediateAssembly);@(ReferencePath);@(_QClrRtNativeSource);@(QClrNativeSource);$(QClrIlc);$(_QClrNativeObj)flags.txt"
           Outputs="$(_QClrNativeOut)%(_QClrNativeArch.Identity)\$(TargetName)">
     <PropertyGroup>
       <_QClrArch>%(_QClrNativeArch.Identity)</_QClrArch>
       <_QClrArchObj>$(_QClrNativeObj)$(_QClrArch)\</_QClrArchObj>
+      <_QClrArchNative>$(_QClrArchObj)native\</_QClrArchNative>
+      <_QClrNativeArchive Condition="'@(QClrNativeSource)' != ''">native/libqclr_native.a</_QClrNativeArchive>
+      <_QClrQnxEnvironment>QNX_HOST=$(_QClrQnxHost);QNX_TARGET=$(_QClrQnxTarget);QNX_CONFIGURATION=$(_QClrQnxConfiguration);PATH=$(_QClrQnxHost)\usr\bin%3B$(PATH.Replace(';', '%3B'))</_QClrQnxEnvironment>
       <_QClrObject>$(_QClrArchObj)program.o</_QClrObject>
       <_QClrMap>$(_QClrArchObj)$(TargetName).map.xml</_QClrMap>
       <_QClrIlcLog>$(_QClrArchObj)ilc.log</_QClrIlcLog>
@@ -268,11 +334,25 @@
       <_QClrExe>$(_QClrNativeOut)$(_QClrArch)\$(TargetName)</_QClrExe>
       <_QClrIlcReferences>@(ReferencePath->'-r &quot;%(FullPath)&quot;', ' ')</_QClrIlcReferences>
     </PropertyGroup>
+    <!-- items made in one architecture's batch are still there in the next: start each batch with none, so its errors
+         and warnings quote only its own logs -->
+    <ItemGroup>
+      <_QClrIlcLine Remove="@(_QClrIlcLine)" />
+      <_QClrIlcError Remove="@(_QClrIlcError)" />
+      <_QClrEager Remove="@(_QClrEager)" />
+      <_QClrSourcesLine Remove="@(_QClrSourcesLine)" />
+      <_QClrSourcesWarning Remove="@(_QClrSourcesWarning)" />
+      <_QClrLinkLine Remove="@(_QClrLinkLine)" />
+      <_QClrAllocation Remove="@(_QClrAllocation)" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_QClrSourcesExit />
+    </PropertyGroup>
     <MakeDir Directories="$(_QClrArchObj);$(_QClrNativeOut)$(_QClrArch)" />
     <Delete Files="$(_QClrExe)" />
 
     <!-- the log goes to a file: verbose output (needed for the pre-initialization report) is long -->
-    <Exec Command="&quot;$(QClrIlc)&quot; &quot;@(IntermediateAssembly->'%(FullPath)')&quot; $(_QClrIlcReferences) --systemmodule:QClr.Rt --targetos:linux --targetarch:%(_QClrNativeArch.IlcArch) $(_QClrIlcFlags) --directpinvoke:libc --map:&quot;$(_QClrMap)&quot; --verbose -o &quot;$(_QClrObject)&quot; &gt; &quot;$(_QClrIlcLog)&quot; 2&gt;&amp;1"
+    <Exec Command="&quot;$(QClrIlc)&quot; &quot;@(IntermediateAssembly->'%(FullPath)')&quot; $(_QClrIlcReferences) --systemmodule:QClr.Rt --targetos:linux --targetarch:%(_QClrNativeArch.IlcArch) $(_QClrIlcFlags) --directpinvoke:libc $(_QClrDirectPInvokes) --map:&quot;$(_QClrMap)&quot; --verbose -o &quot;$(_QClrObject)&quot; &gt; &quot;$(_QClrIlcLog)&quot; 2&gt;&amp;1"
           IgnoreExitCode="true" EchoOff="true" StandardOutputImportance="low">
       <Output TaskParameter="ExitCode" PropertyName="_QClrIlcExit" />
     </Exec>
@@ -293,10 +373,33 @@
     <!-- qcc's driver (cc1, ld) fails on any path with a space, so it links in the object folder with fixed relative
          names only: the native sources are copied beside the object, and the result is copied out -->
     <Copy SourceFiles="$(QClrRtDir)native\qclr_rt.c;$(QClrRtDir)native\%(_QClrNativeArch.Stubs)" DestinationFolder="$(_QClrArchObj)" />
+
+    <!-- QClrNativeSource (task 0022): each source, copied as native/<Module> plus its extension, compiles to its own object in the
+         archive, so the linker takes only the modules the program calls (and the linker's as-needed then drops unused libraries) -->
+    <RemoveDir Directories="$(_QClrArchNative)" Condition="Exists('$(_QClrArchNative)')" />
+    <MakeDir Directories="$(_QClrArchNative)" Condition="'@(QClrNativeSource)' != ''" />
+    <Copy SourceFiles="@(QClrNativeSource)" DestinationFiles="@(QClrNativeSource->'$(_QClrArchNative)%(Module)%(Extension)')" Condition="'@(QClrNativeSource)' != ''" />
+    <Exec Condition="'@(QClrNativeSource)' != ''"
+          Command="&quot;$(_QClrQnxHost)\usr\bin\qcc.exe&quot; -V%(_QClrNativeArch.QccVariant) $(_QClrQccFlags) -Wall -c @(QClrNativeSource->'%(Module)%(Extension)', ' ') &gt; compile.log 2&gt;&amp;1 &amp;&amp; &quot;$(_QClrQnxHost)\usr\bin\%(_QClrNativeArch.Archiver)&quot; rcs libqclr_native.a @(QClrNativeSource->'%(Module).o', ' ') &gt;&gt; compile.log 2&gt;&amp;1"
+          WorkingDirectory="$(_QClrArchNative)" EnvironmentVariables="$(_QClrQnxEnvironment)"
+          IgnoreExitCode="true" EchoOff="true" StandardOutputImportance="low">
+      <Output TaskParameter="ExitCode" PropertyName="_QClrSourcesExit" />
+    </Exec>
+    <ReadLinesFromFile File="$(_QClrArchNative)compile.log" Condition="'$(_QClrSourcesExit)' != ''">
+      <Output TaskParameter="Lines" ItemName="_QClrSourcesLine" />
+    </ReadLinesFromFile>
+    <!-- gcc's warnings as MSBuild warnings (Error List, TreatWarningsAsErrors), from every architecture that compiled -->
+    <ItemGroup>
+      <_QClrSourcesWarning Include="@(_QClrSourcesLine)" Condition="'$(_QClrSourcesExit)' == '0' and $([System.String]::Copy('%(Identity)').Contains('warning:'))" />
+    </ItemGroup>
+    <Warning Condition="'@(_QClrSourcesWarning)' != ''" Code="QCLR1076"
+             Text="QClrNativeSource for $(_QClrArch) (copies named &lt;Module&gt; plus the source's extension, in $(_QClrArchNative)): %(_QClrSourcesWarning.Identity)" />
+    <Error Condition="'$(_QClrSourcesExit)' != '' and '$(_QClrSourcesExit)' != '0'" Code="QCLR1064"
+           Text="Compiling QClrNativeSource for $(_QClrArch) failed (exit $(_QClrSourcesExit)); log $(_QClrArchNative)compile.log (sources copied as &lt;Module&gt; plus their extension):%0a@(_QClrSourcesLine, '%0a')" />
+
     <Delete Files="$(_QClrArchObj)program" />
-    <Exec Command="&quot;$(_QClrQnxHost)\usr\bin\qcc.exe&quot; -V%(_QClrNativeArch.QccVariant) $(_QClrQccFlags) -o program program.o qclr_rt.c %(_QClrNativeArch.Stubs) -lm &gt; link.log 2&gt;&amp;1"
-          WorkingDirectory="$(_QClrArchObj)"
-          EnvironmentVariables="QNX_HOST=$(_QClrQnxHost);QNX_TARGET=$(_QClrQnxTarget);QNX_CONFIGURATION=$(_QClrQnxConfiguration);PATH=$(_QClrQnxHost)\usr\bin%3B$(PATH.Replace(';', '%3B'))"
+    <Exec Command="&quot;$(_QClrQnxHost)\usr\bin\qcc.exe&quot; -V%(_QClrNativeArch.QccVariant) $(_QClrQccFlags) -o program program.o qclr_rt.c %(_QClrNativeArch.Stubs) $(_QClrNativeArchive) -Wl,--as-needed $(_QClrNativeLibraries) -lm -Wl,--no-as-needed &gt; link.log 2&gt;&amp;1"
+          WorkingDirectory="$(_QClrArchObj)" EnvironmentVariables="$(_QClrQnxEnvironment)"
           IgnoreExitCode="true" EchoOff="true" StandardOutputImportance="low">
       <Output TaskParameter="ExitCode" PropertyName="_QClrLinkExit" />
     </Exec>
@@ -325,6 +428,8 @@
       <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\$(TargetName).map.xml')" />
       <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\ilc.log')" />
       <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\link.log')" />
+      <_QClrNativeSourceDir Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\native')" />
+      <FileWrites Include="%(_QClrNativeSourceDir.Identity)\*" />
     </ItemGroup>
   </Target>
 

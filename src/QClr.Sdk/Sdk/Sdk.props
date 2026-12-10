@@ -2,6 +2,13 @@
   <!-- QClr.Sdk (ADR 0005): an MSBuild project SDK on top of Microsoft.NET.Sdk for QCLR programs and libraries.
        netnano1.0 builds for nanoCLR, net10.0 for Mono. Only settings that hold for every target framework go here;
        per-runtime settings are in Sdk.targets, which sees the project's TargetFramework. -->
+  <!-- AllowUnsafeBlocks unset: a marker, before Microsoft.NET.Sdk's props default it to false, so Sdk.targets can tell
+       a project's own false (kept) from no setting (true for Tier 0, false otherwise; task 0022). Until Sdk.targets
+       resolves it, Directory.Build.props and the project body read "QClrDefault"; importing QClr.Sdk after
+       Microsoft.NET.Sdk skips the marker, so Tier 0 then defaults to false. -->
+  <PropertyGroup>
+    <AllowUnsafeBlocks Condition="'$(AllowUnsafeBlocks)' == ''">QClrDefault</AllowUnsafeBlocks>
+  </PropertyGroup>
   <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
 
   <PropertyGroup>

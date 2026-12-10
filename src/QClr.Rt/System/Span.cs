@@ -19,7 +19,8 @@ namespace System
             this.length = length;
         }
 
-        public Span(ref T reference, int length)
+        // internal, as in the BCL: from safe code it would make an unbounded span over a stack slot (task 0022)
+        internal Span(ref T reference, int length)
         {
             // A negative length would pass every unsigned bounds check.
             if (length < 0)
@@ -154,7 +155,8 @@ namespace System
             this.length = length;
         }
 
-        public ReadOnlySpan(ref T reference, int length)
+        // internal, as in the BCL (see Span's)
+        internal ReadOnlySpan(ref T reference, int length)
         {
             // A negative length would pass every unsigned bounds check.
             if (length < 0)

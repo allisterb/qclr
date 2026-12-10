@@ -309,6 +309,19 @@ namespace QClr.Rt.Qnx
             return error;
         }
 
+        /// <summary>
+        /// Waits for a pulse with <paramref name="code"/> on <paramref name="channel"/> until CLOCK_MONOTONIC reaches
+        /// <paramref name="deadlineNanoseconds"/> (absolute; a passed deadline still takes a queued pulse, so it polls).
+        /// Pulses with other codes are dropped. Errno: 0 with the pulse's value, or ETIMEDOUT.
+        /// </summary>
+        public static int ReceiveUntil(int channel, int code, long deadlineNanoseconds, out int value)
+        {
+            int v = 0;
+            int error = Native.ReceivePulseUntil(channel, code, deadlineNanoseconds, &v);
+            value = v;
+            return error;
+        }
+
         /// <summary>Closes a connection from <see cref="Connect"/> or <see cref="Open"/>. Errno.</summary>
         public static int Disconnect(int connection) => Native.ConnectDetach(connection) == -1 ? Native.Errno() : 0;
 
@@ -377,6 +390,9 @@ namespace QClr.Rt.Qnx
 
         [DllImport("libc", EntryPoint = "qclr_rt_receive_pulse")]
         internal static extern int ReceivePulse(int chid, int* code, int* value);
+
+        [DllImport("libc", EntryPoint = "qclr_rt_receive_pulse_until")]
+        internal static extern int ReceivePulseUntil(int chid, int code, long deadlineNs, int* value);
 
         [DllImport("libc", EntryPoint = "ChannelCreate")]
         internal static extern int ChannelCreate(int flags);

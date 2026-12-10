@@ -59,8 +59,8 @@ namespace QClr.Analyzers
 
         /// <summary>QCLR2009: a DllImport that ILCompiler can't bind directly.</summary>
         public static readonly DiagnosticDescriptor dllImport = new DiagnosticDescriptor("QCLR2009",
-            "Tier 0 imports only from libc", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true,
-            description: "Tier 0 (netrt1.0) links P/Invokes directly, and only for libc (--directpinvoke:libc, compared case-sensitively): the module name must be exactly \"libc\", \"libc.so\" or \"*\".");
+            "Tier 0 imports only from libc and declared native modules", "{0}", Category, DiagnosticSeverity.Error, isEnabledByDefault: true,
+            description: "Tier 0 (netrt1.0) links P/Invokes directly (--directpinvoke, compared case-sensitively): the module name must be exactly \"libc\", \"libc.so\" or \"*\", or the Module of one of the project's QClrNativeSource items.");
         #endregion
     }
 }

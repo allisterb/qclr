@@ -134,7 +134,8 @@
     <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
     <GenerateDependencyFile>false</GenerateDependencyFile>
     <RuntimeMetadataVersion>v4.0.30319</RuntimeMetadataVersion>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- a default (Sdk.props' marker): a project may set false to prove it's free of unsafe code (task 0022) -->
+    <AllowUnsafeBlocks Condition="'$(AllowUnsafeBlocks)' == 'QClrDefault'">true</AllowUnsafeBlocks>
     <AccelerateBuildsInVisualStudio>false</AccelerateBuildsInVisualStudio>
     <!-- an empty reference-assembly layout for netrt v1.0 (MSB3644 otherwise) -->
     <TargetFrameworkRootPath>$(MSBuildThisFileDirectory)ref\</TargetFrameworkRootPath>
@@ -150,6 +151,10 @@
     <!-- the SDK names an unknown framework's program assembly .exe (.NET Framework's default), which reads as a Windows
          program; it is only ILCompiler's input, and the program is bin/<config>/netrt1.0/qnx/<arch>/<name> -->
     <TargetExt>.dll</TargetExt>
+  </PropertyGroup>
+  <!-- other runtimes: Microsoft.NET.Sdk's own default -->
+  <PropertyGroup>
+    <AllowUnsafeBlocks Condition="'$(AllowUnsafeBlocks)' == 'QClrDefault'">false</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />

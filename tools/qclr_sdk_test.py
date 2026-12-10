@@ -114,7 +114,7 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    from Sdk/tools/QClr.Rt and its native layer from the package; programs are tests/tier0/<name>/Program.cs.
                    Needs ilc.exe of runtime.win-x64.Microsoft.DotNet.ILCompiler 10.0.15 in this user's NuGet cache (passed
                    as QClrIlc, since the fixtures restore into --work/packages) and the SDP at --sdp (default D:/qnx800,
-                   as QClrQnxSdp); without either, tier0-pack still runs and the other 35 are reported as skipped.
+                   as QClrQnxSdp); without either, tier0-pack still runs and the other 42 are reported as skipped.
                    tier0-pack: Sdk/QClr.Native.targets, QClr.Rt.dll and native/*.c, *.S, *.h (byte-identical to
                    src/QClr.Rt/native) in the package, and netrt1.0's reference layout, only
                    Sdk/ref/netrt/v1.0/RedistList/FrameworkList.xml (byte-identical to src/QClr.Sdk's).
@@ -191,11 +191,33 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    --source-root and both --executable lines) and qclr-gdb.xml (MIEngine options for the aarch64
                    executable, arm64, the relay, ntoaarch64-gdb, qconn at :8123), prints the Debug.MIDebugLaunch line,
                    and rebuilds nothing (with QClrDebugArgumentsFile relative to the project reaching -exec-arguments); tier0-gdb-options-release: -c Release is QCLR1069 alone, nothing written; tier0-gdb-clean-refused: -t:QClrRemoveNativeDebugUpload with a path that isn't an upload is QCLR1043 alone, and without one QCLR1069.
+                   QClrNativeSource (task 0022 step 1): tier0-native-source: a program with two called modules (one
+                   with Libraries usbdi, its C calling usbd_disconnect from a function C# calls) and an uncalled one
+                   (Libraries "screen;usbdi") builds both executables without warnings; each one's NEEDED
+                   (.dynamic/.dynstr parsed here) has libusbdi.so.2 and no libscreen or libm (--as-needed); flags.txt
+                   is two lines, with the three --directpinvoke:<Module>s, -Wl,--as-needed, -lusbdi once, -lscreen
+                   and <Module>=<source full path> each; the editorconfig, parsed with Roslyn's property regex (a
+                   value ends at ';' or '#'), gives the three modules; the sources are UpToDateCheckInput; an
+                   unchanged rebuild relinks nothing; touching a called .c relinks both (IL assembly untouched);
+                   adding "socket" to its Libraries, then pointing it at an older copy of the file (the project's
+                   timestamp kept each time) rewrites flags.txt and relinks both, libsocket unneeded; -t:Clean
+                   removes obj/.../qnx/<arch>/native's files. tier0-native-source-qclr1074: a missing file, a Module
+                   "bad-name", libraries "lib/evil", "usbd*" (a file usbdi_fake beside the project) and "usb?di",
+                   and two sources for one Module give QCLR1074 alone, each problem on its own line; nothing
+                   compiled. tier0-native-source-library: a library declaring qclr_ntest builds with its DllImport
+                   (no ilc, no SDP, no qnx/ folder); a DllImport("qclr_other") beside it is QCLR2009 for that one
+                   only. tier0-native-source-compile-error: a syntax error is QCLR1064 alone naming
+                   native/compile.log and quoting gcc; no executable. tier0-native-source-warning: an unused variable
+                   is a QCLR1076 warning per architecture quoting gcc, and the build succeeds.
+                   tier0-native-source-warning-arch: unused_x86 under __x86_64__, unused_arm otherwise: each
+                   architecture's QCLR1076 quotes its own variable only (no batch leaks into the next).
+                   tier0-unsafe-default: an unsafe block builds by default (AllowUnsafeBlocks is a default for
+                   netrt1.0) and with AllowUnsafeBlocks=false is CS0227 alone, nothing compiled.
                    tier0-clean: -t:Clean removes the
                    executables, obj/.../qnx/flags.txt and obj/.../qnx/<arch>'s program.o, program, the copied
                    qclr_rt.c and .S, .map.xml, ilc.log and link.log.
 
---only tier0 runs the setup and then the tier0-* checks alone (36 expected).
+--only tier0 runs the setup and then the tier0-* checks alone (43 expected).
 
 Every dotnet command's output is saved under --work/logs. Exits 1 unless every check passed (or was skipped as above).
 """
@@ -253,9 +275,9 @@ TIER0_STUBS = {"x86_64": "qclr_rt_x64.S", "aarch64": "qclr_rt_arm64.S"}  # copie
 TIER0_SPACED = "Tier0 Prüf é"  # qcc can't take a path with a space: the targets link in obj/ with relative names
 ILC_PACKAGE, ILC_VERSION = "runtime.win-x64.microsoft.dotnet.ilcompiler", "10.0.15"  # tests/tier0/Ilc.csproj's
 DEFAULT_SDP = Path("D:/qnx800")
-EXPECTED = 91  # 3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
+EXPECTED = 98  #3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
 #                deployfiles-mono-references, 4 run-arguments, deploy-unicode, clean-response-files, 5 native-*,
-#                3 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean, 36 tier0-*
+#                3 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean, 43 tier0-*
 
 MAIN_CS = """namespace QClr.SdkTest
 {
@@ -2977,6 +2999,437 @@ def check_tier0_incremental(ctx):
     return problems
 
 
+# --- QClrNativeSource (task 0022 step 1) -------------------------------------------------------------------------
+
+# a module the program calls: one function C# calls reaches libusbdi, so gcc can't fold the reference away and
+# --as-needed must keep libusbdi.so.2
+T0_NATIVE_USED_C = """struct usbd_connection;
+extern int usbd_disconnect(struct usbd_connection *connection);
+
+int qclr_ntest_add(int a, int b)
+{
+    return a + b;
+}
+
+int qclr_ntest_usbdi(int call)
+{
+    return call ? usbd_disconnect(0) : 1;
+}
+"""
+# a second called module (the analyzer must see every module, not only the first: review C1)
+T0_NATIVE_SECOND_C = """int qclr_nsecond_twice(int a)
+{
+    return 2 * a;
+}
+"""
+# a module nothing calls: its archive member stays out of the link, so libscreen isn't needed
+T0_NATIVE_UNUSED_C = """struct _screen_context;
+extern int screen_destroy_context(struct _screen_context *context);
+
+int qclr_nunused_touch(void)
+{
+    return screen_destroy_context(0);
+}
+"""
+T0_NATIVE_PROGRAM_CS = """using System.Runtime.InteropServices;
+static class Program
+{
+    [DllImport("qclr_ntest", EntryPoint = "qclr_ntest_add")] static extern int Add(int a, int b);
+    [DllImport("qclr_ntest", EntryPoint = "qclr_ntest_usbdi")] static extern int Usbdi(int call);
+    [DllImport("qclr_nsecond", EntryPoint = "qclr_nsecond_twice")] static extern int Twice(int a);
+    static int Main() => Add(2, 3) == 5 && Usbdi(0) == 1 && Twice(4) == 8 ? 0 : 1;
+}
+"""
+# -Wall's unused variable: a QCLR1076 warning per architecture (review W3)
+T0_NATIVE_WARNING_C = """int qclr_nwarn_answer(void)
+{
+    int unused_here;
+    return 42;
+}
+"""
+T0_NATIVE_LIB_CS = """using System.Runtime.InteropServices;
+public static class NativeLib
+{
+    [DllImport("qclr_ntest", EntryPoint = "qclr_ntest_add")] public static extern int Add(int a, int b);
+}
+"""
+T0_NATIVE_LIB_UNDECLARED_CS = """using System.Runtime.InteropServices;
+public static class NativeLib
+{
+    [DllImport("qclr_ntest", EntryPoint = "qclr_ntest_add")] public static extern int Add(int a, int b);
+    [DllImport("qclr_other")] public static extern int Other();
+}
+"""
+T0_NATIVE_BROKEN_C = """int qclr_broken_answer(void)
+{
+    return 42
+}
+"""
+T0_NATIVE_FILES = ("libqclr_native.a", "compile.log")  # besides each <Module>.c and .o, in obj/.../qnx/<arch>/native/
+
+
+def native_source(include, module, libraries=None):
+    return ("QClrNativeSource", {"Include": include, "Module": module, **({"Libraries": libraries} if libraries else {})})
+
+
+def native_source_project(ctx, name, items, sources, text, output_type="Exe"):
+    """A netrt1.0 project in --work/plain/Tier0/<name> with QClrNativeSource items and sources ({relative path: C})."""
+    folder = ctx.plain / "Tier0" / name
+    for rel, c in sources.items():
+        (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+        (folder / rel).write_text(c, encoding="utf-8")
+    code = "Program.cs" if output_type == "Exe" else f"{name}.cs"
+    return write_project(folder, name, dict(OutputType=output_type, TargetFramework=RT), [(None, list(items))],
+                         {code: text})
+
+
+def elf_needed(path):
+    """The DT_NEEDED names of a 64-bit little-endian ELF file (.dynamic read against .dynstr), or None if it isn't one
+    or has no .dynamic."""
+    sections = elf_sections(path)
+    if sections is None or ".dynamic" not in sections:
+        return None
+    dynamic, strings = sections[".dynamic"], sections.get(".dynstr", b"")
+    needed = []
+    for offset in range(0, len(dynamic) - 15, 16):
+        tag, value = struct.unpack_from("<qQ", dynamic, offset)
+        if tag == 0:  # DT_NULL
+            break
+        if tag == 1:  # DT_NEEDED
+            needed.append(strings[value:strings.index(b"\0", value)].decode("ascii", "replace"))
+    return needed
+
+
+# Roslyn's editorconfig property line (AnalyzerConfig.s_propertyMatcher): the value ends at ';' or '#'
+EDITORCONFIG_PROPERTY = re.compile(r"^\s*([\w\.\-_]+)\s*[=:]\s*(.*?)\s*([#;].*)?$")
+
+
+def editorconfig_modules(proj, config="Debug"):
+    """The sorted modules the analyzer sees: build_property.QClrNativeModules from the editorconfig the compiler got,
+    parsed as Roslyn does and split at ',' as DeclaredModules does; None if the file or the property is missing."""
+    path = proj.parent / "obj" / config / RT / f"{proj.stem}.GeneratedMSBuildEditorConfig.editorconfig"
+    values = [m.group(2) for l in rsp_lines(path) or [] if (m := EDITORCONFIG_PROPERTY.match(l))
+              and m.group(1).lower() == "build_property.qclrnativemodules"]
+    return sorted(s for v in values[:1] for m in v.split(",") if (s := m.strip())) if len(values) == 1 else None
+
+
+def native_needed_problems(proj, what, absent=("libscreen", "libm.so")):
+    """Problems unless each architecture's executable is an ELF for its machine whose NEEDED has libusbdi.so.2 and no
+    name starting with any of absent."""
+    problems = []
+    for arch, machine in TIER0_ARCHS.items():
+        exe = tier0_exe(proj, arch)
+        if elf_machine(exe) != machine:
+            problems.append(f"{what}: no {arch} executable at {exe}")
+            continue
+        needed = elf_needed(exe)
+        if needed is None or "libusbdi.so.2" not in needed:
+            problems.append(f"{what}: {exe}'s NEEDED is {needed}, expected libusbdi.so.2 in it")
+        elif extra := [n for n in needed if n.startswith(absent)]:
+            problems.append(f"{what}: {exe} needs {extra}, which --as-needed should drop (NEEDED {needed})")
+    return problems
+
+
+def check_tier0_native_source(ctx):
+    """A program with three QClrNativeSource items: qclr_ntest (called; Libraries usbdi), qclr_nsecond (called; no
+    Libraries) and qclr_nunused (never called; Libraries "screen;usbdi"). It builds without warnings for both
+    architectures (so the analyzer saw both called modules); each executable needs libusbdi.so.2 and neither
+    libscreen nor libm (--as-needed); flags.txt's ilc= line has the three --directpinvoke:<Module>s, its qcc= line
+    -Wl,--as-needed, -lusbdi once, -lscreen and <Module>=<source full path> per source; the editorconfig, parsed as
+    Roslyn does, gives all three modules; the sources are UpToDateCheckInput; obj/.../qnx/<arch>/native has the
+    copied sources, objects, archive and compile.log. An unchanged rebuild relinks nothing; touching a called .c
+    relinks both (the IL assembly untouched); adding "socket" to its Libraries, then pointing it at an older copy of
+    the file (the project's timestamp kept both times) rewrites flags.txt and relinks both, libsocket not needed;
+    -t:Clean removes the native/ files."""
+    items = [native_source("native\\ntest.c", "qclr_ntest", "usbdi"),
+             native_source("native\\second.c", "qclr_nsecond"),
+             native_source("native\\unused.c", "qclr_nunused", "screen;usbdi")]
+    modules = ["qclr_ntest", "qclr_nsecond", "qclr_nunused"]
+    proj = native_source_project(ctx, "T0NativeSource", items,
+                                 {"native/ntest.c": T0_NATIVE_USED_C, "native/second.c": T0_NATIVE_SECOND_C,
+                                  "native/unused.c": T0_NATIVE_UNUSED_C}, T0_NATIVE_PROGRAM_CS)
+    problems = []
+    if not ctx.build("tier0-native-source", proj, *tier0_props(ctx)).built(problems, "the QClrNativeSource build"):
+        return problems
+    problems += native_needed_problems(proj, "the first build")
+    flags = dict(l.split("=", 1) for l in tier0_flags(proj) or [] if "=" in l)
+    ilc, qcc = flags.get("ilc", "").split(), flags.get("qcc", "").split()
+    if len(tier0_flags(proj) or []) != 2:
+        problems.append(f"flags.txt is {tier0_flags(proj)}, expected two lines")
+    if missing := [f"--directpinvoke:{m}" for m in modules if f"--directpinvoke:{m}" not in ilc]:
+        problems.append(f"flags.txt's ilc= line {flags.get('ilc')!r} lacks {missing}")
+    if "-Wl,--as-needed" not in qcc or qcc.count("-lusbdi") != 1 or "-lscreen" not in qcc:
+        problems.append(f"flags.txt's qcc= line {flags.get('qcc')!r}: expected -Wl,--as-needed, one -lusbdi and -lscreen")
+    sources = {m: proj.parent / "native" / n for m, n in zip(modules, ("ntest.c", "second.c", "unused.c"))}
+    if missing := [m for m, p in sources.items() if f"{m}={p}" not in qcc]:
+        problems.append(f"flags.txt's qcc= line {flags.get('qcc')!r} lacks <Module>=<full path> for {missing}")
+    if any(f.startswith("--directpinvoke:") and f[16:] in ("usbdi", "screen") for f in ilc):
+        problems.append(f"a Libraries name became a --directpinvoke: {flags.get('ilc')!r}")
+    if (seen := editorconfig_modules(proj)) != sorted(modules):
+        problems.append(f"the analyzer sees QClrNativeModules {seen} in the editorconfig, expected {sorted(modules)}")
+    r = ctx.msbuild("tier0-native-source-inputs", proj, "-getItem:UpToDateCheckInput", *tier0_props(ctx))
+    # the items keep their project-relative Identity
+    inputs = {norm(i.get("FullPath", i["Identity"])) for i in r.json().get("Items", {}).get("UpToDateCheckInput", [])} \
+        if not r.rc else set()
+    if missing := sorted({norm(p) for p in sources.values()} - inputs):
+        problems.append(f"UpToDateCheckInput lacks {missing} (log {r.log})")
+    obj = proj.parent / "obj" / "Debug" / RT / "qnx"
+    native_files = [obj / a / "native" / f"{m}{e}" for a in TIER0_ARCHS for m in modules for e in (".c", ".o")] + \
+        [obj / a / "native" / n for a in TIER0_ARCHS for n in T0_NATIVE_FILES]
+    if missing := [str(f) for f in native_files if not f.is_file()]:
+        problems.append(f"missing native outputs {missing}")
+
+    il = proj.parent / "obj" / "Debug" / RT / f"{proj.stem}.dll"
+    before = tier0_mtimes(proj)
+    if not ctx.build("tier0-native-source-unchanged", proj, *tier0_props(ctx)).built(problems, "the unchanged rebuild"):
+        return problems
+    if tier0_mtimes(proj) != before:
+        problems.append("an unchanged rebuild relinked the executables")
+
+    il_time = il.stat().st_mtime_ns
+    os.utime(proj.parent / "native" / "ntest.c")
+    if not ctx.build("tier0-native-source-touched", proj, *tier0_props(ctx)).built(problems, "the build after a touch"):
+        return problems
+    after = tier0_mtimes(proj)
+    if same := sorted(a for a in TIER0_ARCHS if after.get(a) == before.get(a)):
+        problems.append(f"touching native/ntest.c didn't relink {same}")
+    if il.stat().st_mtime_ns != il_time:
+        problems.append("touching native/ntest.c recompiled the IL assembly (the relink should come from the source alone)")
+
+    # each edit alone: the project file keeps its timestamp, so only flags.txt can make QClrNativeCompile run
+    def edit(label, item, want_in_qcc, what):
+        nonlocal before
+        stamp = proj.stat()
+        items[0] = item
+        write_project(proj.parent, proj.stem, dict(OutputType="Exe", TargetFramework=RT), [(None, items)])
+        os.utime(proj, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        old_flags, il_time = tier0_flags(proj), il.stat().st_mtime_ns
+        if not ctx.build(label, proj, *tier0_props(ctx)).built(problems, f"the build after {what}"):
+            return False
+        new_flags = tier0_flags(proj) or []
+        qcc = next((l for l in new_flags if l.startswith("qcc=")), "").split()
+        if new_flags == old_flags or want_in_qcc not in qcc:
+            problems.append(f"{what} left flags.txt {new_flags} (was {old_flags}), expected {want_in_qcc} in its qcc= line")
+        after = tier0_mtimes(proj)
+        if same := sorted(a for a in TIER0_ARCHS if after.get(a) == before.get(a)):
+            problems.append(f"{what} didn't relink {same}")
+        if il.stat().st_mtime_ns != il_time:
+            problems.append(f"{what} recompiled the IL assembly, so the relink proves nothing about flags.txt")
+        before = after
+        return True
+
+    before = after
+    if not edit("tier0-native-source-libraries", native_source("native\\ntest.c", "qclr_ntest", "usbdi;socket"),
+                "-lsocket", "adding socket to Libraries"):
+        return problems
+    problems += native_needed_problems(proj, "after adding socket", ("libscreen", "libm.so", "libsocket"))
+    # an older file than the executables: only its path in flags.txt (review W2) can make the build relink
+    moved = proj.parent / "native" / "moved.c"
+    moved.write_text(T0_NATIVE_USED_C, encoding="utf-8")
+    old = time.time() - 30 * 86400
+    os.utime(moved, (old, old))
+    if not edit("tier0-native-source-moved", native_source("native\\moved.c", "qclr_ntest", "usbdi;socket"),
+                f"qclr_ntest={moved}", "pointing qclr_ntest at an older file"):
+        return problems
+    problems += native_needed_problems(proj, "after the move", ("libscreen", "libm.so", "libsocket"))
+
+    r = ctx.msbuild("tier0-native-source-clean", proj, "-t:Clean", "-p:Configuration=Debug", *tier0_props(ctx))
+    if r.rc:
+        return problems + [f"-t:Clean failed (exit {r.rc}, log {r.log})"]
+    return problems + [f"-t:Clean left {f}" for f in native_files if f.exists()]
+
+
+def check_tier0_native_source_qclr1074(ctx):
+    """One build with four bad QClrNativeSource items: a missing file, a Module with a '-', a Libraries name with a '/',
+    and two sources for one Module. Exactly QCLR1074, its message listing each problem on its own line; nothing
+    compiled."""
+    items = [native_source("native\\missing.c", "qclr_missing"),
+             native_source("native\\a.c", "bad-name"),
+             native_source("native\\b.c", "qclr_b", "usbdi;lib/evil"),
+             native_source("native\\c.c", "qclr_dup"),
+             native_source("native\\d.c", "qclr_dup"),
+             # wildcards (review S4): "usbd*" would otherwise expand against the project folder, which holds usbdi_fake
+             native_source("native\\e.c", "qclr_e", "usbd*"),
+             native_source("native\\f.c", "qclr_f", "usb?di")]
+    sources = {f"native/{n}.c": f"int qclr_{n}_answer(void) {{ return 42; }}\n" for n in ("a", "b", "c", "d", "e", "f")}
+    proj = native_source_project(ctx, "T0NativeBad", items, sources, "static class Program\n{\n    static int Main() => 0;\n}\n")
+    (proj.parent / "usbdi_fake").write_text("not a library\n", encoding="utf-8")
+    r = ctx.build("tier0-native-source-qclr1074", proj, *tier0_props(ctx))
+    if not r.rc:
+        return [f"the build succeeded (log {r.log})"]
+    problems = [] if r.errors == ["QCLR1074"] else [f"error codes {r.errors}, expected [QCLR1074] (log {r.log})"]
+    lines = [l.strip() for l in r.out.splitlines()]
+    libraries = "Libraries names libraries as for -l (usbdi for libusbdi.so): "
+    wanted = [("the header", "QClrNativeSource items are invalid:"),
+              ("the missing file", f"file not found: {proj.parent / 'native' / 'missing.c'}"),
+              ("the bad Module", 'Module must be letters, digits and _ (the DllImport name): native\\a.c (Module "bad-name")'),
+              ("the bad libraries", libraries),
+              ("the duplicate Module", "one source per Module: qclr_dup has 2")]
+    for what, text in wanted:
+        if not any(text in l for l in lines):
+            problems.append(f"no line for {what} ({text!r}) (log {r.log})")
+    # each problem on its own line
+    if crowded := [l for l in lines if sum(text in l for _, text in wanted) > 1]:
+        problems.append(f"problems share a line: {crowded[0]!r} (log {r.log})")
+    library_lines = [l for l in lines if libraries in l]
+    for bad in ('"lib/evil"', "usbd*", "usb?di"):
+        if not any(bad in l for l in library_lines):
+            problems.append(f"the Libraries line doesn't name {bad} (log {r.log})")
+    if any('"usbdi"' in l or "usbdi_fake" in l for l in library_lines):
+        problems.append(f"QCLR1074 lists the good library usbdi or the wildcard's match usbdi_fake (log {r.log})")
+    if compiled := tier0_compiled(proj):
+        problems.append(f"compiled despite QCLR1074: {compiled}")
+    return problems
+
+
+def check_tier0_native_source_library(ctx):
+    """A netrt1.0 library declaring QClrNativeSource qclr_ntest builds without warnings with its DllImport("qclr_ntest")
+    (no QCLR2009), with QClrIlc missing and no SDP, and makes no qnx/ folder (nothing compiled or linked); the same
+    library with a DllImport("qclr_other") too fails with QCLR2009 for that one only."""
+    env = {k: v for k, v in ctx.env.items() if k.upper() not in ("QNX_HOST", "QNX_TARGET")}
+    no_ilc = f"-p:QClrIlc={ctx.work / 'missing' / 'ilc.exe'}"
+    items = [native_source("native\\ntest.c", "qclr_ntest", "usbdi")]
+    lib = native_source_project(ctx, "T0NativeLib", items, {"native/ntest.c": T0_NATIVE_USED_C}, T0_NATIVE_LIB_CS,
+                                output_type="Library")
+    problems = []
+    r = ctx.run("tier0-native-source-library", ["dotnet", "build", str(lib), "-nologo", "-tl:off", "-nodeReuse:false",
+                                                "-v:m", no_ilc], lib.parent, env=env)
+    if r.built(problems, "the library with a QClrNativeSource (no ilc, no SDP)"):
+        if not (lib.parent / "bin" / "Debug" / RT / "T0NativeLib.dll").is_file():
+            problems.append("no bin/Debug/netrt1.0/T0NativeLib.dll")
+        if qnx := [str(p) for p in lib.parent.glob("**/qnx") if p.is_dir()]:
+            problems.append(f"a library build made {qnx}")
+        if editorconfig_modules(lib) != ["qclr_ntest"]:
+            problems.append(f"the library's editorconfig QClrNativeModules is {editorconfig_modules(lib)!r}, expected qclr_ntest")
+    bad = native_source_project(ctx, "T0NativeLibUndeclared", items, {"native/ntest.c": T0_NATIVE_USED_C},
+                                T0_NATIVE_LIB_UNDECLARED_CS, output_type="Library")
+    r = ctx.run("tier0-native-source-library-undeclared", ["dotnet", "build", str(bad), "-nologo", "-tl:off",
+                                                           "-nodeReuse:false", "-v:m", no_ilc], bad.parent, env=env)
+    if not r.rc:
+        return problems + [f"the library with DllImport(\"qclr_other\") built (log {r.log})"]
+    if r.errors != ["QCLR2009"]:
+        problems.append(f"error codes {r.errors}, expected [QCLR2009] (log {r.log})")
+    reported = [l for l in r.out.splitlines() if "error QCLR2009" in l]
+    if not any('DllImport("qclr_other")' in l for l in reported):
+        problems.append(f"no QCLR2009 for DllImport(\"qclr_other\") (log {r.log})")
+    if any('DllImport("qclr_ntest")' in l for l in reported):
+        problems.append(f"QCLR2009 for the declared DllImport(\"qclr_ntest\") (log {r.log})")
+    return problems
+
+
+def check_tier0_native_source_compile_error(ctx):
+    """A QClrNativeSource with a syntax error: the build fails with QCLR1064 alone ("Compiling QClrNativeSource for
+    <arch> failed", naming native/compile.log, which holds gcc's error); no executable."""
+    proj = native_source_project(ctx, "T0NativeBroken", [native_source("native\\broken.c", "qclr_broken")],
+                                 {"native/broken.c": T0_NATIVE_BROKEN_C}, "static class Program\n{\n    static int Main() => 0;\n}\n")
+    r = ctx.build("tier0-native-source-compile-error", proj, *tier0_props(ctx))
+    if not r.rc:
+        return [f"the build succeeded (log {r.log})"]
+    problems = []
+    # gcc's own "broken.c:3:14: error: expected ';'" lines, quoted in the message, parse as an error with no code
+    if (codes := [c for c in r.errors if c]) != ["QCLR1064"]:
+        problems.append(f"error codes {codes}, expected [QCLR1064] (log {r.log})")
+    if not re.search(r"Compiling QClrNativeSource for (x86_64|aarch64) failed", r.out):
+        problems.append(f"no 'Compiling QClrNativeSource for <arch> failed' (log {r.log})")
+    logs = [proj.parent / "obj" / "Debug" / RT / "qnx" / a / "native" / "compile.log" for a in TIER0_ARCHS]
+    named = [p for p in logs if str(p) in r.out]
+    if not named:
+        problems.append(f"QCLR1064 doesn't name {logs[0]} or {logs[1]} (log {r.log})")
+    elif "error" not in named[0].read_text(encoding="utf-8", errors="replace"):
+        problems.append(f"{named[0]} has no gcc error")
+    if "expected" not in r.out or "broken.c" not in r.out:
+        problems.append(f"QCLR1064 doesn't quote gcc's error (log {r.log})")
+    return problems + [f"an executable despite QCLR1064: {e}" for a in TIER0_ARCHS if (e := tier0_exe(proj, a)).exists()]
+
+
+def check_tier0_native_source_warning(ctx):
+    """A QClrNativeSource with an unused variable (-Wall): the build succeeds with only QCLR1076 warnings, one per
+    architecture, each quoting gcc's "unused variable" and naming its architecture; both executables are built."""
+    proj = native_source_project(ctx, "T0NativeWarn", [native_source("native\\warn.c", "qclr_nwarn")],
+                                 {"native/warn.c": T0_NATIVE_WARNING_C}, "static class Program\n{\n    static int Main() => 0;\n}\n")
+    r = ctx.build("tier0-native-source-warning", proj, *tier0_props(ctx))
+    problems = []
+    if not r.built(problems, "the build with a gcc warning", warnings=False):
+        return problems
+    # gcc's own "warn.c:3:9: warning: unused variable" quoted in the text parses as a warning with no code
+    if (codes := [c for c in r.warning_codes if c]) != ["QCLR1076"]:
+        problems.append(f"warning codes {codes}, expected [QCLR1076] (log {r.log})")
+    gcc = [w for w in r.warnings if "QCLR1076" in w and "unused variable" in w and "unused_here" in w]
+    if missing := [a for a in TIER0_ARCHS if not any(f"QClrNativeSource for {a} " in w for w in gcc)]:
+        problems.append(f"no QCLR1076 quoting gcc's unused variable for {missing} (log {r.log})")
+    for arch, machine in TIER0_ARCHS.items():
+        if elf_machine(exe := tier0_exe(proj, arch)) != machine:
+            problems.append(f"no {arch} executable at {exe}")
+    return problems
+
+
+# a different unused variable per architecture: each batch's QCLR1076 must quote only its own gcc output (review W-A1:
+# the aarch64 batch re-reported x86_64's lines when the batch items leaked)
+T0_NATIVE_ARCH_WARNING_C = """int qclr_narch_answer(void)
+{
+#ifdef __x86_64__
+    int unused_x86;
+#else
+    int unused_arm;
+#endif
+    return 42;
+}
+"""
+
+
+def check_tier0_native_source_warning_arch(ctx):
+    """A source whose unused variable is unused_x86 under __x86_64__ and unused_arm otherwise: QCLR1076 for x86_64 quotes
+    unused_x86 only and for aarch64 unused_arm only; no warning for one architecture quotes the other's variable."""
+    proj = native_source_project(ctx, "T0NativeWarnArch", [native_source("native\\arch.c", "qclr_narch")],
+                                 {"native/arch.c": T0_NATIVE_ARCH_WARNING_C},
+                                 "static class Program\n{\n    static int Main() => 0;\n}\n")
+    r = ctx.build("tier0-native-source-warning-arch", proj, *tier0_props(ctx))
+    problems = []
+    if not r.built(problems, "the build with per-architecture gcc warnings", warnings=False):
+        return problems
+    if (codes := [c for c in r.warning_codes if c]) != ["QCLR1076"]:
+        problems.append(f"warning codes {codes}, expected [QCLR1076] (log {r.log})")
+    own = {"x86_64": "unused_x86", "aarch64": "unused_arm"}
+    for arch, variable in own.items():
+        mine = [w for w in r.warnings if "QCLR1076" in w and f"QClrNativeSource for {arch} " in w]
+        if not any(variable in w for w in mine):
+            problems.append(f"no QCLR1076 for {arch} quoting {variable} (log {r.log})")
+        if leaked := [w for w in mine if any(v in w for a, v in own.items() if a != arch)]:
+            problems.append(f"QCLR1076 for {arch} quotes the other architecture's gcc output: {leaked[0][-200:]} (log {r.log})")
+    return problems
+
+
+T0_UNSAFE_CS = """static class Program
+{
+    static int Main()
+    {
+        int x = 1;
+        unsafe
+        {
+            int* p = &x;
+            *p = 0;
+        }
+        return x;
+    }
+}
+"""
+
+
+def check_tier0_unsafe_default(ctx):
+    """AllowUnsafeBlocks is only a default for netrt1.0: a program with an unsafe block builds both executables without
+    the property, and with <AllowUnsafeBlocks>false</AllowUnsafeBlocks> fails with CS0227 alone, nothing compiled."""
+    problems = []
+    ok = tier0_project(ctx, "T0Unsafe", None, text=T0_UNSAFE_CS)
+    if ctx.build("tier0-unsafe-default", ok, *tier0_props(ctx)).built(problems, "the unsafe block by default"):
+        problems += [f"no {a} executable at {e}" for a, m in TIER0_ARCHS.items()
+                     if elf_machine(e := tier0_exe(ok, a)) != m]
+    off = tier0_project(ctx, "T0UnsafeOff", None, dict(AllowUnsafeBlocks="false"), text=T0_UNSAFE_CS)
+    problems += tier0_error(ctx, "unsafe-off", off, "CS0227", [], *tier0_props(ctx))
+    if compiled := tier0_compiled(off):
+        problems.append(f"compiled despite CS0227: {compiled}")
+    return problems
+
+
 def check_tier0_clean(ctx):
     """-t:Clean removes the executables and obj/.../qnx's objects, maps, logs and flags.txt."""
     proj = getattr(ctx, "tier0_loop", None)
@@ -3018,6 +3471,13 @@ TIER0_CHECKS = [("tier0-build", check_tier0_build), ("tier0-spaced-path", check_
                 ("tier0-gdb-options", check_tier0_gdb_options),  # needs tier0-build's up-to-date Debug build
                 ("tier0-gdb-options-release", check_tier0_gdb_options_release),
                 ("tier0-gdb-clean-refused", check_tier0_gdb_clean_refused),
+                ("tier0-native-source", check_tier0_native_source),
+                ("tier0-native-source-qclr1074", check_tier0_native_source_qclr1074),
+                ("tier0-native-source-library", check_tier0_native_source_library),
+                ("tier0-native-source-compile-error", check_tier0_native_source_compile_error),
+                ("tier0-native-source-warning", check_tier0_native_source_warning),
+                ("tier0-native-source-warning-arch", check_tier0_native_source_warning_arch),
+                ("tier0-unsafe-default", check_tier0_unsafe_default),
                 ("tier0-clean", check_tier0_clean)]  # last: removes tier0-build's outputs
 
 

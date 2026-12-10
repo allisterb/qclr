@@ -84,10 +84,10 @@ public static class Tier0
     /// <paramref name="allowCompilerErrors"/>, that the snippet has no compiler errors.
     /// </summary>
     public static async Task<Tier0Result> VerifyAsync(string markup, OutputKind kind = OutputKind.DynamicallyLinkedLibrary,
-        bool allowCompilerErrors = false, string path = "Test.cs")
+        bool allowCompilerErrors = false, string path = "Test.cs", IReadOnlyDictionary<string, string>? globalOptions = null)
     {
         var (source, expected) = Markup.Parse(markup);
-        var result = await RunAsync(source, kind, allowCompilerErrors, path);
+        var result = await RunAsync(source, kind, allowCompilerErrors, path, globalOptions);
         var text = result.Tree.GetText();
         string Show(string id, TextSpan span, DiagnosticSeverity severity) => $"{id} {severity} {span} [{text.ToString(span)}]";
         Assert.Equal(
@@ -96,9 +96,12 @@ public static class Tier0
         return result;
     }
 
-    /// <summary>Runs the analyzer over <paramref name="source"/> (no markup), checking only that it throws nothing.</summary>
+    /// <summary>
+    /// Runs the analyzer over <paramref name="source"/> (no markup), checking only that it throws nothing.
+    /// <paramref name="globalOptions"/> are the global analyzer config options (e.g. <c>build_property.QClrNativeModules</c>).
+    /// </summary>
     public static async Task<Tier0Result> RunAsync(string source, OutputKind kind = OutputKind.DynamicallyLinkedLibrary,
-        bool allowCompilerErrors = false, string path = "Test.cs")
+        bool allowCompilerErrors = false, string path = "Test.cs", IReadOnlyDictionary<string, string>? globalOptions = null)
     {
         var cancel = TestContext.Current.CancellationToken;
         var tree = CSharpSyntaxTree.ParseText(source, ParseOptions, path, cancellationToken: cancel);
@@ -110,7 +113,8 @@ public static class Tier0
                 "the snippet has compiler errors:\n" + string.Join("\n", compiler.Where(d => d.Severity == DiagnosticSeverity.Error)));
 
         var exceptions = new ConcurrentQueue<string>();
-        var options = new CompilationWithAnalyzersOptions(new AnalyzerOptions([]),
+        var analyzerOptions = globalOptions is null ? new AnalyzerOptions([]) : new AnalyzerOptions([], new GlobalOptionsProvider(globalOptions));
+        var options = new CompilationWithAnalyzersOptions(analyzerOptions,
             (e, analyzer, d) => exceptions.Enqueue($"{analyzer.GetType().Name}: {e}"), concurrentAnalysis: true, logAnalyzerExecutionTime: false);
         var withAnalyzers = compilation.WithAnalyzers([new Tier0Analyzer()], options);
         var analyzerDiagnostics = await withAnalyzers.GetAnalyzerDiagnosticsAsync(cancel);
@@ -121,5 +125,23 @@ public static class Tier0
         Assert.All(analyzerDiagnostics, d => Assert.StartsWith("QCLR20", d.Id));
         return new Tier0Result(tree, compiler,
             [.. analyzerDiagnostics.OrderBy(d => d.Location.SourceSpan.Start).ThenBy(d => d.Location.SourceSpan.End).ThenBy(d => d.Id, StringComparer.Ordinal)]);
+    }
+
+    /// <summary>Global analyzer config options only (what the SDK's CompilerVisibleProperty items become); no per-file options.</summary>
+    private sealed class GlobalOptionsProvider(IReadOnlyDictionary<string, string> global) : AnalyzerConfigOptionsProvider
+    {
+        private readonly AnalyzerConfigOptions globalOptions = new DictionaryOptions(global);
+
+        public override AnalyzerConfigOptions GlobalOptions => globalOptions;
+        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => DictionaryOptions.Empty;
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => DictionaryOptions.Empty;
+    }
+
+    private sealed class DictionaryOptions(IReadOnlyDictionary<string, string> values) : AnalyzerConfigOptions
+    {
+        public static readonly DictionaryOptions Empty = new(new Dictionary<string, string>());
+
+        public override bool TryGetValue(string key, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? value) =>
+            values.TryGetValue(key, out value);
     }
 }

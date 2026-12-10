@@ -11,9 +11,9 @@ namespace QClr.Analyzers
     /// <summary>
     /// Reports C# that Tier 0 (netrt1.0) can't run, at the source line while editing (spec 0020): heap objects (QCLR2001),
     /// arrays (QCLR2002), boxing (QCLR2003), delegates and events (QCLR2004), throw (QCLR2005), catch (QCLR2006), string
-    /// operations (QCLR2007), lock/async/typeof (QCLR2008) and DllImports other than libc (QCLR2009). The link-time checks
-    /// (QCLR1063) stay the authority; this is the early warning. Built against Roslyn 4.8, which has no ICollectionExpressionOperation, so
-    /// collection expressions are read from syntax.
+    /// operations (QCLR2007), lock/async/typeof (QCLR2008) and DllImports other than libc or a declared module
+    /// (QCLR2009). The link-time checks (QCLR1063) stay the authority; this is the early warning. Built against Roslyn
+    /// 4.8, which has no ICollectionExpressionOperation, so collection expressions are read from syntax.
     /// </summary>
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
     public sealed class Tier0Analyzer : DiagnosticAnalyzer
@@ -44,8 +44,39 @@ namespace QClr.Analyzers
             context.RegisterOperationAction(AnalyzeUnsupported, OperationKind.Lock, OperationKind.TypeOf, OperationKind.Await);
             context.RegisterSyntaxNodeAction(AnalyzeAsync, SyntaxKind.MethodDeclaration, SyntaxKind.LocalFunctionStatement,
                 SyntaxKind.ParenthesizedLambdaExpression, SyntaxKind.SimpleLambdaExpression, SyntaxKind.AnonymousMethodExpression);
-            context.RegisterSymbolAction(AnalyzeDllImport, SymbolKind.Method);
-            context.RegisterOperationAction(AnalyzeLocalFunction, OperationKind.LocalFunction);
+            context.RegisterCompilationStartAction(start =>
+            {
+                var modules = DeclaredModules(start.Options.AnalyzerConfigOptionsProvider.GlobalOptions);
+                start.RegisterSymbolAction(c => CheckDllImport((IMethodSymbol)c.Symbol, modules, c.ReportDiagnostic, c.CancellationToken), SymbolKind.Method);
+                // symbol actions skip local functions
+                start.RegisterOperationAction(c => CheckDllImport(((ILocalFunctionOperation)c.Operation).Symbol, modules, c.ReportDiagnostic, c.CancellationToken),
+                    OperationKind.LocalFunction);
+            });
+        }
+
+        /// <summary>
+        /// The project's QClrNativeSource modules (the SDK's QClrNativeModules, comma-separated: the editorconfig parser
+        /// cuts a value at ';' or '#'; task 0022).
+        /// </summary>
+        internal static ImmutableHashSet<string> DeclaredModules(AnalyzerConfigOptions options) =>
+            options.TryGetValue("build_property.QClrNativeModules", out var value)
+                ? value.Split(',').Select(m => m.Trim()).Where(m => m.Length > 0).ToImmutableHashSet(System.StringComparer.Ordinal)
+                : ImmutableHashSet<string>.Empty;
+
+        /// <summary>
+        /// Whether ILCompiler binds <paramref name="module"/> to a declared module: on Linux targets it also tries the name
+        /// without ".so", without "lib", and without both (ConfigurablePInvokePolicy.ModuleNameVariations). Ordinal.
+        /// </summary>
+        internal static bool IsDeclared(string module, ImmutableHashSet<string> modules)
+        {
+            if (modules.IsEmpty)
+            {
+                return false;
+            }
+
+            var bare = module.EndsWith(".so", System.StringComparison.Ordinal) ? module.Substring(0, module.Length - 3) : module;
+            return modules.Contains(module) || modules.Contains(bare) ||
+                (bare.StartsWith("lib", System.StringComparison.Ordinal) && modules.Contains(bare.Substring(3)));
         }
 
         // QCLR2001
@@ -338,25 +369,25 @@ namespace QClr.Analyzers
             }
         }
 
-        // QCLR2009: ILCompiler links only libc's imports directly (--directpinvoke:libc, compared case-sensitively)
-        private static void AnalyzeDllImport(SymbolAnalysisContext c) => CheckDllImport((IMethodSymbol)c.Symbol, c.ReportDiagnostic, c.CancellationToken);
-
-        // symbol actions skip local functions
-        private static void AnalyzeLocalFunction(OperationAnalysisContext c) =>
-            CheckDllImport(((ILocalFunctionOperation)c.Operation).Symbol, c.ReportDiagnostic, c.CancellationToken);
-
-        private static void CheckDllImport(IMethodSymbol method, System.Action<Diagnostic> report, System.Threading.CancellationToken cancel)
+        // QCLR2009: ILCompiler links directly only libc's imports and the declared modules' (--directpinvoke, compared
+        // case-sensitively)
+        private static void CheckDllImport(IMethodSymbol method, ImmutableHashSet<string> modules, System.Action<Diagnostic> report,
+            System.Threading.CancellationToken cancel)
         {
             var module = method.GetDllImportData()?.ModuleName;
-            if (module is null || module == "libc" || module == "libc.so" || module == "*")
+            if (module is null || module == "libc" || module == "libc.so" || module == "*" || IsDeclared(module, modules))
             {
                 return;
             }
 
+            // suggest the item only for a name its Module accepts ([A-Za-z0-9_]+, QCLR1074)
+            var declare = module.Length > 0 && module.All(ch => ch == '_' || (ch < 0x80 && char.IsLetterOrDigit(ch)))
+                ? $"Declare <QClrNativeSource Include=\"….c\" Module=\"{module}\" />, or import the function from \"libc\""
+                : "Import it from a QClrNativeSource module, or from \"libc\"";
             var attribute = method.GetAttributes().FirstOrDefault(a => a.AttributeClass?.Name == "DllImportAttribute")?.ApplicationSyntaxReference;
             report(Diagnostic.Create(Tier0Descriptors.dllImport,
                 attribute?.GetSyntax(cancel).GetLocation() ?? method.Locations.FirstOrDefault(),
-                $"DllImport(\"{module}\") can't be linked: Tier 0 binds imports only from libc, named exactly \"libc\", \"libc.so\" or \"*\" (case-sensitive). Link the function into the program and import it from \"libc\""));
+                $"DllImport(\"{module}\") can't be linked: Tier 0 binds imports only from libc (named exactly \"libc\", \"libc.so\" or \"*\") and the project's QClrNativeSource modules, case-sensitively. {declare}"));
         }
 
         // constantStore: constant sizes and elements, stored as is in a static field or property, which task 0017 measured
