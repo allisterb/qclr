@@ -16,6 +16,9 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using QClr.Rt;
 
+// SAFETY: exercises pointer features on purpose: text is a 4-byte stackalloc written at 0-3 and NUL-terminated before
+// strlen; Sum<T> reinterprets a local and is called only with int and long (4 and 8 bytes); the function pointers
+// target methods in this class with matching signatures. The imports take integers or that terminated text.
 static unsafe class Program
 {
     private static readonly int[] Table = { 10, 20, 30 };

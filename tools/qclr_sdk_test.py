@@ -142,7 +142,9 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    Checks build without warnings), tier0-analyzer-design-time (DesignTimeBuild=true has the package's
                    Sdk/tools/QClr.Analyzers/QClr.Analyzers.dll as its one Analyzer item; none with
                    QClrTier0Analyzer=false), tier0-qclr1071 (a missing QClrAnalyzerPath: the build succeeds with that
-                   one warning). tier0-pack also checks the package's Sdk/tools/QClr.Analyzers holds only
+                   one warning), tier0-suppression (task 0022: #pragma, NoWarn and .editorconfig severity don't silence
+                   the rules; [SuppressMessage] of one is QCLR1078 at its line, with SARIF 1.0 and 2.1 logs),
+                   tier0-qclr1077 (RunAnalyzers=false: the build succeeds with that one warning). tier0-pack also checks the package's Sdk/tools/QClr.Analyzers holds only
                    QClr.Analyzers.dll, defining the rules.
                    tier0-qclr1041 (QClrRunLocal=true), tier0-nu1202 (a PackageReference to the local feed's net10.0
                    UnixAsset package: "is not compatible with netrt10 (netrt,Version=v1.0)"; nothing compiled),
@@ -217,7 +219,7 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    executables, obj/.../qnx/flags.txt and obj/.../qnx/<arch>'s program.o, program, the copied
                    qclr_rt.c and .S, .map.xml, ilc.log and link.log.
 
---only tier0 runs the setup and then the tier0-* checks alone (43 expected).
+--only tier0 runs the setup and then the tier0-* checks alone (45 expected).
 
 Every dotnet command's output is saved under --work/logs. Exits 1 unless every check passed (or was skipped as above).
 """
@@ -2329,6 +2331,83 @@ def check_tier0_qclr1071(ctx):
     return problems
 
 
+# The same violations, each suppressed a different way (task 0022): none of them may silence the rule
+T0_SUPPRESSED_CS = """using QClr.Rt;
+static class Program
+{
+    private static object stored;
+    static int Main()
+    {
+#pragma warning disable QCLR2003
+        stored = Runtime.ArgumentCount;
+#pragma warning restore QCLR2003
+        int[] a = new int[Runtime.ArgumentCount];
+        if (a.Length > 9) throw new System.Exception();
+        return stored == null ? 1 : 0;
+    }
+}
+"""
+T0_SUPPRESSED_EDITORCONFIG = "root = true\n\n[*.cs]\ndotnet_diagnostic.QCLR2005.severity = none\n"
+# [SuppressMessage], which Roslyn honours even for NotConfigurable rules: QClr.Rt has no such attribute, so it's declared
+T0_SUPPRESS_MESSAGE_CS = """using System.Diagnostics.CodeAnalysis;
+
+namespace System.Diagnostics.CodeAnalysis
+{
+    [AttributeUsage(AttributeTargets.All, AllowMultiple = true)]
+    sealed class SuppressMessageAttribute : Attribute
+    {
+        public SuppressMessageAttribute(string category, string checkId) { }
+    }
+}
+
+static class Program
+{
+    static int Main() => Boxed();
+
+    [SuppressMessage("QClr.Tier0", "QCLR2003")]
+    static int Boxed() { object b = QClr.Rt.Runtime.ArgumentCount; return b == null ? 1 : 0; }
+}
+"""
+
+
+def check_tier0_suppression(ctx):
+    """The Tier 0 rules can't be suppressed (task 0022): #pragma (QCLR2003), NoWarn (QCLR2002) and .editorconfig
+    severity none (QCLR2005) leave the three errors at their lines; a [SuppressMessage] of QCLR2003 is QCLR1078 at the
+    suppressed line, from the compiler's SARIF log, in both SARIF 1.0 (the default) and 2.1."""
+    problems = []
+    proj = write_project(ctx.plain / "Tier0" / "T0Suppressed", "T0Suppressed",
+                         dict(OutputType="Exe", TargetFramework=RT, NoWarn="$(NoWarn);QCLR2002"), [],
+                         {"Program.cs": T0_SUPPRESSED_CS, ".editorconfig": T0_SUPPRESSED_EDITORCONFIG})
+    r = ctx.build("tier0-suppression", proj, *tier0_props(ctx))
+    if not r.rc or r.errors != ["QCLR2002", "QCLR2003", "QCLR2005"]:
+        problems.append(f"suppressed rules: exit {r.rc}, errors {r.errors}, expected QCLR2002, QCLR2003 and QCLR2005 "
+                        f"(log {r.log})")
+    problems += [f"suppressed rules: no '{e}' (log {r.log})" for e in
+                 ("Program.cs(8,18): error QCLR2003", "Program.cs(10,19): error QCLR2002", "Program.cs(11,27): error QCLR2005")
+                 if e not in r.out]
+    proj = tier0_project(ctx, "T0SuppressMessage", None, text=T0_SUPPRESS_MESSAGE_CS)
+    want = ["Program.cs(17,37): error QCLR1078", "QCLR2003 is suppressed here"]
+    problems += tier0_error(ctx, "suppress-message", proj, "QCLR1078", want, *tier0_props(ctx))
+    sarif = proj.parent / "v21.sarif"
+    problems += tier0_error(ctx, "suppress-message-sarif21", proj, "QCLR1078", want, "--no-incremental",
+                            f"-p:ErrorLog={sarif}%2Cversion=2.1", *tier0_props(ctx))
+    if not sarif.is_file():
+        problems.append(f"no SARIF 2.1 log at {sarif}")
+    return problems
+
+
+def check_tier0_qclr1077(ctx):
+    """Analyzers switched off (RunAnalyzers=false): the build succeeds with the one warning QCLR1077."""
+    proj = tier0_project(ctx, "T0AnalyzersOff", "Loop")
+    r = ctx.build("tier0-qclr1077", proj, "-p:RunAnalyzers=false", *tier0_props(ctx))
+    problems = []
+    if r.built(problems, "the build with analyzers off", warnings=False) and r.warning_codes != ["QCLR1077"]:
+        problems.append(f"warning codes {r.warning_codes}, expected [QCLR1077] (log {r.log})")
+    elif "The Tier 0 analyzer is off" not in r.out:
+        problems.append(f"QCLR1077's message is missing (log {r.log})")
+    return problems
+
+
 def check_tier0_qclr1041(ctx):
     proj = tier0_project(ctx, "T0RunLocal", "Loop")
     return tier0_error(ctx, "qclr1041", proj, "QCLR1041", ["QClrRunLocal: native programs run only on a QNX target"],
@@ -3032,7 +3111,7 @@ int qclr_nunused_touch(void)
 }
 """
 T0_NATIVE_PROGRAM_CS = """using System.Runtime.InteropServices;
-static class Program
+/* SAFETY: the import takes and returns integers only */ static class Program
 {
     [DllImport("qclr_ntest", EntryPoint = "qclr_ntest_add")] static extern int Add(int a, int b);
     [DllImport("qclr_ntest", EntryPoint = "qclr_ntest_usbdi")] static extern int Usbdi(int call);
@@ -3048,13 +3127,13 @@ T0_NATIVE_WARNING_C = """int qclr_nwarn_answer(void)
 }
 """
 T0_NATIVE_LIB_CS = """using System.Runtime.InteropServices;
-public static class NativeLib
+/* SAFETY: the import takes and returns integers only */ public static class NativeLib
 {
     [DllImport("qclr_ntest", EntryPoint = "qclr_ntest_add")] public static extern int Add(int a, int b);
 }
 """
 T0_NATIVE_LIB_UNDECLARED_CS = """using System.Runtime.InteropServices;
-public static class NativeLib
+/* SAFETY: the import takes and returns integers only */ public static class NativeLib
 {
     [DllImport("qclr_ntest", EntryPoint = "qclr_ntest_add")] public static extern int Add(int a, int b);
     [DllImport("qclr_other")] public static extern int Other();
@@ -3404,7 +3483,7 @@ T0_UNSAFE_CS = """static class Program
     static int Main()
     {
         int x = 1;
-        unsafe
+        /* SAFETY: p points at the local x */ unsafe
         {
             int* p = &x;
             *p = 0;
@@ -3455,6 +3534,7 @@ TIER0_CHECKS = [("tier0-build", check_tier0_build), ("tier0-spaced-path", check_
                 ("tier0-analyzer", check_tier0_analyzer), ("tier0-analyzer-clean", check_tier0_analyzer_clean),
                 ("tier0-analyzer-design-time", check_tier0_analyzer_design_time),
                 ("tier0-qclr1071", check_tier0_qclr1071),
+                ("tier0-suppression", check_tier0_suppression), ("tier0-qclr1077", check_tier0_qclr1077),
                 ("tier0-qclr1041", check_tier0_qclr1041), ("tier0-nu1202", check_tier0_nu1202),
                 ("tier0-nu1201", check_tier0_nu1201), ("tier0-qclr1065", check_tier0_qclr1065),
                 ("tier0-library", check_tier0_library), ("tier0-defines", check_tier0_defines),

@@ -1,6 +1,8 @@
 namespace Tier0Sample.Lib;
 
 /// <summary>Wake-up lateness in 1 µs buckets up to 1 ms, plus one for anything later. A struct: Tier 0 has no heap.</summary>
+// SAFETY: counts is a fixed buffer (no bounds check); Record clamps the bucket to 0..Buckets and Percentile loops over
+// exactly that range.
 public unsafe struct LatencyHistogram
 {
     public const int Buckets = 1000;
@@ -14,7 +16,7 @@ public unsafe struct LatencyHistogram
     public void Record(long nanoseconds)
     {
         long micros = nanoseconds / 1000;
-        counts[micros > Buckets ? Buckets : (int)micros]++;
+        counts[micros > Buckets ? Buckets : micros < 0 ? 0 : (int)micros]++;
         Count++;
         if (nanoseconds > MaxNanoseconds)
         {

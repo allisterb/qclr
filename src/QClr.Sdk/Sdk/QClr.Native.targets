@@ -19,7 +19,11 @@
          QClrNativeDebug          true: DWARF debug info in the executable (ILCompiler -g, qcc -g), for source-level C#
                                   debugging with the SDP's GDB (task 0018); default true for Debug, false otherwise. A
                                   build without it is byte-for-byte what it was before this property existed.
-         QClrTier0Analyzer        false: no Tier 0 analyzer (QCLR2001-QCLR2009, task 0020); default true.
+         QClrTier0Analyzer        false: no Tier 0 analyzer (QCLR2001-QCLR2011, tasks 0020 and 0022; QCLR1077 says so);
+                                  default true. Its rules can't be reconfigured: #pragma, NoWarn, .editorconfig severity
+                                  and suppressors don't silence them (nor does WarningsAsErrors raise QCLR2011), and a
+                                  [SuppressMessage] of one is QCLR1078 (read from ErrorLog, which defaults to
+                                  obj/.../qclr-analyzers.sarif; a project's own ErrorLog path shouldn't contain a comma).
          QClrAnalyzerPath         the analyzer DLL (default: the SDK's tools\QClr.Analyzers; in the QCLR repository,
                                   src/QClr.Analyzers' Release build, which the build makes first).
 
@@ -98,6 +102,8 @@
     <_QClrAnalyzerProject Condition="'$(QClrAnalyzerPath)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)src\QClr.Analyzers\</_QClrAnalyzerProject>
     <QClrAnalyzerPath Condition="'$(_QClrAnalyzerProject)' != ''">$(_QClrAnalyzerProject)bin\Release\netstandard2.0\QClr.Analyzers.dll</QClrAnalyzerPath>
     <QClrAnalyzerPath Condition="'$(QClrAnalyzerPath)' == ''">$(MSBuildThisFileDirectory)tools\QClr.Analyzers\QClr.Analyzers.dll</QClrAnalyzerPath>
+    <!-- the compiler's log records suppressed results too, which _QClrCheckSuppressions reads; a project's own is used -->
+    <ErrorLog Condition="'$(ErrorLog)' == '' and '$(QClrTier0Analyzer)' == 'true'">$(IntermediateOutputPath)qclr-analyzers.sarif</ErrorLog>
   </PropertyGroup>
   <ItemGroup Condition="'$(QClrTier0Analyzer)' == 'true'">
     <UpToDateCheckInput Include="$(QClrAnalyzerPath)" />
@@ -136,6 +142,55 @@
       <Analyzer Include="$(QClrAnalyzerPath)" />
     </ItemGroup>
   </Target>
+
+  <!-- The safety rules are NotConfigurable, so #pragma, NoWarn, .editorconfig severity and diagnostic suppressors leave
+       them errors; [SuppressMessage] still hides one, and the compiler logs it as suppressed: QCLR1078 at its line. -->
+  <Target Name="_QClrCheckSuppressions" AfterTargets="CoreCompile"
+          Condition="'$(TargetFramework)' != '' and '$(QClrTier0Analyzer)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <!-- ErrorLog may carry ",version=2.1" -->
+      <_QClrErrorLog>$([System.Text.RegularExpressions.Regex]::Replace('$(ErrorLog)', ',.*$', ''))</_QClrErrorLog>
+      <_QClrErrorLog Condition="'$(_QClrErrorLog)' != ''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(_QClrErrorLog)'))</_QClrErrorLog>
+    </PropertyGroup>
+    <QClrCheckSuppressions ErrorLog="$(_QClrErrorLog)" Condition="'$(_QClrErrorLog)' != '' and Exists('$(_QClrErrorLog)')" />
+  </Target>
+
+  <UsingTask TaskName="QClrCheckSuppressions" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <ErrorLog ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        // SARIF 1.0 (suppressionStates: ["suppressedInSource"]) or 2.1 (suppressions: [{ kind }]); each result starts
+        // at its ruleId, and the rules table at the end has none
+        var results = Regex.Split(File.ReadAllText(ErrorLog), "\"ruleId\"\\s*:");
+        for (var i = 1; i < results.Length; i++)
+        {
+            var result = results[i];
+            var rule = Regex.Match(result, "^\\s*\"(QCLR2\\d{3})\"");
+            if (!rule.Success || (result.IndexOf("\"suppressedInSource\"", StringComparison.Ordinal) < 0
+                && !Regex.IsMatch(result, "\"suppressions\"\\s*:\\s*\\[\\s*\\{")))
+            {
+                continue;
+            }
+            var uri = Regex.Match(result, "\"uri\"\\s*:\\s*\"([^\"]+)\"");
+            var line = Regex.Match(result, "\"startLine\"\\s*:\\s*(\\d+)");
+            var column = Regex.Match(result, "\"startColumn\"\\s*:\\s*(\\d+)");
+            Uri parsed;
+            var file = !uri.Success ? ErrorLog
+                : Uri.TryCreate(uri.Groups[1].Value, UriKind.Absolute, out parsed) && parsed.IsFile ? parsed.LocalPath
+                : uri.Groups[1].Value;
+            Log.LogError(null, "QCLR1078", null, file, line.Success ? int.Parse(line.Groups[1].Value) : 0,
+                column.Success ? int.Parse(column.Groups[1].Value) : 0, 0, 0,
+                rule.Groups[1].Value + " is suppressed here (SuppressMessage): Tier 0's safety rules can't be suppressed. Fix the code, or mark the function [Allocates] for QCLR2010.");
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
 
   <!-- Replaces Microsoft.NET.Sdk's (a later definition wins): its CheckForTargetInAssetsFile looks netrt1.0 up in the
        restore output by parsing the short name, which NuGet can't map back to netrt1.0's entry (NETSDK1005). Restore
@@ -178,6 +233,8 @@
     <Error Condition="'$(OutputType)' == 'Exe' and !Exists('$(QClrRtDir)native\qclr_rt.c')" Code="QCLR1060" Text="QClr.Rt's native layer isn't at '$(QClrRtDir)native' (set QClrRtDir)." />
     <!-- restore refuses packages with a lib folder for another framework (NU1202); one it accepts (analyzers only, or
          lib/netrt10) still contributes nothing, since Tier 0 reads no package assets -->
+    <Warning Condition="'$(QClrTier0Analyzer)' == 'false' or '$(RunAnalyzers)' == 'false' or '$(RunAnalyzersDuringBuild)' == 'false'" Code="QCLR1077"
+             Text="The Tier 0 analyzer is off (QClrTier0Analyzer, RunAnalyzers or RunAnalyzersDuringBuild is false): QCLR2001-QCLR2011, including the allocation check, aren't checked, and only the link catches heap use." />
     <Warning Condition="'@(PackageReference)' != ''" Code="QCLR1066"
              Text="Tier 0 (netrt1.0) uses no package assets, so @(PackageReference->'%(Identity)', ', ') add nothing to the build (analyzers included). Reference Tier 0 libraries as projects." />
   </Target>

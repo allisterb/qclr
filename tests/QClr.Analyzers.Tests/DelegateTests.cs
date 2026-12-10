@@ -96,6 +96,7 @@ public sealed class DelegateTests
             {
                 static int Twice(int x) => x * 2;
                 [UnmanagedCallersOnly] static int Callback(int x) => x;
+                // SAFETY: test
                 static unsafe int M()
                 {
                     delegate*<int, int> f = &Twice;

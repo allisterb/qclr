@@ -5,6 +5,7 @@
 using System;
 using QClr.Rt;
 
+// SAFETY: tests stackalloc initializers; the one pointer, text, is read only at indexes 0-3 of its 4 bytes.
 static unsafe class Program
 {
     private static int failures;

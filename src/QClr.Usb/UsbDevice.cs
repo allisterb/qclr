@@ -36,6 +36,9 @@ namespace QClr.Usb
     /// copy used after <see cref="Dispose"/> gets EBADF. The default value is closed. Only one client may attach to an
     /// interface at a time.
     /// </summary>
+    // SAFETY: pointers are taken only of locals and of fixed spans passed with their own length (ClassRequest*). The
+    // descriptor span wraps the shim's copy in its static slot table, of the length the shim reports: never freed, so a
+    // span kept past Close reads stale bytes, not freed memory.
     public unsafe struct UsbDevice : IDisposable
     {
         #region Properties

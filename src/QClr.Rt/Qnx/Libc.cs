@@ -29,6 +29,10 @@ namespace QClr.Rt.Qnx
         [DllImport("libc", EntryPoint = "memcpy")]
         public static extern void* MemCopy(void* destination, void* source, nuint length);
 
+        /// <summary>memmove(): copy that allows the ranges to overlap. Returns <paramref name="destination"/>.</summary>
+        [DllImport("libc", EntryPoint = "memmove")]
+        public static extern void* MemMove(void* destination, void* source, nuint length);
+
         /// <summary>devctl(): an errno value directly (0 on success), not -1. <paramref name="info"/> may be null.</summary>
         [DllImport("libc", EntryPoint = "devctl")]
         public static extern int Devctl(int fd, int command, void* data, nuint length, int* info);

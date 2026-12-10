@@ -21,6 +21,7 @@ public sealed class DllImportTests
     {
         var result = await Tier0.VerifyAsync($$"""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 [{|QCLR2009:DllImport("{{module}}")|}] static extern int F();
@@ -40,6 +41,7 @@ public sealed class DllImportTests
     public async Task DirectModuleNames_AreSilent(string module) =>
         await Tier0.VerifyAsync($$"""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 [DllImport("{{module}}", EntryPoint = "getpid")] static extern int F();
@@ -51,6 +53,7 @@ public sealed class DllImportTests
     {
         var result = await Tier0.VerifyAsync("""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 [{|QCLR2009:DllImport("libm", EntryPoint = "sin")|}] static extern double Sin(double x);
@@ -64,11 +67,14 @@ public sealed class DllImportTests
     public async Task ExternLocalFunction_IsReported() =>
         await Tier0.VerifyAsync("""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 static int M()
                 {
+                    // SAFETY: test
                     [{|QCLR2009:DllImport("libfoo")|}] static extern int Foo();
+                    // SAFETY: test
                     [DllImport("libc")] static extern int Pid();
                     return Foo() + Pid();
                 }
@@ -82,6 +88,7 @@ public sealed class DllImportTests
     public async Task DeclaredModule_IsSilent() =>
         await Tier0.VerifyAsync("""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 [DllImport("qclr_usbdi")] static extern int Open(int cls);
@@ -93,6 +100,7 @@ public sealed class DllImportTests
     {
         var result = await Tier0.VerifyAsync("""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 [DllImport("qclr_usbdi")] static extern int Open(int cls);
@@ -117,6 +125,7 @@ public sealed class DllImportTests
     public async Task DeclaredModule_ComparesOrdinally(string module) =>
         await Tier0.VerifyAsync($$"""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 [{|QCLR2009:DllImport("{{module}}")|}] static extern int Open(int cls);
@@ -131,6 +140,7 @@ public sealed class DllImportTests
     public async Task DeclaredModule_LinuxNameVariations_AreSilent(string module) =>
         await Tier0.VerifyAsync($$"""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 [DllImport("{{module}}")] static extern int Open(int cls);
@@ -143,6 +153,7 @@ public sealed class DllImportTests
     public async Task NameVariations_WithoutDeclaredModules_AreReported(string module) =>
         await Tier0.VerifyAsync($$"""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 [{|QCLR2009:DllImport("{{module}}")|}] static extern int Open(int cls);
@@ -153,6 +164,7 @@ public sealed class DllImportTests
     public async Task SeveralModules_AreCommaSeparated_Trimmed_AndEmptyEntriesIgnored() =>
         await Tier0.VerifyAsync("""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 [DllImport("a")] static extern int A();
@@ -167,6 +179,7 @@ public sealed class DllImportTests
     public async Task Semicolon_IsNotASeparator() =>
         await Tier0.VerifyAsync("""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 [{|QCLR2009:DllImport("a")|}] static extern int A();
@@ -179,6 +192,7 @@ public sealed class DllImportTests
     {
         var result = await Tier0.VerifyAsync("""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 [{|QCLR2009:DllImport("qclr_Usb2")|}] static extern int F();
@@ -197,6 +211,7 @@ public sealed class DllImportTests
     {
         var result = await Tier0.VerifyAsync($$"""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 [{|QCLR2009:DllImport("{{module}}")|}] static extern int F();
@@ -215,6 +230,7 @@ public sealed class DllImportTests
     public async Task NoDeclaredModules_OnlyLibcIsSilent(string? value) =>
         await Tier0.VerifyAsync("""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 [DllImport("libc")] static extern int Pid();
@@ -226,11 +242,14 @@ public sealed class DllImportTests
     public async Task DeclaredModule_InExternLocalFunction_IsSilent() =>
         await Tier0.VerifyAsync("""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 static int M()
                 {
+                    // SAFETY: test
                     [DllImport("qclr_usbdi")] static extern int Open(int cls);
+                    // SAFETY: test
                     [{|QCLR2009:DllImport("libfoo")|}] static extern int Foo();
                     return Open(14) + Foo();
                 }
@@ -244,6 +263,7 @@ public sealed class DllImportTests
     public async Task LibcNames_StaySilent_WithModulesDeclared(string module) =>
         await Tier0.VerifyAsync($$"""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 [DllImport("{{module}}", EntryPoint = "getpid")] static extern int F();
@@ -255,6 +275,7 @@ public sealed class DllImportTests
     public async Task OtherBuildProperties_DoNotDeclareModules() =>
         await Tier0.VerifyAsync("""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static class P
             {
                 [{|QCLR2009:DllImport("qclr_usbdi")|}] static extern int Open(int cls);

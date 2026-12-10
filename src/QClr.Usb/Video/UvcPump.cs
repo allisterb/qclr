@@ -86,7 +86,7 @@ namespace QClr.Usb.Video
         /// Identity is the address, so the storage must not move between calls: on Tier 0 nothing moves (statics,
         /// the stack); on a GC runtime, pin it, or a compaction looks like a switch and costs a frame.
         /// </summary>
-        public static unsafe UvcError Next<TSource>(ref UvcStreamState state, ref TSource source, Span<byte> storage,
+        public static UvcError Next<TSource>(ref UvcStreamState state, ref TSource source, Span<byte> storage,
             int timeoutMs, out int frameIndex, out UvcFrameInfo info) where TSource : struct, IUvcBufferSource
         {
             frameIndex = -1;
@@ -97,9 +97,13 @@ namespace QClr.Usb.Video
             }
 
             nuint address;
-            fixed (byte* p = storage)
+            // SAFETY: fixed only reads the storage's address, as an identity; nothing is read or written through it.
+            unsafe
             {
-                address = (nuint)p;
+                fixed (byte* p = storage)
+                {
+                    address = (nuint)p;
+                }
             }
 
             if (address != state.StorageAddress || storage.Length != state.StorageLength)

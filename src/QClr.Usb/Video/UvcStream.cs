@@ -11,6 +11,9 @@ namespace QClr.Usb.Video
     /// shim's per-stream block, so copies agree, and a copy used after <see cref="Dispose"/> gets EBADF. Single-threaded,
     /// as Tier 0 is.
     /// </summary>
+    // SAFETY: the state pointer comes from the shim for a live handle (stale is EBADF) and is used within the call, never
+    // stored; UvcCamera.Start checked the block's size. Buffer spans take both lengths from the shim, and UvcPump reads
+    // them only between Take and Release. Frames handed out are slices of the caller's storage, not native memory.
     public unsafe struct UvcStream : IDisposable
     {
         #region Constructors

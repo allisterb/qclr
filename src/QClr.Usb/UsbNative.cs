@@ -7,6 +7,11 @@ namespace QClr.Usb
     /// The shim, native/qclr_usbdi.c: linked into a Tier 0 program from its QClrNativeSource item (module
     /// "qclr_usbdi"). Results are errno values or <see cref="UsbError"/> codes.
     /// </summary>
+    // SAFETY: internal: only UsbDevice, UvcCamera and UvcStream call these, each passing the address of a local or a
+    // fixed span with its real length. The shim validates every handle (slot and generation: stale is EBADF), checks
+    // lengths against its own buffers, and writes only through the out-pointers it is given. Pointers it returns (the
+    // configuration descriptor, a stream's state block and buffers) point into its static slot tables or its DMA pool,
+    // which live until Close; buffers are read only between StreamTake and StreamRelease.
     internal static unsafe class UsbNative
     {
         #region Methods

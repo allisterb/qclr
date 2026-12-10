@@ -6,6 +6,8 @@ using System;
 using System.Runtime.InteropServices;
 using QClr.Rt;
 
+// SAFETY: no pointers are dereferenced (stackalloc goes into bounds-checked spans, the "bounds" mode's out-of-range
+// write fails fast); getpid takes no arguments.
 static unsafe class Program
 {
     // Pre-initialized by ILCompiler: an array in the image, reached through the GC static base start-up fills.

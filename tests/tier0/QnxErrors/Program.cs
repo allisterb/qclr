@@ -30,6 +30,8 @@ static class Program
     private static int failures;
 
     // Variadic in C; one extra argument goes in a register on both x86_64 and aarch64 QNX.
+    // SAFETY: integers only, no memory crosses; the variadic call is sound only for the register-passed case above
+    // (on x86_64, %al is left unset; libc's prologue only tests it for nonzero before saving vector registers).
     [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "procmgr_ability")]
     private static extern int ProcmgrAbility(int pid, uint ability, uint end);
 

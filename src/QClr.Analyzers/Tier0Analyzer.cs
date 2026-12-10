@@ -53,6 +53,7 @@ namespace QClr.Analyzers
                     OperationKind.LocalFunction);
             });
             InitializeAllocation(context);
+            InitializeSafety(context);
         }
 
         /// <summary>

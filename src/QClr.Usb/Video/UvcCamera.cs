@@ -7,7 +7,7 @@ namespace QClr.Usb.Video
     /// A UVC camera's streaming interface (task 0022), attached through libusbdi with no QNX camera stack: list its
     /// modes, then <see cref="Start"/> an uncompressed stream. A shim handle; the default value is closed.
     /// </summary>
-    public unsafe struct UvcCamera : IDisposable
+    public struct UvcCamera : IDisposable
     {
         #region Properties
 
@@ -171,29 +171,35 @@ namespace QClr.Usb.Video
             }
 
             int handle, chid;
-            error = (UvcError)UsbNative.StreamStart(device.Handle, iface, alternate.Setting, alternate.Endpoint,
-                (uint)alternate.PacketSize, packetsPerUrb, buffers, urbNs, &handle, &chid);
-            if (error != UvcError.Ok)
+            // SAFETY: pointers are taken only of locals; the state is written into the shim's per-stream block only
+            // after checking the shim's reported size holds a UvcStreamState.
+            unsafe
             {
-                return error;
+                error = (UvcError)UsbNative.StreamStart(device.Handle, iface, alternate.Setting, alternate.Endpoint,
+                    (uint)alternate.PacketSize, packetsPerUrb, buffers, urbNs, &handle, &chid);
+                if (error != UvcError.Ok)
+                {
+                    return error;
+                }
+
+                void* block256;
+                int size;
+                error = (UvcError)UsbNative.StreamState(handle, &block256, &size);
+                if (error == UvcError.Ok && sizeof(UvcStreamState) > size)
+                {
+                    error = UvcError.EINVAL;
+                }
+
+                if (error != UvcError.Ok)
+                {
+                    UsbNative.StreamStop(handle);
+                    return error;
+                }
+
+                *(UvcStreamState*)block256 = new UvcStreamState(frameSize, (uint)alternate.PacketSize, packetsPerUrb,
+                    urbNs, chid, alternate.Setting);
             }
 
-            void* block256;
-            int size;
-            error = (UvcError)UsbNative.StreamState(handle, &block256, &size);
-            if (error == UvcError.Ok && sizeof(UvcStreamState) > size)
-            {
-                error = UvcError.EINVAL;
-            }
-
-            if (error != UvcError.Ok)
-            {
-                UsbNative.StreamStop(handle);
-                return error;
-            }
-
-            *(UvcStreamState*)block256 = new UvcStreamState(frameSize, (uint)alternate.PacketSize, packetsPerUrb, urbNs,
-                chid, alternate.Setting);
             stream = new UvcStream(handle);
             return UvcError.Ok;
         }

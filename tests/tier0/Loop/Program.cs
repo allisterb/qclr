@@ -12,6 +12,8 @@ static class Program
     private static int failures;
 
     // creates and destroys its channels and connections: start-up and shutdown (QCLR2010)
+    // SAFETY: histogram is a stackalloc of Buckets + 1 ints (no bounds check through the pointer); each sample's bucket
+    // is clamped to 0..Buckets, and Percentile reads exactly that range.
     [Allocates]
     static unsafe int Main()
     {
@@ -66,7 +68,7 @@ static class Program
         {
             long late = timer.Wait();
             long us = late / 1000;
-            histogram[us > Buckets ? Buckets : us]++;
+            histogram[us > Buckets ? Buckets : us < 0 ? 0 : us]++;
             if (late > maxNs)
             {
                 maxNs = late;
@@ -100,6 +102,7 @@ static class Program
     }
 
     // The bucket (us) holding the sample at rank ceil(count * part / whole).
+    // SAFETY: histogram has Buckets + 1 ints (Main's stackalloc); only indexes 0..Buckets are read.
     private static unsafe long Percentile(int* histogram, int count, long part, long whole = 100)
     {
         long rank = (count * part + whole - 1) / whole;

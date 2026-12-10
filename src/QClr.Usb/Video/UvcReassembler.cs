@@ -228,15 +228,17 @@ namespace QClr.Usb.Video
             }
         }
 
-        // memcpy on Tier 0 (QClr.Rt's Span.CopyTo is a per-element loop), the BCL's memmove elsewhere
+        // memmove on Tier 0 (QClr.Rt's Span.CopyTo is a per-element loop), the BCL's memmove elsewhere
         private static void Copy(ReadOnlySpan<byte> source, Span<byte> destination)
         {
 #if QCLR_TIER0
+            // SAFETY: the only caller passes a destination slice of exactly the source's length (checked against
+            // FrameSize and the frame first). Push is public, so the spans may overlap: memmove allows it.
             unsafe
             {
                 fixed (byte* s = source, d = destination)
                 {
-                    Libc.MemCopy(d, s, (nuint)source.Length);
+                    Libc.MemMove(d, s, (nuint)source.Length);
                 }
             }
 #else

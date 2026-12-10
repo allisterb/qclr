@@ -475,11 +475,13 @@ public sealed class AllocationTests
             static class P
             {
                 [Allocates] static int Grow() => 1;
+                // SAFETY: test
                 static unsafe int Run()
                 {
                     delegate*<int> f = &{|QCLR2010:Grow|};
                     return 0;
                 }
+                // SAFETY: test
                 [Allocates] static unsafe int Start() { delegate*<int> f = &Grow; return f(); }
             }
             """);
@@ -492,6 +494,7 @@ public sealed class AllocationTests
         // the documented gap: the address was taken in marked code, the call isn't traced
         await Tier0.VerifyAsync("""
             using QClr.Rt;
+            // SAFETY: test
             static unsafe class P
             {
                 [Allocates] static int Grow() => 1;
@@ -785,6 +788,7 @@ public sealed class AllocationTests
         var result = await Tier0.VerifyAsync("""
             using System.Runtime.InteropServices;
             using QClr.Rt;
+            // SAFETY: test
             static unsafe class P
             {
                 [DllImport("libc", EntryPoint = "malloc")] static extern void* {|QCLR2010:Alloc|}(nuint size);
@@ -807,6 +811,7 @@ public sealed class AllocationTests
     {
         var result = await Tier0.VerifyAsync($$"""
             using System.Runtime.InteropServices;
+            // SAFETY: test
             static unsafe class P
             {
                 [DllImport("libc", EntryPoint = "{{entry}}")] static extern void* {|QCLR2010:Import|}(void* a);
@@ -823,12 +828,16 @@ public sealed class AllocationTests
         var result = await Tier0.VerifyAsync("""
             using System.Runtime.InteropServices;
             using QClr.Rt;
+            // SAFETY: test
             static unsafe class P
             {
                 static void Run()
                 {
+                    // SAFETY: test
                     [DllImport("libc")] static extern void* {|QCLR2010:malloc|}(nuint n);
+                    // SAFETY: test
                     [Allocates, DllImport("libc")] static extern void free(void* p);
+                    // SAFETY: test
                     [DllImport("libc")] static extern int getpid();
                 }
             }
@@ -842,6 +851,7 @@ public sealed class AllocationTests
         await Tier0.VerifyAsync("""
             using System.Runtime.InteropServices;
             using QClr.Rt;
+            // SAFETY: test
             static unsafe class P
             {
                 [Allocates, DllImport("libc", EntryPoint = "malloc")] static extern void* Alloc(nuint size);

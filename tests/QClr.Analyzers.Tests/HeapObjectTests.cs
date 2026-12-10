@@ -129,9 +129,11 @@ public sealed class HeapObjectTests
     public async Task StackallocAndFixedBuffers_AreSilent() =>
         await Tier0.VerifyAsync("""
             using System;
+            // SAFETY: test
             unsafe struct Fixed { public fixed byte Buf[16]; }
             static class P
             {
+                // SAFETY: test
                 static unsafe int M(int n)
                 {
                     Span<int> a = stackalloc int[4];
