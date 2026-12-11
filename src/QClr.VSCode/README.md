@@ -1,25 +1,88 @@
-# QCLR Debugger (QNX)
+# QCLR Toolkit
 
-Debug C# apps that run on Mono or nanoCLR on a QNX target, from VS Code on Windows. Press F5: the app is built,
-deployed and started on the target with `dotnet run`, under the runtime's debugger, which is reached through an SSH
-port forward.
+Build, run and debug C# programs on [QNX](https://blackberry.qnx.com/) 8 targets from VS Code, with
+[QCLR](https://github.com/allisterb/qclr). Press F5: your project is built, deployed to the target over SSH and started
+under a debugger, with breakpoints, stepping, locals and watches in your C# source.
 
-Part of [QCLR](https://github.com/allisterb/qclr), C# for QNX.
+QCLR runs C# on QNX in three tiers, and this extension debugs all three:
 
-## What you need
+| Tier | Target framework | Runs on | Debugged by |
+|---|---|---|---|
+| **Tier 0** | `netrt1.0` | Native code (NativeAOT), no garbage collector: for realtime loops | QNX's own [QNX Toolkit](https://marketplace.visualstudio.com/items?itemName=qnx.qnx-vscode), which this extension hands the session to |
+| **Tier 1** | `netnano1.0` | nanoCLR, a small interpreter with a realtime-friendly garbage collector | this extension |
+| **Tier 2** | `net10.0` | Mono: .NET 10's libraries and NuGet packages | this extension |
 
-- The .NET 10 SDK, with `dotnet` on PATH (it also runs the debug adapter). Tested on Windows.
-- A QNX 8 target you can reach over SSH, added with `qclr-run target add`.
-- An SDK-style project that uses `QClr.Sdk`, with either target:
-  - `net10.0` (Mono), with `QClrMonoRuntime` set;
-  - `netnano1.0` (nanoCLR), with `QClrInterpreterBuild` and `QClrDebugInterpreterBuild` set (see [nanoCLR](#nanoclr)).
+This is a **preview**: QCLR is new, and has been tested on a QEMU x86_64 guest and a Raspberry Pi 4 running QNX 8.
 
-## Debugging
+## Getting started
 
-Open the app's folder and press F5, choosing "QCLR (Mono or nanoCLR on QNX)" if VS Code asks. With no `launch.json`,
-the extension finds the workspace's `QClr.Sdk` project, or asks which one when there are several. Run and Debug's list
-also offers one "QCLR: debug <project> on QNX" entry per project. The runtime comes from the project: qclr-run says
-which one it started.
+### 1. What you need
+
+- **VS Code** on Windows or Linux (x64), with Microsoft's C# extension for editing.
+- **The [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)**, with `dotnet` on `PATH`. It also runs this
+  extension's debugger.
+- **A QNX 8 target** you can reach over SSH as a user with a key: a QEMU or VMware guest, or a board such as a
+  Raspberry Pi 4. Its `sshd` must allow TCP forwarding (`AllowTcpForwarding yes`, the default), which the debugger uses.
+- **For Tier 0 only:** a licensed [QNX SDP 8.0](https://www.qnx.com/products/everywhere/) on your machine, and QNX's
+  QNX Toolkit extension (see [Tier 0](#tier-0-netrt10)).
+
+### 2. Create a project
+
+A QCLR project is an ordinary SDK-style `.csproj` that uses the `QClr.Sdk` package from nuget.org. For Mono (Tier 2):
+
+```xml
+<Project Sdk="QClr.Sdk/0.1.0-preview.1">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+```
+
+Use `netnano1.0` for nanoCLR (Tier 1), or `netrt1.0` for Tier 0. The SDK downloads the matching QNX runtime from
+nuget.org when you build. <!-- task 0024 step 3R: QClr.Runtime.Mono.Qnx and QClr.Runtime.NanoClr.Qnx -->
+
+### 3. Add your target
+
+Build your project once (`dotnet build`), so `QClr.Sdk` is in your NuGet cache. Then run **"QCLR: Add Target"** from
+the command palette (Ctrl+Shift+P). It asks for:
+- a name for the target;
+- its host name or IP address;
+- the user to log in as (`root` by default);
+- the SSH private key that logs in, without a passphrase.
+
+The first time, it shows the target's host key fingerprint. Compare it with the one the target's own console prints
+(`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) before trusting it; the key then goes into your
+`~/.ssh/known_hosts`. The first target you add becomes the default; **"QCLR: Set Default Target"** changes it, and a
+launch configuration's `target` picks another one.
+
+QCLR keeps its targets in a file of its own (`%APPDATA%\QClr\targets.json` on Windows, `~/.config/qclr/targets.json`
+on Linux). From a terminal, the same tool is `qclr-run` in the `QClr.Sdk` package
+(`dotnet nuget locals global-packages -l` prints the cache's folder):
+
+```powershell
+dotnet exec "<global-packages>/qclr.sdk/0.1.0-preview.1/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --user root --identity ~/.ssh/id_ed25519
+```
+
+There, an unknown host key stops the command with its fingerprint: check it, then run the command again with
+`--host-key SHA256:…` added. `target list` and `target default NAME` manage the list.
+
+### 4. Press F5
+
+If Microsoft's C# extension asks to add "required assets to build and debug", answer **Not Now**: those are for
+running on your own machine, not on QNX.
+
+Open the project's folder and run **"QCLR: Debug on QNX"** from the command palette (or press F5 and choose "QCLR (C#
+on QNX)" when VS Code asks which debugger: Microsoft's C# extension offers its own first). With no `launch.json`, the
+extension finds the workspace's program (a `QClr.Sdk` project with `<OutputType>Exe</OutputType>`), or asks which one
+when there are several. Run and Debug's list
+also offers one "QCLR: debug <project> on QNX" entry per project.
+
+## Debugging Mono and nanoCLR
+
+The build, the deployment and the program's output appear in the Debug Console. Breakpoints, stepping, locals, watch
+and hover expressions, threads, exceptions (with the "All exceptions" filter) and pause all work. Stop ends the
+program on the target.
 
 To keep settings, add a configuration to `.vscode/launch.json` ("Add Configuration…" writes one per project):
 
@@ -36,60 +99,63 @@ To keep settings, add a configuration to `.vscode/launch.json` ("Add Configurati
 | Property | Meaning |
 |---|---|
 | `project` | the `.csproj`; if it is left out, the workspace's project, or the one you pick. A relative path is taken from the workspace folder |
-| `target` | the target's name (default: `QClrTarget`, then `QCLR_TARGET`, then the default target) |
-| `framework` | `dotnet run -f`, only for a multi-targeted project (its `net10.0` or `netnano1.0` leg) |
+| `target` | the target's name (default: the project's `QClrTarget`, then the `QCLR_TARGET` variable, then the default target) |
+| `framework` | only for a multi-targeted project: the leg to debug (`net10.0`, `netnano1.0` or `netrt1.0`) |
+| `qnxTarget`, `arch` | `netrt1.0` only: see [Tier 0](#tier-0-netrt10) |
 | `configuration` | default `Debug` |
-| `args` | the program's arguments (Mono only: nanoCLR takes none) |
-| `noBuild` | `dotnet run --no-build` |
-| `justMyCode` | default `true`, also for attach: steps stay in the app's own assemblies, so a step never stops in framework code with no source (on Mono, those outside the runtime's folder, package assemblies included; on nanoCLR, those with source lines, mscorlib aside); with the "All exceptions" filter, an exception is skipped when none of the app's frames is on the stack; breakpoints are never filtered |
+| `args` | the program's arguments (nanoCLR takes none) |
+| `noBuild` | don't build first |
+| `justMyCode` | default `true`: steps stay in your own code, and "All exceptions" skips exceptions none of your frames sees. Breakpoints are never filtered |
 
-Breakpoints, stepping, locals, watch and hover expressions, threads, exceptions (with the "All exceptions" filter)
-and pause all work. The build, deploy and program output appear in the Debug Console. Stop ends the program on the
-target.
+### What differs on nanoCLR
 
-## nanoCLR
+- Evaluate (watch, hover, Debug Console) takes names only: locals, arguments, `this`, fields, auto-properties and array
+  elements, as in `point.X` or `items[2].Name`, and `Length` of a string or an array.
+- Conditional breakpoints are shown unverified, and the target takes 26 breakpoints in all.
+- Set Next Statement and editing values aren't supported.
+- Every throw pauses the program briefly while the debugger is attached, so a program that throws in a loop runs
+  slowly under the debugger.
+- The program's exit code is the runner's, 0.
 
-A `netnano1.0` app runs under a nanoCLR build with the debugger (`NANO_POSIX_ENABLE_DEBUGGER=ON`), on the target's
-loopback behind a token that the adapter makes for each launch and passes as `-p:QClrDebugTokenFile`.
+## Tier 0 (netrt1.0)
 
-- **The debugger build.** `QClrDebugInterpreterBuild` names it, beside `QClrInterpreterBuild` (`{arch}` works in both).
-  A project that uses the QCLR repository's own `src/QClr.Sdk` gets defaults for both:
-  `ext/nf-interpreter/build/posix-qnx-{arch}-ipc` and `posix-qnx-{arch}-ipc-dbgon`. With a packed `QClr.Sdk`, set both,
-  for example in `Directory.Build.props`.
-  - The `-ipc-dbgon` build is the `-ipc` build's CMake options plus `NANO_POSIX_ENABLE_DEBUGGER=ON`, in Release. In
-    the repository, for each architecture (`x86_64` or `aarch64`), with `--sdp` your QNX SDP's folder:
+A Tier 0 program is a native QNX executable with debug information for its C# source, so it's debugged by the QNX
+SDP's own GDB. Press F5 on a `netrt1.0` project and this extension builds it and hands the session to QNX's QNX
+Toolkit, which uploads the program and runs it under GDB through the target's `qconn`.
 
-    ```powershell
-    python -I tools/nf_qnx_build.py x86_64 all --sdp D:\qnx800 --config Release --variant ipc-dbgon -- -DNANO_POSIX_QNX_IPC=ON -DNANO_POSIX_GC_INCREMENTAL=ON -DNANO_POSIX_QNX_TIMER=ON -DNANO_POSIX_DEADLINE_QUANTUM=ON -DNANO_POSIX_ALLOC_FIT_HINTS=ON -DNANO_POSIX_GC_NOGC_REGION=ON -DNANO_POSIX_GC_HOST_MARK_STACK=ON -DNANO_POSIX_ENABLE_SMOKE=ON -DNANO_POSIX_ENABLE_DEBUGGER=ON
-    ```
+You need:
+- **A licensed QNX SDP 8.0.** The build finds it from the QNX Toolkit's SDP path (`qnx.sdpPath`), from `QNX_HOST`
+  and `QNX_TARGET` (the SDP's `qnxsdp-env` script sets them), or from the project's `QClrQnxSdp` property.
+- **[QNX Toolkit](https://marketplace.visualstudio.com/items?itemName=qnx.qnx-vscode)**, pointed at your SDP. If it
+  isn't installed, F5 offers to show it.
+- **`qconn` running on the target** (QNX development images run it on port 8000). It accepts anyone on the network as
+  root, so use it only on development targets.
+- **The .NET ahead-of-time compiler for your host:** the `runtime.win-x64.Microsoft.DotNet.ILCompiler` or
+  `runtime.linux-x64.Microsoft.DotNet.ILCompiler` package, version 10.0.15, in your NuGet cache. If the build stops
+  with QCLR1060, add `<PackageDownload Include="runtime.linux-x64.Microsoft.DotNet.ILCompiler" Version="[10.0.15]" />`
+  (or `win-x64`) to an `<ItemGroup>` in your project and build again. <!-- task 0024 D6: the SDK adds this itself -->
 
-    Check the options against `posix-qnx-{arch}-ipc/CMakeCache.txt`; `ext/nf-interpreter/targets/posix/README.md`
-    describes them.
-  - Its `native_assemblies.json` must match `QClrInterpreterBuild`'s, or qclr-run stops with QCLR1053, as it does for a
-    build without the debugger.
-  - A debug run of an app you deployed (`QClrDeploy`) runs from a folder of its own, `apps/<name>-nanoclr-debug`, and
-    leaves the deployed one (its files, its `run.sh` and the build without the debugger) as it was. If the deployed app
-    is running, the debug run stops it first; it stays stopped until you start it again or the target reboots.
-- **What differs from Mono:**
-  - Evaluate (watch, hover, Debug Console) takes names only: a local, an argument, `this`, fields (an auto-property by
-    its name) and array elements, as in `point.X` or `items[2].Name`, and `Length` of a string or an array.
-    Operators, method calls and other properties aren't evaluated.
-  - Conditional breakpoints are shown unverified, and the target takes 26 breakpoints in all.
-  - Set Next Statement and editing values aren't supported.
-  - Every throw stops the program up to three times over SSH while the debugger is attached (the "All exceptions"
-    filter only decides which of those you see), so a program that throws in a loop runs slowly under the debugger.
-  - The program's exit code is the runner's, 0.
-- **Symbols.** The adapter reads the `.pdbx` that `QClr.Sdk` writes beside each `.pe`, with the `.pdb` and the
-  assembly, from the folders qclr-run names. An assembly without its `.pdb` (mscorlib's isn't shipped) shows frame
-  names but no source.
+The first F5 asks for two things, saved for that project in this workspace:
+1. **The target:** a name from the QNX Toolkit's QNX Targets view, or `host:8000`.
+2. **Its CPU:** `x86_64` or `aarch64`. The QNX Toolkit doesn't check it, and a program built for the other CPU fails
+   with "Exec format error".
+
+"QCLR: Forget the Tier 0 Debug Target" asks again on the next F5. A `launch.json` configuration can set `qnxTarget`
+and `arch` instead. The extension builds the project first (the Debug configuration, which has the debug information
+GDB needs; `noBuild` skips it), so you don't need a `tasks.json`. The same build is offered as "qclr: build
+<project>" in Run Task. A `qclr` configuration's `args`, `preLaunchTask` and `postDebugTask` carry over to the QNX
+Toolkit's session; its `configuration` and `justMyCode` don't apply.
+
+Tier 0 programs are written in a subset of C# without heap allocation. The SDK's analyzer flags what's outside it as
+you type.
 
 ## Attach
 
-To attach to an app you started yourself with `dotnet run -p:QClrDebugPort=0`, use the "QCLR: attach to Mono on QNX"
-configuration with the port from its `[qclr-run] debugger: 127.0.0.1:N` line.
+To attach to a program you started yourself with `dotnet run -p:QClrDebugPort=0`, use the "QCLR: attach to Mono on
+QNX" configuration, with the port from its `[qclr-run] debugger: 127.0.0.1:N` line.
 
-For nanoCLR, start it with a token file too: the debugger's password, 1 to 64 bytes (one trailing line end ignored).
-Keep it private and out of the project's folder, which is easy to commit. In PowerShell:
+For nanoCLR, start it with a token file as well: the debugger's password, 1 to 64 bytes. Keep it private, and out of
+the project's folder, where it's easy to commit by mistake. In PowerShell:
 
 ```powershell
 [guid]::NewGuid().ToString('N') | Set-Content -NoNewline $env:TEMP\qclr-token.txt
@@ -99,7 +165,8 @@ Keep it private and out of the project's folder, which is easy to commit. In Pow
 dotnet run -p:QClrDebugPort=0 -p:QClrDebugTokenFile=$env:TEMP\qclr-token.txt
 ```
 
-(A relative `QClrDebugTokenFile` is taken from the project's folder.) Then use "QCLR: attach to nanoCLR on QNX":
+Then use "QCLR: attach to nanoCLR on QNX", with `port` from its `[qclr-run] debugger: 127.0.0.1:N nanoclr` line and
+`symbols` from its `[qclr-run] symbols:` lines:
 
 ```json
 {
@@ -113,16 +180,18 @@ dotnet run -p:QClrDebugPort=0 -p:QClrDebugTokenFile=$env:TEMP\qclr-token.txt
 }
 ```
 
-`port` is the one in its `[qclr-run] debugger: 127.0.0.1:N nanoclr` line, and `symbols` the folders of its
-`[qclr-run] symbols:` lines. Relative `tokenFile` and `symbols` paths are taken from the workspace folder. The
-program's output appears in the Debug Console, and Disconnect leaves it running.
+Disconnect leaves the program running.
 
 ## Not supported
 
-Hot reload, set-variable, and function or data breakpoints; on nanoCLR, also what [nanoCLR](#nanoclr) lists. macOS and
-Linux hosts are untested.
+Hot reload, set-variable, and function or data breakpoints; on nanoCLR, also what
+[What differs on nanoCLR](#what-differs-on-nanoclr) lists. macOS and Linux arm64 hosts are untested.
+
+If you installed an earlier QCLR extension from a `.vsix` (`qclr.qclr-debug`), uninstall it first: both register the
+`qclr` debugger.
 
 ## Licence
 
-MIT. The adapter bundles debugger-libs, Roslyn, Mono.Cecil and Newtonsoft.Json; see `THIRD-PARTY-NOTICES.txt`. The
-extension's own code (`extension.js`) is plain JavaScript with no packages.
+MIT. The debugger bundles debugger-libs, Roslyn, Mono.Cecil and Newtonsoft.Json; see `THIRD-PARTY-NOTICES.txt`. The
+extension's own code is plain JavaScript with no packages. QNX and QNX Toolkit are QNX's; this extension isn't made or
+endorsed by QNX.

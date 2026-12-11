@@ -275,11 +275,16 @@ TIER0_OUTSIDE = "isn't a Tier 0 assembly: it references"  # QCLR1065's text for 
 TIER0_ARCHS = {"x86_64": 62, "aarch64": 183}  # ELF e_machine: EM_X86_64, EM_AARCH64
 TIER0_STUBS = {"x86_64": "qclr_rt_x64.S", "aarch64": "qclr_rt_arm64.S"}  # copied into obj/.../qnx/<arch>/ to link
 TIER0_SPACED = "Tier0 Prüf é"  # qcc can't take a path with a space: the targets link in obj/ with relative names
-ILC_PACKAGE, ILC_VERSION = "runtime.win-x64.microsoft.dotnet.ilcompiler", "10.0.15"  # tests/tier0/Ilc.csproj's
+# the build host (task 0024 step 1L): Windows or Linux x64, each with its own ILCompiler host package and SDP host tools
+ON_WINDOWS = os.name == "nt"
+HOST_RID, SDP_HOST, EXE = ("win-x64", "win64", ".exe") if ON_WINDOWS else ("linux-x64", "linux", "")
+ILC_PACKAGE, ILC_VERSION = f"runtime.{HOST_RID}.microsoft.dotnet.ilcompiler", "10.0.15"  # tests/tier0/Ilc.csproj's
+# checks of Visual Studio's Tier 0 debugging (qclr-gdb, MIEngine: task 0019), which is Windows only
+WINDOWS_ONLY_CHECKS = {"tier0-gdb-options", "tier0-gdb-options-release", "tier0-gdb-clean-refused"}  # checked below
 DEFAULT_SDP = Path("D:/qnx800")
-EXPECTED = 98  #3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
+EXPECTED = 100  #3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
 #                deployfiles-mono-references, 4 run-arguments, deploy-unicode, clean-response-files, 5 native-*,
-#                3 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean, 43 tier0-*
+#                3 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean, 45 tier0-* (tier0-pack + the 44 in TIER0_CHECKS)
 
 MAIN_CS = """namespace QClr.SdkTest
 {
@@ -1822,7 +1827,12 @@ def check_native_qclr1050(ctx, natives):
     no_arch, arm = "..\\natives\\x86_64\\libqclrb.so.1", "..\\natives\\aarch64\\libqclrb.so.1"
     return native_bad_problems(ctx, "NativeBad", [native_item(no_arch), native_item(arm, "arm"),
                                                   native_item("..\\natives\\aarch64\\libqclra-plain.so.1", "aarch64")],
-                               [(no_arch, ""), (arm, "arm")])
+                               [(host_path(no_arch), ""), (host_path(arm), "arm")])
+
+
+def host_path(spec):
+    """An item spec as MSBuild reports it on this host (it turns backslashes into slashes off Windows)."""
+    return spec.replace("\\", os.sep)
 
 
 def check_native_arch_case(ctx, natives):
@@ -1832,9 +1842,10 @@ def check_native_arch_case(ctx, natives):
     item = "..\\natives\\x86_64\\libqclrb.so.1"
     other = "..\\natives\\x86_64\\libqclra-plain.so.1"
     good, bad = native_item(other, "x86_64"), native_item(item, "X86_64")
-    return (native_bad_problems(ctx, "NativeCase", [bad], [(item, "X86_64")]) +
-            native_bad_problems(ctx, "NativeCaseAfter", [good, bad], [(item, "X86_64")], [(other, "x86_64")]) +
-            native_bad_problems(ctx, "NativeCaseBefore", [bad, good], [(item, "X86_64")], [(other, "x86_64")]))
+    item_seen, other_seen = host_path(item), host_path(other)
+    return (native_bad_problems(ctx, "NativeCase", [bad], [(item_seen, "X86_64")]) +
+            native_bad_problems(ctx, "NativeCaseAfter", [good, bad], [(item_seen, "X86_64")], [(other_seen, "x86_64")]) +
+            native_bad_problems(ctx, "NativeCaseBefore", [bad, good], [(item_seen, "X86_64")], [(other_seen, "x86_64")]))
 
 
 def check_native_multi(ctx, natives):
@@ -1912,13 +1923,13 @@ def default_ilc():
     """ilc.exe of the vetted ILCompiler host package in this user's NuGet cache (not --work's: the fixtures restore
     into their own packages folder, which never holds it)."""
     root = Path(os.environ["NUGET_PACKAGES"]) if os.environ.get("NUGET_PACKAGES") else Path.home() / ".nuget" / "packages"
-    return root / ILC_PACKAGE / ILC_VERSION / "tools" / "ilc.exe"
+    return root / ILC_PACKAGE / ILC_VERSION / "tools" / f"ilc{EXE}"
 
 
 def tier0_skip_reason(a):
     if not a.ilc.is_file():
         return f"no ILCompiler at {a.ilc} (dotnet restore tests/tier0/Ilc.csproj)"
-    if not (a.sdp / "host" / "win64" / "x86_64" / "usr" / "bin" / "qcc.exe").is_file():
+    if not (a.sdp / "host" / SDP_HOST / "x86_64" / "usr" / "bin" / f"qcc{EXE}").is_file():
         return f"no QNX SDP at {a.sdp} (--sdp)"
     return None
 
@@ -2934,7 +2945,7 @@ def check_tier0_gdb_options(ctx):
     if lines[:len(header)] != header:
         problems.append(f"the rsp starts {lines[:len(header)]}, expected {header} ({rsp})")
     pairs = dict(zip(lines[len(header)::2], lines[len(header) + 1::2]))
-    for option, want in [("--relay", str(relay)), ("--qnx-host", str(ctx.a.sdp / "host" / "win64" / "x86_64")),
+    for option, want in [("--relay", str(relay)), ("--qnx-host", str(ctx.a.sdp / "host" / SDP_HOST / "x86_64")),
                          ("--qnx-target", str(ctx.a.sdp / "target" / "qnx")), ("--out", str(options)),
                          ("--source-root", str(proj.parent)), ("--arguments-file", str(proj.parent / "gdb-args.txt"))]:
         if norm(pairs.get(option, "")) != norm(want):
@@ -3341,7 +3352,7 @@ def check_tier0_native_source_qclr1074(ctx):
     libraries = "Libraries names libraries as for -l (usbdi for libusbdi.so): "
     wanted = [("the header", "QClrNativeSource items are invalid:"),
               ("the missing file", f"file not found: {proj.parent / 'native' / 'missing.c'}"),
-              ("the bad Module", 'Module must be letters, digits and _ (the DllImport name): native\\a.c (Module "bad-name")'),
+              ("the bad Module", 'Module must be letters, digits and _ (the DllImport name): ' + host_path("native\\a.c") + ' (Module "bad-name")'),
               ("the bad libraries", libraries),
               ("the duplicate Module", "one source per Module: qclr_dup has 2")]
     for what, text in wanted:
@@ -3604,6 +3615,9 @@ def main():
         except Exception as e:  # a crashed check fails; the others still run
             check(name, [f"crashed: {e!r}"])
 
+    # a renamed check would otherwise run on Linux unnoticed
+    assert WINDOWS_ONLY_CHECKS <= {n for n, _ in TIER0_CHECKS}, WINDOWS_ONLY_CHECKS - {n for n, _ in TIER0_CHECKS}
+
     def tier0():
         # the packed SDK, not the repository's: QClr.Rt by HintPath from Sdk/tools/QClr.Rt and its packed native layer
         run("tier0-pack", check_tier0_pack, ctx, sdk)
@@ -3613,7 +3627,10 @@ def main():
             return
         print(f"tier0: ilc {a.ilc}, SDP {a.sdp}", flush=True)
         for name, func in TIER0_CHECKS:
-            run(name, func, ctx)
+            if name in WINDOWS_ONLY_CHECKS and not ON_WINDOWS:
+                check.skip(name, "Visual Studio's Tier 0 debugging (qclr-gdb) is Windows only")
+            else:
+                run(name, func, ctx)
 
     if a.only == "tier0":
         tier0()

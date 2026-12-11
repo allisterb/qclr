@@ -479,6 +479,8 @@ public sealed partial class DebugSession
     private void Exit(int? code)
     {
         exitReported = true;
+        // a progress still open ends with the session (Progress sends progressEnd at most once)
+        Progress("end", null);
         lock (exitGate)
         {
             if (exitSent) return;

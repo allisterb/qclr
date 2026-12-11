@@ -1,10 +1,13 @@
-"""Packs the QCLR VS Code extension (src/QClr.VSCode, task 0013 step 4) into a .vsix, with no npm or vsce.
+"""Packs the QCLR VS Code extension (src/QClr.VSCode, tasks 0013 step 4 and 0024 step 1) into a .vsix, with no npm or
+vsce. Its extension.vsixmanifest matches, field for field, the one vsce 4.1.1 writes for the same package.json.
 
-Usage: python -I tools/qclr_vscode_pack.py [--out FILE] [--work DIR]
+Usage: python -I tools/qclr_vscode_pack.py [--out FILE] [--work DIR] [--release]
 
-  --out    the .vsix to write (default <work>\\qclr-debug-<version>.vsix, the version from package.json)
-  --work   scratch folder outside the repository (default %TEMP%\\qclr-vscode-pack); emptied first, only if this tool
-           made it
+  --out      the .vsix to write (default <work>\\<name>-<version>.vsix, both from package.json)
+  --work     scratch folder outside the repository (default %TEMP%\\qclr-vscode-pack); emptied first, only if this tool
+             made it
+  --release  the .vsix to publish: fails on uncommitted changes in src/QClr.Debug, src/QClr.VSCode or ext/debugger-libs,
+             and builds the adapter with ContinuousIntegrationBuild, so no local paths are embedded
 
 It publishes src/QClr.Debug (Release, framework-dependent; locked restore; English resources only) and copies it into
 the extension's bin/ without .pdb and .xml files and without the app host: VS Code runs it as dotnet qclr-debug.dll
@@ -22,8 +25,8 @@ The packages are read from the NuGet folders src/QClr.Debug's project.assets.jso
 decides what is described.
 
 The .vsix holds [Content_Types].xml, extension.vsixmanifest and extension/: package.json, extension.js (the launch
-configuration provider: plain JavaScript, no packages), README.md, LICENSE.txt (the repository's),
-THIRD-PARTY-NOTICES.txt, notices/ and bin/. Install it with VS Code's "Extensions: Install from
+configuration provider: plain JavaScript, no packages), README.md, CHANGELOG.md, the icon (package.json's, a PNG of at
+least 128x128 or the pack fails), LICENSE.txt (the repository's), THIRD-PARTY-NOTICES.txt, notices/ and bin/. Install it with VS Code's "Extensions: Install from
 VSIX..." or code --install-extension FILE. Prints the .vsix path and its size; exits 1 on any failure.
 """
 import argparse, json, os, re, shutil, stat, subprocess, sys, tempfile, zipfile
@@ -63,7 +66,10 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 """
 CONTENT_TYPES = {".json": "application/json", ".vsixmanifest": "text/xml", ".md": "text/markdown",
                  ".txt": "text/plain", ".rtf": "application/rtf", ".dll": "application/octet-stream",
-                 ".js": "application/javascript"}
+                 ".js": "application/javascript", ".png": "image/png"}
+# --release refuses uncommitted changes in these (the published .vsix must be what a commit holds)
+RELEASE_TREES = (REPO / "src" / "QClr.Debug", EXTENSION, DEBUGGER_LIBS)
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 def fail(msg):
@@ -85,11 +91,48 @@ def prepare_work(work):
     (work / MARKER_FILE).write_text("made by tools/qclr_vscode_pack.py; emptied on each run\n", encoding="utf-8")
 
 
-def publish(work):
+def check_release_trees():
+    """--release: the trees the .vsix is built from have no uncommitted changes (tracked or untracked)."""
+    dirty = []
+    # the superproject too: a submodule checked out at another commit than the one recorded shows only here
+    r = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--",
+                        *(str(t.relative_to(REPO)) for t in RELEASE_TREES)], capture_output=True, text=True)
+    if r.returncode:
+        fail(f"git status failed in {REPO}: {r.stderr.strip()}")
+    if r.stdout.strip():
+        dirty.append(f"(repository):\n{r.stdout.rstrip()}")
+    for tree in RELEASE_TREES:
+        r = subprocess.run(["git", "-C", str(tree), "status", "--porcelain", "--", "."], capture_output=True, text=True)
+        if r.returncode:
+            fail(f"git status failed in {tree}: {r.stderr.strip()}")
+        if r.stdout.strip():
+            dirty.append(f"{tree.relative_to(REPO)}:\n{r.stdout.rstrip()}")
+    if dirty:
+        fail("--release: uncommitted changes (commit them first):\n" + "\n".join(dirty))
+
+
+def check_icon(pkg):
+    """package.json's icon: a PNG of at least 128x128 (the Marketplace's rule), inside the extension folder."""
+    if not pkg.get("icon"):
+        return
+    icon = (EXTENSION / pkg["icon"]).resolve()
+    if EXTENSION.resolve() not in icon.parents or not icon.is_file():
+        fail(f"icon {pkg['icon']!r} isn't a file in {EXTENSION}")
+    head = icon.read_bytes()[:24]
+    if head[:8] != PNG_SIGNATURE or head[12:16] != b"IHDR":
+        fail(f"icon {icon} isn't a PNG")
+    width, height = int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+    if width < 128 or height < 128:
+        fail(f"icon {icon} is {width}x{height}; the Marketplace needs at least 128x128")
+
+
+def publish(work, release):
     out = work / "publish"
     env = {**os.environ, "DOTNET_CLI_UI_LANGUAGE": "en", "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1"}
+    # ContinuousIntegrationBuild: no absolute local paths in the DLLs (.pdb paths, source paths in debug info)
     r = subprocess.run(["dotnet", "publish", str(ADAPTER_PROJ), "-c", "Release", "-o", str(out), "-nologo", "-tl:off",
-                        "-nodeReuse:false", "-p:RestoreLockedMode=true", "-p:SatelliteResourceLanguages=en"],
+                        "-nodeReuse:false", "-p:RestoreLockedMode=true", "-p:SatelliteResourceLanguages=en",
+                        *(["-p:ContinuousIntegrationBuild=true"] if release else [])],
                        cwd=REPO, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
     (work / "publish.log").write_text(r.stdout + r.stderr, encoding="utf-8")
     if r.returncode or not (out / f"{ADAPTER}.dll").is_file():
@@ -147,7 +190,7 @@ def package_folder(assets, key):
 
 def notices(libs, ext_dir):
     assets = json.loads(ASSETS.read_text(encoding="utf-8"))
-    parts = ["QCLR Debugger (the qclr-debug adapter) bundles the third-party software below. Each is listed with its",
+    parts = ["QCLR Toolkit (the qclr-debug adapter) bundles the third-party software below. Each is listed with its",
              "licence, as its own package or repository states it.", ""]
     for key, lib in sorted(libs.items(), key=lambda kv: kv[0].lower()):
         name, version = key.split("/")
@@ -191,7 +234,8 @@ def notices(libs, ext_dir):
             commit += "-dirty"
             print(f"warning: {DEBUGGER_LIBS} has uncommitted changes; the notices name {commit}", file=sys.stderr)
         parts += ["=" * 100, f"debugger-libs: {', '.join(projects)}",
-                  f"Source: https://github.com/mono/debugger-libs (QCLR's fork, commit {commit})", "",
+                  f"Source: https://github.com/allisterb/debugger-libs (QCLR's fork of https://github.com/mono/debugger-libs),"
+                  f" commit {commit}", "",
                   read_text(DEBUGGER_LIBS / "LICENSE")]
     (ext_dir / "THIRD-PARTY-NOTICES.txt").write_text("\n".join(parts), encoding="utf-8")
 
@@ -208,6 +252,7 @@ def read_text(path):
 
 
 def manifest(pkg):
+    """extension.vsixmanifest, field for field as vsce 4.1.1 writes it for this package.json (task 0024 step 1)."""
     ns = "http://schemas.microsoft.com/developer/vsx-schema/2011"
     ET.register_namespace("", ns)
     root = ET.Element(f"{{{ns}}}PackageManifest", Version="2.0.0")
@@ -219,24 +264,40 @@ def manifest(pkg):
     ET.SubElement(meta, f"{{{ns}}}Description", {"xml:space": "preserve"}).text = pkg["description"]
     ET.SubElement(meta, f"{{{ns}}}Tags").text = ",".join(pkg.get("keywords", []))
     ET.SubElement(meta, f"{{{ns}}}Categories").text = ",".join(pkg.get("categories", []))
-    ET.SubElement(meta, f"{{{ns}}}GalleryFlags").text = "Public"
+    ET.SubElement(meta, f"{{{ns}}}GalleryFlags").text = "Public Preview" if pkg.get("preview") else "Public"
+    repo, homepage, bugs = pkg["repository"]["url"], pkg.get("homepage", ""), pkg.get("bugs", {}).get("url", "")
+    banner = pkg.get("galleryBanner", {})
     props = ET.SubElement(meta, f"{{{ns}}}Properties")
     for k, v in (("Microsoft.VisualStudio.Code.Engine", pkg["engines"]["vscode"]),
                  ("Microsoft.VisualStudio.Code.ExtensionDependencies", ""),
                  ("Microsoft.VisualStudio.Code.ExtensionPack", ""),
                  ("Microsoft.VisualStudio.Code.ExtensionKind", ",".join(pkg.get("extensionKind", ["workspace"]))),
                  ("Microsoft.VisualStudio.Code.LocalizedLanguages", ""),
-                 ("Microsoft.VisualStudio.Services.Links.Source", pkg["repository"]["url"]),
-                 ("Microsoft.VisualStudio.Services.GitHubFlavoredMarkdown", "true")):
-        ET.SubElement(props, f"{{{ns}}}Property", Id=k, Value=v)
+                 ("Microsoft.VisualStudio.Code.EnabledApiProposals", ""),
+                 ("Microsoft.VisualStudio.Code.ExecutesCode", "true"),
+                 ("Microsoft.VisualStudio.Services.Links.Source", repo),
+                 ("Microsoft.VisualStudio.Services.Links.Getstarted", repo),
+                 ("Microsoft.VisualStudio.Services.Links.GitHub", repo),
+                 ("Microsoft.VisualStudio.Services.Links.Support", bugs),
+                 ("Microsoft.VisualStudio.Services.Links.Learn", homepage),
+                 ("Microsoft.VisualStudio.Services.Branding.Color", banner.get("color", "")),
+                 ("Microsoft.VisualStudio.Services.Branding.Theme", banner.get("theme", "")),
+                 ("Microsoft.VisualStudio.Services.GitHubFlavoredMarkdown", "true"),
+                 ("Microsoft.VisualStudio.Services.Content.Pricing", "Free")):
+        if v or k.startswith("Microsoft.VisualStudio.Code."):
+            ET.SubElement(props, f"{{{ns}}}Property", Id=k, Value=v)
     ET.SubElement(meta, f"{{{ns}}}License").text = "extension/LICENSE.txt"
+    if pkg.get("icon"):
+        ET.SubElement(meta, f"{{{ns}}}Icon").text = f"extension/{pkg['icon']}"
     install = ET.SubElement(root, f"{{{ns}}}Installation")
     ET.SubElement(install, f"{{{ns}}}InstallationTarget", Id="Microsoft.VisualStudio.Code")
     ET.SubElement(root, f"{{{ns}}}Dependencies")
     assets = ET.SubElement(root, f"{{{ns}}}Assets")
     for t, p in (("Microsoft.VisualStudio.Code.Manifest", "extension/package.json"),
                  ("Microsoft.VisualStudio.Services.Content.Details", "extension/README.md"),
-                 ("Microsoft.VisualStudio.Services.Content.License", "extension/LICENSE.txt")):
+                 ("Microsoft.VisualStudio.Services.Content.Changelog", "extension/CHANGELOG.md"),
+                 ("Microsoft.VisualStudio.Services.Content.License", "extension/LICENSE.txt"),
+                 *((("Microsoft.VisualStudio.Services.Icons.Default", f"extension/{pkg['icon']}"),) if pkg.get("icon") else ())):
         ET.SubElement(assets, f"{{{ns}}}Asset", Type=t, Path=p, Addressable="true")
     ET.indent(root)
     return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
@@ -256,24 +317,33 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--work", type=Path, default=DEFAULT_WORK)
+    ap.add_argument("--release", action="store_true",
+                    help="the .vsix to publish: refuses uncommitted changes in src/QClr.Debug, src/QClr.VSCode and "
+                         "ext/debugger-libs, and builds the adapter with ContinuousIntegrationBuild (no local paths)")
     a = ap.parse_args()
     pkg = json.loads((EXTENSION / "package.json").read_text(encoding="utf-8"))
     if not re.fullmatch(r"\d+\.\d+\.\d+", pkg.get("version", "")):
         fail(f"package.json's version {pkg.get('version')!r} isn't x.y.z")
     if shutil.which("dotnet") is None:
         fail("dotnet is not on PATH")
+    check_icon(pkg)
+    if a.release:
+        check_release_trees()
     work = a.work.resolve()
     out = (a.out or work / f"{pkg['name']}-{pkg['version']}.vsix").resolve()
     if out.is_dir() or out.suffix.lower() != ".vsix":
         fail(f"--out {out} must name a .vsix file")
     prepare_work(work)
 
-    published = publish(work)
+    published = publish(work, a.release)
     libs, names = libraries(published)
     stage = work / "stage"
     ext_dir = stage / "extension"
     stage_bin(published, ext_dir / "bin", names)
-    for f in ("package.json", "extension.js", "README.md"):
+    for f in ("package.json", "extension.js", "README.md", "CHANGELOG.md", *([pkg["icon"]] if pkg.get("icon") else [])):
+        if not (EXTENSION / f).is_file():
+            fail(f"{EXTENSION / f} is missing")
+        (ext_dir / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(EXTENSION / f, ext_dir / f)
     shutil.copy2(REPO / "LICENSE", ext_dir / "LICENSE.txt")
     notices(libs, ext_dir)

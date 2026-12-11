@@ -1,0 +1,13 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "build Tier 0 sample",
+            "type": "process",
+            "command": "dotnet",
+            "args": ["build", "${workspaceFolder}/Tier0Sample.sln", "-c", "Debug"],
+            "problemMatcher": "$msCompile",
+            "group": "build"
+        }
+    ]
+}

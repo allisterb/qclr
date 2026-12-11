@@ -1,0 +1,5 @@
+{
+    // The QNX Toolkit discovers C/C++ sources and offers to generate a QNX project for them. Here those are QClr.Rt's
+    // native layer, which the Tier 0 build copies into obj/ to link; the project is built by dotnet, not make.
+    "qnx.projects.autoConfigure": "no"
+}

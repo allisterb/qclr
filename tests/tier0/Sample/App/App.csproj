@@ -9,8 +9,9 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>netrt1.0</TargetFramework>
     <RootNamespace>Tier0Sample</RootNamespace>
-    <!-- the QNX SDP whose qcc links the executable; or set QNX_HOST and QNX_TARGET -->
-    <QClrQnxSdp Condition="'$(QClrQnxSdp)' == '' and '$(QNX_HOST)' == ''">D:\qnx800</QClrQnxSdp>
+    <!-- the QNX SDP whose qcc links the executable; or set QNX_HOST and QNX_TARGET (the QCLR VS Code extension sets
+         them from the QNX Toolkit's SDP path). D:\qnx800 is this repository's Windows default. -->
+    <QClrQnxSdp Condition="'$(QClrQnxSdp)' == '' and '$(QNX_HOST)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">D:\qnx800</QClrQnxSdp>
   </PropertyGroup>
 
   <ItemGroup>

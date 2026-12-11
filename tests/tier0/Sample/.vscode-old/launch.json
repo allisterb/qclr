@@ -1,0 +1,33 @@
+{
+    // Tier 0 debugging with QNX's own VS Code extension (QNX Toolkit, debug type qnx-gdb), task 0018 route A.
+    // Needs the Toolkit pointed at the SDP (qnx.sdpPath) and its licence; the Toolkit picks nto<cpu>-gdb from the
+    // target. "qnxtarget" is the target's qconn (host:8000), a Target Navigator name, or "default": the Target
+    // Navigator's default target. The Toolkit doesn't check the architecture: an aarch64 program sent to an x86_64
+    // default uploads, then fails with "Exec format error". So the x86_64 entry uses the default (the QEMU guest) and
+    // the aarch64 entry names the Pi's Target Navigator target.
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Tier 0 App on QNX (x86_64 QEMU, QNX Toolkit)",
+            "type": "qnx-gdb",
+            "request": "launch",
+            "preLaunchTask": "build Tier 0 sample",
+            "program": "${workspaceFolder}/App/bin/Debug/netrt1.0/qnx/x86_64/App",
+            "upload": true,
+            "remotePath": "/tmp/qclr-tier0-App",
+            "args": ["2000"],
+            "qnxtarget": "default"
+        },
+        {
+            "name": "Tier 0 App on QNX (aarch64 Pi, QNX Toolkit)",
+            "type": "qnx-gdb",
+            "request": "launch",
+            "preLaunchTask": "build Tier 0 sample",
+            "program": "${workspaceFolder}/App/bin/Debug/netrt1.0/qnx/aarch64/App",
+            "upload": true,
+            "remotePath": "/tmp/qclr-tier0-App",
+            "args": ["2000"],
+            "qnxtarget": "192.168.8.129:8000"
+        }
+    ]
+}

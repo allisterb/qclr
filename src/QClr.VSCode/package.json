@@ -1,10 +1,20 @@
 {
-  "name": "qclr-debug",
-  "displayName": "QCLR Debugger (QNX)",
-  "description": "Debug C# apps running on Mono or nanoCLR on a QNX target: builds, deploys and starts the app with dotnet run, then debugs it over SSH.",
-  "version": "0.2.0",
-  "publisher": "qclr",
+  "name": "qclr-toolkit",
+  "displayName": "QCLR Toolkit",
+  "description": "Build, run and debug C# programs on QNX targets with QCLR",
+  "version": "0.4.0",
+  "preview": true,
+  "publisher": "AllisterBeharry",
   "license": "MIT",
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#2B1B4A",
+    "theme": "dark"
+  },
+  "homepage": "https://github.com/allisterb/qclr#readme",
+  "bugs": {
+    "url": "https://github.com/allisterb/qclr/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/allisterb/qclr"
@@ -13,16 +23,22 @@
     "vscode": "^1.80.0"
   },
   "categories": [
-    "Debuggers"
+    "Debuggers",
+    "Other"
   ],
   "keywords": [
     "qnx",
+    "qclr",
+    "c#",
+    "csharp",
+    "dotnet",
     "mono",
     "nanoclr",
     "nanoframework",
-    "c#",
-    "debug",
-    "qclr"
+    "nativeaot",
+    "realtime",
+    "embedded",
+    "debug"
   ],
   "extensionKind": [
     "workspace"
@@ -32,9 +48,50 @@
     "onDebug",
     "onDebugResolve:qclr",
     "onDebugInitialConfigurations",
-    "onDebugDynamicConfigurations:qclr"
+    "onDebugDynamicConfigurations:qclr",
+    "onCommand:workbench.action.tasks.runTask"
   ],
   "contributes": {
+    "commands": [
+      {
+        "command": "qclr.debugOnQnx",
+        "title": "Debug on QNX",
+        "category": "QCLR"
+      },
+      {
+        "command": "qclr.addTarget",
+        "title": "Add Target",
+        "category": "QCLR"
+      },
+      {
+        "command": "qclr.setDefaultTarget",
+        "title": "Set Default Target",
+        "category": "QCLR"
+      },
+      {
+        "command": "qclr.forgetTier0Target",
+        "title": "Forget the Tier 0 Debug Target",
+        "category": "QCLR"
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "qclr",
+        "required": [
+          "project"
+        ],
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "The .csproj to build (dotnet build -c Debug)."
+          },
+          "framework": {
+            "type": "string",
+            "description": "Only that target framework (dotnet build -f)."
+          }
+        }
+      }
+    ],
     "breakpoints": [
       {
         "language": "csharp"
@@ -43,7 +100,7 @@
     "debuggers": [
       {
         "type": "qclr",
-        "label": "QCLR (Mono or nanoCLR on QNX)",
+        "label": "QCLR (C# on QNX)",
         "languages": [
           "csharp"
         ],
@@ -54,8 +111,20 @@
             "properties": {
               "project": {
                 "type": "string",
-                "description": "The app's .csproj (an SDK-style project using QClr.Sdk, with a net10.0 (Mono) or netnano1.0 (nanoCLR) target). If it is left out, the workspace's QClr.Sdk project is used, or you pick one. A relative path is taken from the workspace folder.",
+                "description": "The app's .csproj (an SDK-style project using QClr.Sdk, with a net10.0 (Mono), netnano1.0 (nanoCLR) or netrt1.0 (Tier 0) target). If it is left out, the workspace's QClr.Sdk project is used, or you pick one. A relative path is taken from the workspace folder. A netrt1.0 project is debugged by QNX's QNX Toolkit, which this extension hands it to.",
                 "default": "${workspaceFolder}/App.csproj"
+              },
+              "qnxTarget": {
+                "type": "string",
+                "description": "netrt1.0 only: the QNX Toolkit target to debug on, a Target Navigator name or host:8000 (the target's qconn). If it is left out, you're asked once per workspace."
+              },
+              "arch": {
+                "type": "string",
+                "enum": [
+                  "x86_64",
+                  "aarch64"
+                ],
+                "description": "netrt1.0 only: the qnxTarget's CPU. The QNX Toolkit doesn't check it, and a program for the wrong one fails with \"Exec format error\". If it is left out, you're asked once per workspace."
               },
               "target": {
                 "type": "string",

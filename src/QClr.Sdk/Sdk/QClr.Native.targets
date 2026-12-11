@@ -1,6 +1,7 @@
 <Project>
   <!-- QClr.Sdk, Tier 0 (netrt1.0; task 0017): the program compiles against QClr.Rt alone, then for
-       each architecture ILCompiler (the vetted runtime.win-x64.Microsoft.DotNet.ILCompiler host package) compiles it,
+       each architecture ILCompiler (the vetted runtime.win-x64 or runtime.linux-x64 .Microsoft.DotNet.ILCompiler host
+       package, for the build host) compiles it,
        with QClr.Rt as the system module, into an object, and the QNX SDP's qcc links that with QClr.Rt's native layer
        into a static executable: bin/<config>/netrt1.0/qnx/<arch>/<name>. dotnet run deploys the target's and runs it.
        netrt1.0 is a framework of its own, so NuGet refuses ordinary .NET packages (NU1202) and net10.0 projects
@@ -8,7 +9,7 @@
 
        Properties a project may set:
          QClrQnxSdp               QNX SDP root (holds host/ and target/); else the QNX_HOST and QNX_TARGET variables.
-         QClrIlc                  ilc.exe (default: the ILCompiler 10.0.15 host package in the NuGet cache; in the QCLR
+         QClrIlc                  ilc.exe or ilc (default: the ILCompiler 10.0.15 host package in the NuGet cache; in the QCLR
                                   repository, restore tests/tier0/Ilc.csproj to get it).
          QClrArch                 x86_64 or aarch64: build only that one (default both; dotnet run uses the target's).
          QClrRtDir                QClr.Rt's folder (QClr.Rt.dll and native/); default the SDK's, or src/QClr.Rt in the
@@ -47,16 +48,35 @@
     <QClrRtDir Condition="'$(QClrRtDir)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)src\QClr.Rt\</QClrRtDir>
     <QClrRtDir Condition="'$(QClrRtDir)' == ''">$(MSBuildThisFileDirectory)tools\QClr.Rt\</QClrRtDir>
     <QClrRtDir>$([MSBuild]::EnsureTrailingSlash('$(QClrRtDir)'))</QClrRtDir>
+    <!-- the build host (task 0024 step 1L): Windows or Linux on x64, each with its own ILCompiler host package and SDP
+         host tools. Paths used in Exec commands are made with NormalizePath, so they carry the host's separator. -->
+    <_QClrHostWindows>$([MSBuild]::IsOSPlatform('Windows'))</_QClrHostWindows>
+    <_QClrHostX64>false</_QClrHostX64>
+    <_QClrHostX64 Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)' == 'X64'">true</_QClrHostX64>
+    <_QClrHostRid Condition="'$(_QClrHostX64)' == 'true' and '$(_QClrHostWindows)' == 'true'">win-x64</_QClrHostRid>
+    <_QClrHostRid Condition="'$(_QClrHostX64)' == 'true' and $([MSBuild]::IsOSPlatform('Linux'))">linux-x64</_QClrHostRid>
+    <_QClrSdpHost Condition="'$(_QClrHostRid)' == 'win-x64'">win64</_QClrSdpHost>
+    <_QClrSdpHost Condition="'$(_QClrHostRid)' == 'linux-x64'">linux</_QClrSdpHost>
+    <_QClrHostExe Condition="'$(_QClrHostWindows)' == 'true'">.exe</_QClrHostExe>
+    <!-- the host's directory separator, for paths made in item transforms (items reach VS and FileWrites as written) -->
+    <_QClrDirSep>$([System.IO.Path]::DirectorySeparatorChar)</_QClrDirSep>
+    <_QClrPathSeparator>:</_QClrPathSeparator>
+    <_QClrPathSeparator Condition="'$(_QClrHostWindows)' == 'true'">%3B</_QClrPathSeparator>
+    <_QClrUserHome>$([System.Environment]::GetFolderPath(SpecialFolder.UserProfile))</_QClrUserHome>
     <_QClrNuGetRoot>$(NuGetPackageRoot)</_QClrNuGetRoot>
     <_QClrNuGetRoot Condition="'$(_QClrNuGetRoot)' == '' and '$(NUGET_PACKAGES)' != ''">$(NUGET_PACKAGES)</_QClrNuGetRoot>
-    <_QClrNuGetRoot Condition="'$(_QClrNuGetRoot)' == ''">$(UserProfile)\.nuget\packages\</_QClrNuGetRoot>
-    <QClrIlc Condition="'$(QClrIlc)' == ''">$([MSBuild]::EnsureTrailingSlash('$(_QClrNuGetRoot)'))runtime.win-x64.microsoft.dotnet.ilcompiler\10.0.15\tools\ilc.exe</QClrIlc>
-    <_QClrQnxHost Condition="'$(QClrQnxSdp)' != ''">$([MSBuild]::EnsureTrailingSlash('$(QClrQnxSdp)'))host\win64\x86_64</_QClrQnxHost>
-    <_QClrQnxTarget Condition="'$(QClrQnxSdp)' != ''">$([MSBuild]::EnsureTrailingSlash('$(QClrQnxSdp)'))target\qnx</_QClrQnxTarget>
+    <_QClrNuGetRoot Condition="'$(_QClrNuGetRoot)' == ''">$([MSBuild]::NormalizeDirectory('$(_QClrUserHome)', '.nuget', 'packages'))</_QClrNuGetRoot>
+    <_QClrIlcPackage>runtime.$(_QClrHostRid).microsoft.dotnet.ilcompiler</_QClrIlcPackage>
+    <QClrIlc Condition="'$(QClrIlc)' == '' and '$(_QClrHostRid)' != ''">$([MSBuild]::NormalizePath('$(_QClrNuGetRoot)', '$(_QClrIlcPackage)', '10.0.15', 'tools', 'ilc$(_QClrHostExe)'))</QClrIlc>
+    <!-- a relative QClrQnxSdp is taken from the project's folder -->
+    <_QClrQnxHost Condition="'$(QClrQnxSdp)' != '' and '$(_QClrSdpHost)' != ''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(QClrQnxSdp)', 'host', '$(_QClrSdpHost)', 'x86_64'))</_QClrQnxHost>
+    <_QClrQnxTarget Condition="'$(QClrQnxSdp)' != ''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(QClrQnxSdp)', 'target', 'qnx'))</_QClrQnxTarget>
     <_QClrQnxHost Condition="'$(_QClrQnxHost)' == ''">$(QNX_HOST)</_QClrQnxHost>
     <_QClrQnxTarget Condition="'$(_QClrQnxTarget)' == ''">$(QNX_TARGET)</_QClrQnxTarget>
+    <_QClrQnxBin Condition="'$(_QClrQnxHost)' != ''">$([MSBuild]::NormalizeDirectory('$(_QClrQnxHost)', 'usr', 'bin'))</_QClrQnxBin>
+    <_QClrQcc Condition="'$(_QClrQnxBin)' != ''">$(_QClrQnxBin)qcc$(_QClrHostExe)</_QClrQcc>
     <_QClrQnxConfiguration>$(QNX_CONFIGURATION)</_QClrQnxConfiguration>
-    <_QClrQnxConfiguration Condition="'$(_QClrQnxConfiguration)' == ''">$(UserProfile)\.qnx</_QClrQnxConfiguration>
+    <_QClrQnxConfiguration Condition="'$(_QClrQnxConfiguration)' == ''">$([MSBuild]::NormalizePath('$(_QClrUserHome)', '.qnx'))</_QClrQnxConfiguration>
     <_QClrNativeArchitectures>$(QClrArch)</_QClrNativeArchitectures>
     <_QClrNativeArchitectures Condition="'$(_QClrNativeArchitectures)' == ''">x86_64;aarch64</_QClrNativeArchitectures>
     <QClrNativeDebug Condition="'$(QClrNativeDebug)' == '' and '$(Configuration)' == 'Debug'">true</QClrNativeDebug>
@@ -67,7 +87,7 @@
     <_QClrQccFlags>-O2 $(_QClrNativeDebugArg)</_QClrQccFlags>
     <_QClrReportArch>$(_QClrNativeArchitectures)</_QClrReportArch>
     <_QClrReportArch Condition="$(_QClrNativeArchitectures.Contains(';'))">$(_QClrNativeArchitectures.Substring(0, $(_QClrNativeArchitectures.IndexOf(';'))))</_QClrReportArch>
-    <_QClrNativeOut>$(TargetDir)qnx\</_QClrNativeOut>
+    <_QClrNativeOut>$([MSBuild]::NormalizeDirectory('$(TargetDir)', 'qnx'))</_QClrNativeOut>
     <_QClrReferencesFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-references.rsp'))</_QClrReferencesFile>
     <_QClrReferencesStamp>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-references.ok'))</_QClrReferencesStamp>
     <_QClrNativeObj>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qnx'))</_QClrNativeObj>
@@ -80,8 +100,8 @@
     </Reference>
     <_QClrRtNativeSource Include="$(QClrRtDir)native\*.c;$(QClrRtDir)native\*.S;$(QClrRtDir)native\*.h" />
     <_QClrNativeArch Include="$(_QClrNativeArchitectures)" />
-    <_QClrNativeArch Update="x86_64" IlcArch="x64" QccVariant="gcc_ntox86_64" Stubs="qclr_rt_x64.S" Archiver="ntox86_64-ar.exe" />
-    <_QClrNativeArch Update="aarch64" IlcArch="arm64" QccVariant="gcc_ntoaarch64le" Stubs="qclr_rt_arm64.S" Archiver="ntoaarch64-ar.exe" />
+    <_QClrNativeArch Update="x86_64" IlcArch="x64" QccVariant="gcc_ntox86_64" Stubs="qclr_rt_x64.S" Archiver="ntox86_64-ar$(_QClrHostExe)" />
+    <_QClrNativeArch Update="aarch64" IlcArch="arm64" QccVariant="gcc_ntoaarch64le" Stubs="qclr_rt_arm64.S" Archiver="ntoaarch64-ar$(_QClrHostExe)" />
   </ItemGroup>
   <!-- the analyzer's QCLR2009 accepts the declared modules (_QClrNativeModules sets the property) -->
   <ItemGroup Condition="'$(QClrTier0Analyzer)' != 'false'">
@@ -90,7 +110,7 @@
   <!-- a program's executables; the native layer and ilc change no assembly, so VS's fast up-to-date check must see them
        itself. A Tier 0 library is only an assembly: the programs that use it compile it. -->
   <ItemGroup Condition="'$(OutputType)' == 'Exe'">
-    <UpToDateCheckBuilt Include="@(_QClrNativeArch->'$(_QClrNativeOut)%(Identity)\$(TargetName)')" />
+    <UpToDateCheckBuilt Include="@(_QClrNativeArch->'$(_QClrNativeOut)%(Identity)$(_QClrDirSep)$(TargetName)')" />
     <UpToDateCheckInput Include="@(_QClrRtNativeSource);$(QClrIlc);@(QClrNativeSource)" />
   </ItemGroup>
 
@@ -224,12 +244,14 @@
 
   <Target Name="_QClrCheckNative" BeforeTargets="BeforeBuild" Condition="'$(TargetFramework)' != ''">
     <Error Condition="'%(_QClrNativeArch.IlcArch)' == ''" Code="QCLR1060" Text="QClrArch is '$(QClrArch)': Tier 0 builds x86_64 or aarch64." />
-    <Error Condition="'$(OutputType)' == 'Exe' and !Exists('$(QClrIlc)')" Code="QCLR1060"
-           Text="ILCompiler not found at '$(QClrIlc)'. Restore runtime.win-x64.Microsoft.DotNet.ILCompiler 10.0.15 (in the QCLR repository: dotnet restore tests/tier0/Ilc.csproj; elsewhere, a project of your own with a PackageDownload of that exact version), or set QClrIlc to its ilc.exe." />
+    <Error Condition="'$(OutputType)' == 'Exe' and '$(QClrIlc)' == ''" Code="QCLR1060"
+           Text="Tier 0 builds on x64 Windows or x64 Linux hosts; this one is $([System.Runtime.InteropServices.RuntimeInformation]::OSDescription) ($([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)). Set QClrIlc to an ILCompiler 10.0.15 for it to try anyway." />
+    <Error Condition="'$(OutputType)' == 'Exe' and '$(QClrIlc)' != '' and !Exists('$(QClrIlc)')" Code="QCLR1060"
+           Text="ILCompiler not found at '$(QClrIlc)'. Restore runtime.$(_QClrHostRid).Microsoft.DotNet.ILCompiler 10.0.15 (in the QCLR repository: dotnet restore tests/tier0/Ilc.csproj; elsewhere, a project of your own with a PackageDownload of that exact version), or set QClrIlc to its ilc$(_QClrHostExe)." />
     <Error Condition="!('$(_QClrInRepo)' == 'true' and Exists('$(QClrRtDir)QClr.Rt.csproj')) and !Exists('$(QClrRtDir)QClr.Rt.dll')" Code="QCLR1060"
            Text="QClr.Rt.dll isn't at '$(QClrRtDir)' (set QClrRtDir)." />
-    <Error Condition="'$(OutputType)' == 'Exe' and ('$(_QClrQnxHost)' == '' or !Exists('$(_QClrQnxHost)\usr\bin\qcc.exe') or '$(_QClrQnxTarget)' == '')" Code="QCLR1061"
-           Text="No QNX SDP: set QClrQnxSdp to the SDP's root (its host\win64\x86_64\usr\bin\qcc.exe is used), or set QNX_HOST and QNX_TARGET." />
+    <Error Condition="'$(OutputType)' == 'Exe' and ('$(_QClrQcc)' == '' or !Exists('$(_QClrQcc)') or '$(_QClrQnxTarget)' == '')" Code="QCLR1061"
+           Text="No QNX SDP: set QClrQnxSdp to the SDP's root (its host/win64/x86_64/usr/bin/qcc.exe on Windows, host/linux/x86_64/usr/bin/qcc on Linux, is used), or set QNX_HOST and QNX_TARGET (the SDP's qnxsdp-env script sets both). On Linux the SDP's Linux host tools must be installed." />
     <Error Condition="'$(OutputType)' == 'Exe' and !Exists('$(QClrRtDir)native\qclr_rt.c')" Code="QCLR1060" Text="QClr.Rt's native layer isn't at '$(QClrRtDir)native' (set QClrRtDir)." />
     <!-- restore refuses packages with a lib folder for another framework (NU1202); one it accepts (analyzers only, or
          lib/netrt10) still contributes nothing, since Tier 0 reads no package assets -->
@@ -377,18 +399,18 @@
        rebuilt only when its executable is older than an input -->
   <Target Name="QClrNativeCompile" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(TargetFramework)' != '' and '$(OutputType)' == 'Exe'"
           Inputs="@(IntermediateAssembly);@(ReferencePath);@(_QClrRtNativeSource);@(QClrNativeSource);$(QClrIlc);$(_QClrNativeObj)flags.txt"
-          Outputs="$(_QClrNativeOut)%(_QClrNativeArch.Identity)\$(TargetName)">
+          Outputs="$(_QClrNativeOut)%(_QClrNativeArch.Identity)$(_QClrDirSep)$(TargetName)">
     <PropertyGroup>
       <_QClrArch>%(_QClrNativeArch.Identity)</_QClrArch>
-      <_QClrArchObj>$(_QClrNativeObj)$(_QClrArch)\</_QClrArchObj>
-      <_QClrArchNative>$(_QClrArchObj)native\</_QClrArchNative>
+      <_QClrArchObj>$([MSBuild]::NormalizeDirectory('$(_QClrNativeObj)', '$(_QClrArch)'))</_QClrArchObj>
+      <_QClrArchNative>$([MSBuild]::NormalizeDirectory('$(_QClrArchObj)', 'native'))</_QClrArchNative>
       <_QClrNativeArchive Condition="'@(QClrNativeSource)' != ''">native/libqclr_native.a</_QClrNativeArchive>
-      <_QClrQnxEnvironment>QNX_HOST=$(_QClrQnxHost);QNX_TARGET=$(_QClrQnxTarget);QNX_CONFIGURATION=$(_QClrQnxConfiguration);PATH=$(_QClrQnxHost)\usr\bin%3B$(PATH.Replace(';', '%3B'))</_QClrQnxEnvironment>
+      <_QClrQnxEnvironment>QNX_HOST=$(_QClrQnxHost);QNX_TARGET=$(_QClrQnxTarget);QNX_CONFIGURATION=$(_QClrQnxConfiguration);PATH=$([MSBuild]::NormalizePath('$(_QClrQnxHost)', 'usr', 'bin'))$(_QClrPathSeparator)$(PATH.Replace(';', '%3B'))</_QClrQnxEnvironment>
       <_QClrObject>$(_QClrArchObj)program.o</_QClrObject>
       <_QClrMap>$(_QClrArchObj)$(TargetName).map.xml</_QClrMap>
       <_QClrIlcLog>$(_QClrArchObj)ilc.log</_QClrIlcLog>
       <_QClrLinkLog>$(_QClrArchObj)link.log</_QClrLinkLog>
-      <_QClrExe>$(_QClrNativeOut)$(_QClrArch)\$(TargetName)</_QClrExe>
+      <_QClrExe>$([MSBuild]::NormalizePath('$(_QClrNativeOut)', '$(_QClrArch)', '$(TargetName)'))</_QClrExe>
       <_QClrIlcReferences>@(ReferencePath->'-r &quot;%(FullPath)&quot;', ' ')</_QClrIlcReferences>
     </PropertyGroup>
     <!-- items made in one architecture's batch are still there in the next: start each batch with none, so its errors
@@ -437,7 +459,7 @@
     <MakeDir Directories="$(_QClrArchNative)" Condition="'@(QClrNativeSource)' != ''" />
     <Copy SourceFiles="@(QClrNativeSource)" DestinationFiles="@(QClrNativeSource->'$(_QClrArchNative)%(Module)%(Extension)')" Condition="'@(QClrNativeSource)' != ''" />
     <Exec Condition="'@(QClrNativeSource)' != ''"
-          Command="&quot;$(_QClrQnxHost)\usr\bin\qcc.exe&quot; -V%(_QClrNativeArch.QccVariant) $(_QClrQccFlags) -Wall -c @(QClrNativeSource->'%(Module)%(Extension)', ' ') &gt; compile.log 2&gt;&amp;1 &amp;&amp; &quot;$(_QClrQnxHost)\usr\bin\%(_QClrNativeArch.Archiver)&quot; rcs libqclr_native.a @(QClrNativeSource->'%(Module).o', ' ') &gt;&gt; compile.log 2&gt;&amp;1"
+          Command="&quot;$(_QClrQcc)&quot; -V%(_QClrNativeArch.QccVariant) $(_QClrQccFlags) -Wall -c @(QClrNativeSource->'%(Module)%(Extension)', ' ') &gt; compile.log 2&gt;&amp;1 &amp;&amp; &quot;$(_QClrQnxBin)%(_QClrNativeArch.Archiver)&quot; rcs libqclr_native.a @(QClrNativeSource->'%(Module).o', ' ') &gt;&gt; compile.log 2&gt;&amp;1"
           WorkingDirectory="$(_QClrArchNative)" EnvironmentVariables="$(_QClrQnxEnvironment)"
           IgnoreExitCode="true" EchoOff="true" StandardOutputImportance="low">
       <Output TaskParameter="ExitCode" PropertyName="_QClrSourcesExit" />
@@ -455,7 +477,7 @@
            Text="Compiling QClrNativeSource for $(_QClrArch) failed (exit $(_QClrSourcesExit)); log $(_QClrArchNative)compile.log (sources copied as &lt;Module&gt; plus their extension):%0a@(_QClrSourcesLine, '%0a')" />
 
     <Delete Files="$(_QClrArchObj)program" />
-    <Exec Command="&quot;$(_QClrQnxHost)\usr\bin\qcc.exe&quot; -V%(_QClrNativeArch.QccVariant) $(_QClrQccFlags) -o program program.o qclr_rt.c %(_QClrNativeArch.Stubs) $(_QClrNativeArchive) -Wl,--as-needed $(_QClrNativeLibraries) -lm -Wl,--no-as-needed &gt; link.log 2&gt;&amp;1"
+    <Exec Command="&quot;$(_QClrQcc)&quot; -V%(_QClrNativeArch.QccVariant) $(_QClrQccFlags) -o program program.o qclr_rt.c %(_QClrNativeArch.Stubs) $(_QClrNativeArchive) -Wl,--as-needed $(_QClrNativeLibraries) -lm -Wl,--no-as-needed &gt; link.log 2&gt;&amp;1"
           WorkingDirectory="$(_QClrArchObj)" EnvironmentVariables="$(_QClrQnxEnvironment)"
           IgnoreExitCode="true" EchoOff="true" StandardOutputImportance="low">
       <Output TaskParameter="ExitCode" PropertyName="_QClrLinkExit" />
@@ -477,23 +499,23 @@
   <!-- for Clean: a target of its own with no Inputs or Outputs, so it runs even when QClrNativeCompile is up to date -->
   <Target Name="_QClrNativeFileWrites" AfterTargets="QClrNativeCompile" Condition="'$(TargetFramework)' != '' and '$(OutputType)' == 'Exe'">
     <ItemGroup>
-      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeOut)%(Identity)\$(TargetName)')" />
-      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\program.o')" />
-      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\program')" />
-      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\qclr_rt.c')" />
-      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\%(Stubs)')" />
-      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\$(TargetName).map.xml')" />
-      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\ilc.log')" />
-      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\link.log')" />
-      <_QClrNativeSourceDir Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)\native')" />
-      <FileWrites Include="%(_QClrNativeSourceDir.Identity)\*" />
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeOut)%(Identity)$(_QClrDirSep)$(TargetName)')" />
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)$(_QClrDirSep)program.o')" />
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)$(_QClrDirSep)program')" />
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)$(_QClrDirSep)qclr_rt.c')" />
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)$(_QClrDirSep)%(Stubs)')" />
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)$(_QClrDirSep)$(TargetName).map.xml')" />
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)$(_QClrDirSep)ilc.log')" />
+      <FileWrites Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)$(_QClrDirSep)link.log')" />
+      <_QClrNativeSourceDir Include="@(_QClrNativeArch->'$(_QClrNativeObj)%(Identity)$(_QClrDirSep)native')" />
+      <FileWrites Include="%(_QClrNativeSourceDir.Identity)$(_QClrDirSep)*" />
     </ItemGroup>
   </Target>
 
   <!-- the executables (qclr-run deploys the target architecture's as the app's program) and CopyToOutputDirectory items -->
   <Target Name="QClrGetDeployFiles" DependsOnTargets="GetCopyToOutputDirectoryItems" Returns="@(QClrDeployFile)">
     <ItemGroup>
-      <_QClrNativeExe Include="@(_QClrNativeArch->'$(_QClrNativeOut)%(Identity)\$(TargetName)')" QClrExecutableArch="%(Identity)" />
+      <_QClrNativeExe Include="@(_QClrNativeArch->'$(_QClrNativeOut)%(Identity)$(_QClrDirSep)$(TargetName)')" QClrExecutableArch="%(Identity)" />
       <QClrDeployFile Include="@(_QClrNativeExe)" Condition="Exists('%(FullPath)')" />
       <QClrDeployFile Include="@(AllItemsFullPathWithTargetPath)" QClrRelativePath="%(AllItemsFullPathWithTargetPath.TargetPath)" />
       <QClrDeployFile TargetFramework="$(TargetFramework)" QClrRuntime="$(QClrRuntime)" />
