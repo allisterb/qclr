@@ -875,8 +875,15 @@ def pack_sdk(ctx):
     if not ctx.tool.is_file():
         fail(f"{nupkg} has no {sdk.RUN_IN_PACKAGE}{sdk.RUN_DLL}")
     mscorlib = {f"lib/{NANO}/mscorlib.{e}": ctx.a.corelib / f"mscorlib.{e}" for e in ("dll", "pe", "pdbx")}
-    sdk.nupkg(ctx.feed, sdk.CORELIB_PKG, [sdk.dependencies([])], mscorlib)
+    # the stand-in CoreLibrary at the version the SDK references implicitly
+    sdk.nupkg(ctx.feed, sdk.CORELIB_PKG, [sdk.dependencies([])], mscorlib, sdk.CORELIB_VERSION)
     sdk.nupkg(ctx.feed, sdk.META_PKG, [sdk.dependencies([sdk.CORELIB_PKG])], {})
+    # empty stand-ins for the runtime packages a program's restore downloads (task 0024 step 3R): these checks set
+    # QClrInterpreterBuild and QClrMonoRuntime, but a property left unset still downloads its package
+    marker = ctx.work / "runtime-stand-in.txt"
+    marker.write_text("stand-in for a runtime package in tools/qclr_run_test.py's feed\n", encoding="utf-8")
+    for pid in (sdk.MONO_RUNTIME_PKG, sdk.NANOCLR_RUNTIME_PKG):
+        sdk.nupkg(ctx.feed, pid, [], {"stand-in.txt": marker}, ctx.version)
 
 
 def native_fixture(arch, name):

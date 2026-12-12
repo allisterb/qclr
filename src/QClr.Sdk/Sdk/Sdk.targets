@@ -13,6 +13,7 @@
          QClrNativeManifest       native_assemblies.json of the interpreter the program will run on.
          QClrSkipInterpreterCheck true skips the .pe compatibility check (for changing an assembly's natives).
          QClrAllowNetFrameworkPackages true keeps NU1701 a warning (see below).
+         QClrImplicitCoreLibrary  false: no implicit nanoFramework.CoreLibrary reference for netnano1.0 (see below).
 
        Running and deploying on a QNX target over SSH (task 0011; qclr-run, shipped in tools/QClr.Run):
          dotnet run [-f netnano1.0|net10.0|netrt1.0]   builds, deploys and runs on the target, streaming its output.
@@ -50,7 +51,14 @@
          QClrRunTool             qclr-run.dll (default: the SDK's).
 
        QClrGetDeployFiles returns the files to deploy, each with QClrRelativePath, TargetFramework and QClrRuntime
-       metadata; on a multi-targeted project it asks each framework's build. -->
+       metadata; on a multi-targeted project it asks each framework's build.
+
+       Outside this repository QClrInterpreterBuild, QClrDebugInterpreterBuild and QClrMonoRuntime default to the
+       QClr.Runtime.NanoClr.Qnx and QClr.Runtime.Mono.Qnx packages of the SDK's version, which a program's restore
+       downloads (task 0024 step 3R). -->
+
+  <!-- the SDK's own version, written by the pack (QClr.Sdk.csproj); absent inside the repository -->
+  <Import Project="QClr.Version.props" Condition="Exists('$(MSBuildThisFileDirectory)QClr.Version.props')" />
 
   <PropertyGroup>
     <_QClrRuntimeFromProject>$(QClrRuntime)</_QClrRuntimeFromProject>
@@ -95,6 +103,19 @@
     <QClrRunTool Condition="'$(QClrRunTool)' == ''">$(MSBuildThisFileDirectory)tools\QClr.Run\qclr-run.dll</QClrRunTool>
     <QClrInterpreterBuild Condition="'$(QClrInterpreterBuild)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)ext\nf-interpreter\build\posix-qnx-{arch}-ipc\</QClrInterpreterBuild>
     <QClrDebugInterpreterBuild Condition="'$(QClrDebugInterpreterBuild)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)ext\nf-interpreter\build\posix-qnx-{arch}-ipc-dbgon\</QClrDebugInterpreterBuild>
+    <!-- outside the repository (task 0024 step 3R): the runtime packages of the SDK's own version (_QClrSdkVersion,
+         from QClr.Version.props, which only a packed SDK has), which a program's restore downloads (PackageDownload
+         below). A property set in the project or a Directory.Build.props wins (a Directory.Build.targets comes too
+         late to stop the download). NuGetPackageRoot is known once restored. -->
+    <_QClrRuntimePackages Condition="'$(_QClrInRepo)' != 'true' and '$(_QClrSdkVersion)' != ''">true</_QClrRuntimePackages>
+    <_QClrNanoClrDownload Condition="'$(_QClrRuntimePackages)' == 'true' and ('$(QClrInterpreterBuild)' == '' or '$(QClrDebugInterpreterBuild)' == '')">true</_QClrNanoClrDownload>
+    <!-- QClrRunLocal runs on this PC: no Mono for QNX needed -->
+    <_QClrMonoDownload Condition="'$(_QClrRuntimePackages)' == 'true' and '$(QClrMonoRuntime)' == '' and '$(QClrRunLocal)' != 'true'">true</_QClrMonoDownload>
+    <_QClrNanoClrPackageDir Condition="'$(_QClrNanoClrDownload)' == 'true'">$([MSBuild]::NormalizeDirectory('$(NuGetPackageRoot)', 'qclr.runtime.nanoclr.qnx', '$(_QClrSdkVersion.ToLowerInvariant())'))</_QClrNanoClrPackageDir>
+    <_QClrMonoPackageDir Condition="'$(_QClrMonoDownload)' == 'true'">$([MSBuild]::NormalizeDirectory('$(NuGetPackageRoot)', 'qclr.runtime.mono.qnx', '$(_QClrSdkVersion.ToLowerInvariant())'))</_QClrMonoPackageDir>
+    <QClrInterpreterBuild Condition="'$(QClrInterpreterBuild)' == '' and '$(_QClrNanoClrDownload)' == 'true'">$([MSBuild]::NormalizeDirectory('$(_QClrNanoClrPackageDir)', 'nanoclr', '{arch}'))</QClrInterpreterBuild>
+    <QClrDebugInterpreterBuild Condition="'$(QClrDebugInterpreterBuild)' == '' and '$(_QClrNanoClrDownload)' == 'true'">$([MSBuild]::NormalizeDirectory('$(_QClrNanoClrPackageDir)', 'nanoclr-debug', '{arch}'))</QClrDebugInterpreterBuild>
+    <QClrMonoRuntime Condition="'$(QClrMonoRuntime)' == '' and '$(_QClrMonoDownload)' == 'true'">$([MSBuild]::NormalizeDirectory('$(_QClrMonoPackageDir)', 'mono', '{arch}'))</QClrMonoRuntime>
     <_QClrDotnet>$(DOTNET_HOST_PATH)</_QClrDotnet>
     <_QClrDotnet Condition="'$(_QClrDotnet)' == ''">dotnet</_QClrDotnet>
     <_QClrRunLocalHint Condition="'$(QClrRuntime)' == 'nanoclr'">, or run the net10.0 framework</_QClrRunLocalHint>
@@ -120,6 +141,9 @@
     <DefineConstants>$(DefineConstants);NANOFRAMEWORK_1_0</DefineConstants>
     <QClrMetadataProcessor Condition="'$(QClrMetadataProcessor)' == ''">$(MSBuildThisFileDirectory)tools\MetadataProcessor\nanoFramework.Tools.MetadataProcessor.dll</QClrMetadataProcessor>
     <QClrNativeManifest Condition="'$(QClrNativeManifest)' == ''">$(MSBuildThisFileDirectory)native_assemblies.json</QClrNativeManifest>
+    <!-- the CoreLibrary whose mscorlib.pe matches the shipped interpreter (nativeContractHash 0x272B0DC7, vetted
+         2026-12-11); a change needs the same vetting and check against native_assemblies.json -->
+    <_QClrCoreLibraryVersion>2.0.0-preview.125</_QClrCoreLibraryVersion>
   </PropertyGroup>
 
   <!-- Tier 0 (task 0017): compile against QClr.Rt, the system module, and nothing else. Set before Microsoft.NET.Sdk's
@@ -163,6 +187,35 @@
     <ProjectCapability Include="QClr" />
   </ItemGroup>
 
+  <!-- nanoCLR's mscorlib, as Microsoft.NET.Sdk adds its own implicit references: unless the project references
+       nanoFramework.CoreLibrary itself with an Include (any letter case; its version then wins) or sets
+       QClrImplicitCoreLibrary to false. An Update or a central PackageVersion doesn't change this one's version.
+       After Microsoft.NET.Sdk's targets, so references from Directory.Build.targets and CPM's GlobalPackageReference
+       count too. IsImplicitlyDefined marks it auto-referenced (NuGet won't update or remove it) and lets it carry a
+       Version under central package management. A direct reference, so a package needing a newer CoreLibrary is NU1605
+       (a downgrade): reference that version yourself. -->
+  <ItemGroup Condition="'$(QClrRuntime)' == 'nanoclr' and '$(QClrImplicitCoreLibrary)' != 'false'">
+    <!-- AnyHaveMetadataValue compares ignoring case on every OS (Exclude would follow the file system's case rules) -->
+    <PackageReference Include="nanoFramework.CoreLibrary" Version="$(_QClrCoreLibraryVersion)" IsImplicitlyDefined="true"
+                      Condition="'@(PackageReference->AnyHaveMetadataValue('Identity', 'nanoFramework.CoreLibrary'))' != 'true'" />
+  </ItemGroup>
+
+  <!-- a program's runtime, at the SDK's version (the defaults above point into it); libraries don't run -->
+  <ItemGroup Condition="'$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe'">
+    <PackageDownload Include="QClr.Runtime.NanoClr.Qnx" Version="[$(_QClrSdkVersion)]"
+                     Condition="'$(QClrRuntime)' == 'nanoclr' and '$(_QClrNanoClrDownload)' == 'true'" />
+    <PackageDownload Include="QClr.Runtime.Mono.Qnx" Version="[$(_QClrSdkVersion)]"
+                     Condition="'$(QClrRuntime)' == 'mono' and '$(_QClrMonoDownload)' == 'true'" />
+  </ItemGroup>
+
+  <!-- a defaulted runtime that isn't in the NuGet cache: the program wasn't restored (or was, into another cache) -->
+  <Target Name="_QClrCheckRuntimePackage" Condition="'$(TargetFramework)' != ''">
+    <Error Condition="'$(QClrRuntime)' == 'nanoclr' and '$(_QClrNanoClrDownload)' == 'true' and !Exists('$(_QClrNanoClrPackageDir)')" Code="QCLR1042"
+           Text="QClr.Runtime.NanoClr.Qnx $(_QClrSdkVersion) isn't at '$(_QClrNanoClrPackageDir)': run dotnet restore, or set QClrInterpreterBuild and QClrDebugInterpreterBuild." />
+    <Error Condition="'$(QClrRuntime)' == 'mono' and '$(_QClrMonoDownload)' == 'true' and !Exists('$(_QClrMonoPackageDir)')" Code="QCLR1042"
+           Text="QClr.Runtime.Mono.Qnx $(_QClrSdkVersion) isn't at '$(_QClrMonoPackageDir)': run dotnet restore, or set QClrMonoRuntime." />
+  </Target>
+
   <!-- an initial target: a wrong runtime would otherwise fail earlier with MSBuild's own MSB3644 -->
   <Target Name="QClrCheckRuntime" Condition="'$(TargetFramework)' != ''">
     <Error Condition="'$(_QClrFrameworkRuntime)' == ''" Code="QCLR1000"
@@ -198,7 +251,7 @@
   <!-- dotnet run: after the build, qclr-run deploys and runs the program on the QNX target. Its arguments go in a
        response file (one per line, written by a task, so MSBuild never splits a value on ';' or escapes it); the
        program's own arguments follow the double-dash separator at the end of RunArguments. -->
-  <Target Name="QClrComputeRunArguments" AfterTargets="ComputeRunArguments" DependsOnTargets="QClrGetDeployFiles"
+  <Target Name="QClrComputeRunArguments" AfterTargets="ComputeRunArguments" DependsOnTargets="_QClrCheckRuntimePackage;QClrGetDeployFiles"
           Condition="'$(TargetFramework)' != '' and ('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe') and '$(QClrRunLocal)' != 'true'">
     <Error Condition="!Exists('$(QClrRunTool)')" Code="QCLR1047"
            Text="qclr-run not found at '$(QClrRunTool)'. Set QClrRunTool to qclr-run.dll (src/QClr.Run's build output inside the QCLR repository)." />
@@ -249,7 +302,7 @@
              Properties="TargetFramework=%(_QClrDeployFramework.Identity)" />
   </Target>
 
-  <Target Name="_QClrDeployOne" Condition="'$(TargetFramework)' != ''" DependsOnTargets="Build;QClrGetDeployFiles">
+  <Target Name="_QClrDeployOne" Condition="'$(TargetFramework)' != ''" DependsOnTargets="_QClrCheckRuntimePackage;Build;QClrGetDeployFiles">
     <Error Condition="!Exists('$(QClrRunTool)')" Code="QCLR1047"
            Text="qclr-run not found at '$(QClrRunTool)'. Set QClrRunTool to qclr-run.dll (src/QClr.Run's build output inside the QCLR repository)." />
     <PropertyGroup>

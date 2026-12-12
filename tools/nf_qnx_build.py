@@ -16,6 +16,12 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 SRC = REPO / "ext" / "nf-interpreter" / "targets" / "posix"
+# the options (all ON, with --config Release) of the nanoCLR build QCLR ships, as build/posix-qnx-<arch>-ipc has them;
+# the packers (tools/qclr_sdk_pack.py, the runtime packages) import this list, so the SDK's native_assemblies.json and
+# the shipped interpreter come from one set
+SHIP_OPTIONS = ("NANO_POSIX_ALLOC_FIT_HINTS", "NANO_POSIX_DEADLINE_QUANTUM", "NANO_POSIX_ENABLE_SMOKE",
+                "NANO_POSIX_GC_HOST_MARK_STACK", "NANO_POSIX_GC_INCREMENTAL", "NANO_POSIX_GC_NOGC_REGION",
+                "NANO_POSIX_QNX_IPC", "NANO_POSIX_QNX_TIMER")
 
 
 def qnx_env(sdp):

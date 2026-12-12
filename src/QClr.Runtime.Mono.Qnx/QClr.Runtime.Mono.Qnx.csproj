@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Packs QClr.Runtime.Mono.Qnx (task 0024 step 3R): the Mono runtime QClr.Sdk deploys for net10.0 programs, a
+       runtime-only stage per architecture under mono/<arch>/ (mono-sgen, lib/ with CoreLib, the class libraries and the
+       QNX-built native shims, and the .qclr-mono-runtime marker qclr-run requires). Versioned and packed with QClr.Sdk
+       by tools/qclr_runtime_pack.py, which builds and stages the files and passes QClrRuntimeStage; the project builds
+       no code of its own. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <!-- the .qclr-mono-runtime markers: NuGet leaves out dot files by default -->
+    <NoDefaultExcludes>true</NoDefaultExcludes>
+    <PackageId>QClr.Runtime.Mono.Qnx</PackageId>
+    <Description>The Mono runtime for QNX 8 (x86_64 and aarch64) that QClr.Sdk deploys for net10.0 programs. Not referenced directly: QClr.Sdk downloads it.</Description>
+    <PackageTags>QCLR;QNX;Mono</PackageTags>
+    <Authors>Allister Beharry</Authors>
+    <Copyright>Copyright (c) Allister Beharry</Copyright>
+    <PackageProjectUrl>https://github.com/allisterb/qclr</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/allisterb/qclr</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <!-- dotnet/runtime (Mono, the class libraries and the native shims) is MIT; THIRD-PARTY-NOTICES.TXT covers what it
+         contains (zlib-ng and Brotli in the compression library among them), as in Microsoft's own runtime packs -->
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <!-- no lib/: nothing here is a reference (NU5128, NU5100) -->
+    <NoWarn>$(NoWarn);NU5128;NU5100</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="NOTICE.md;README.md" Pack="true" PackagePath="" />
+    <None Include="..\QClr.VSCode\images\icon.png" Pack="true" PackagePath="" />
+    <None Include="..\..\ext\runtime\LICENSE.TXT;..\..\ext\runtime\THIRD-PARTY-NOTICES.TXT" Pack="true" PackagePath="" />
+    <None Include="$(QClrRuntimeStage)**" Pack="true" PackagePath="mono\" Condition="'$(QClrRuntimeStage)' != ''" />
+  </ItemGroup>
+
+  <Target Name="QClrCheckRuntimeStage" BeforeTargets="GenerateNuspec">
+    <Error Condition="'$(QClrRuntimeStage)' == '' or !Exists('$(QClrRuntimeStage)x86_64\mono-sgen') or !Exists('$(QClrRuntimeStage)aarch64\mono-sgen')"
+           Text="QClrRuntimeStage must name a folder with x86_64\ and aarch64\ Mono stages: pack with tools/qclr_runtime_pack.py." />
+  </Target>
+
+</Project>

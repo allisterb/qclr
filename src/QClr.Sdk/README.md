@@ -1,0 +1,67 @@
+# QClr.Sdk
+
+This is the MSBuild project SDK for [QCLR](https://github.com/allisterb/qclr): .NET for [QNX 8](https://qnx.software/en/software/products-and-solutions/qnx-software-development-platform).
+.NET code for QNX targets is built with the .NET 10 SDK and custom runtimes and deployed and run over SSH by `dotnet run`.
+
+This is a **preview**: QCLR is new, and has been tested on a QEMU x86_64 guest and a Raspberry Pi 4.
+
+## Tiers
+
+QCLR has multiple tiers for .NET execution. The .NET project's target framework picks how the program is compiled and runs on QNX:
+
+| Framework | Runtime |
+|---|---|
+| `net10.0` | Mono: .NET 10's runtime, class libraries and NuGet packages. |
+| `netnano1.0` | nanoCLR: a small .NET CLR and runtime library with an incremental garbage collector, for latency-sensitive applications. |
+| `netrt1.0` | NativeAOT: a native executable with no garbage collector and minimal runtime, for realtime application requirements. |
+
+## Usage
+
+```xml
+<Project Sdk="QClr.Sdk/0.1.0-preview">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+```
+
+A `net10.0` project uses the standard .NET reference assemblies. A `netnano1.0` project uses nanoFramework's class library, `nanoFramework.CoreLibrary`, which is referenced implicitly.
+`netrt1.0` has only a minimal runtime library available.
+
+## Building and running
+
+- `dotnet build` builds the program: an IL assembly for `net10.0` and `netnano1.0`, which runs on either `x86_64` or `aarch64`, and for `netrt1.0` a QNX
+  executable for each of `x86_64` and `aarch64`;
+- `dotnet run` deploys to the default target and runs the program there, streaming its output. Restoring a program
+  downloads its QNX runtime from nuget.org (`QClr.Runtime.Mono.Qnx` or `QClr.Runtime.NanoClr.Qnx`, at this SDK's
+  version), and the first run uploads it to the target: about 55 MB for Mono, 1 MB for nanoCLR;
+- `dotnet build -t:QClrDeploy` deploys without running.
+
+Targets are added with `qclr-run`, which this package carries (`dotnet nuget locals global-packages -l` prints the
+cache's folder):
+
+```
+dotnet exec "<global-packages>/qclr.sdk/0.1.0-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --user root --identity ~/.ssh/id_ed25519
+```
+
+The first time, it stops with the target's host key fingerprint: check it against the target's console, then run the
+command again with `--host-key SHA256:…` added.
+
+The [QCLR Toolkit](https://marketplace.visualstudio.com/items?itemName=AllisterBeharry.qclr-toolkit) for VS Code adds
+targets from the command palette, and debugs Mono and nanoCLR programs with F5 (Tier 0 through QNX's
+[QNX Toolkit](https://marketplace.visualstudio.com/items?itemName=qnx.qnx-vscode), which it hands the session to).
+
+## Requirements
+
+- The .NET 10 SDK, on Windows or Linux (x64).
+- A QNX 8 target reachable over SSH with a key, with `sshd` allowing TCP forwarding for debugging.
+- For `System.Security.Cryptography` on Mono: the target needs OpenSSL 3's `libcrypto.so.3` and `libssl.so.3` (many images
+  lack `libssl.so.3`).
+- For `netrt1.0` only: a licensed QNX SDP 8.0 (set `QClrQnxSdp`, or `QNX_HOST` and `QNX_TARGET`). Restoring a
+  `netrt1.0` program downloads Microsoft's ILCompiler package for the build host.
+
+## Licence
+
+MIT. `NOTICE.md` in the package lists the third-party components it carries and their licences. QNX is a trademark of
+BlackBerry Limited; QCLR is not affiliated with or endorsed by BlackBerry or QNX.

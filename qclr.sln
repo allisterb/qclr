@@ -12,6 +12,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Docs", "Docs", "{92FC68E7-2
 		.gitignore = .gitignore
 		CLAUDE.md = CLAUDE.md
 		ext\runtime\README.md = ext\runtime\README.md
+		src\QClr.VSCode\README.md = src\QClr.VSCode\README.md
+		src\QClr.Sdk\README.md = src\QClr.Sdk\README.md
 	EndProjectSection
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Agent", "Agent", "{8CF9F239-27DE-4688-9A42-FEE31C65B443}"

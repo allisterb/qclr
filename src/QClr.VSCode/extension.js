@@ -203,6 +203,7 @@ function sdpEnvironment() {
         if (typeof sdp === 'string' && sdp.trim() && sdp.trim() !== 'use_env') {
             const host = path.join(sdp.trim(), 'host', process.platform === 'win32' ? 'win64' : 'linux', 'x86_64');
             if (fs.existsSync(host)) return { QNX_HOST: host, QNX_TARGET: path.join(sdp.trim(), 'target', 'qnx') };
+            output?.appendLine(`qnx.sdpPath has no ${host} (an SDP for another host?): using QNX_HOST/QNX_TARGET instead`);
         }
         return process.env.QNX_HOST && process.env.QNX_TARGET
             ? { QNX_HOST: process.env.QNX_HOST, QNX_TARGET: process.env.QNX_TARGET } : {};
@@ -476,12 +477,19 @@ function activate(context) {
     output = vscode.window.createOutputChannel('QCLR');
     context.subscriptions.push(
         output,
-        // F5 without VS Code's debugger picker (which lists the C# extension's debugger first): the provider above
-        // fills in the project, or hands a netrt1.0 one to the QNX Toolkit
+        // F5 without VS Code's debugger picker (which lists the C# extension's debugger first): the folder's qclr launch
+        // configurations if it has any, else one the provider above fills in (or hands to the QNX Toolkit for netrt1.0)
         vscode.commands.registerCommand('qclr.debugOnQnx', async () => {
             const editor = vscode.window.activeTextEditor;
             const folder = (editor && vscode.workspace.getWorkspaceFolder(editor.document.uri)) ?? vscode.workspace.workspaceFolders?.[0];
-            await vscode.debug.startDebugging(folder, { type: TYPE, request: 'launch', name: 'QCLR: debug on QNX' });
+            // the folder's own launch.json only: startDebugging(folder, name) finds no user or .code-workspace one
+            const launches = ((folder && vscode.workspace.getConfiguration('launch', folder.uri).inspect('configurations')?.workspaceFolderValue) ?? [])
+                .filter(c => c && c.type === TYPE && c.request === 'launch' && typeof c.name === 'string');
+            const name = launches.length > 1
+                ? (await vscode.window.showQuickPick(launches.map(c => c.name), { placeHolder: 'QCLR: debug which launch configuration?' }))
+                : launches[0]?.name;
+            if (launches.length > 1 && !name) return;
+            await vscode.debug.startDebugging(folder, name ?? { type: TYPE, request: 'launch', name: 'QCLR: debug on QNX' });
         }),
         vscode.commands.registerCommand('qclr.addTarget', addTarget),
         vscode.commands.registerCommand('qclr.setDefaultTarget', setDefaultTarget),

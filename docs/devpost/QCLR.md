@@ -14,9 +14,11 @@ The QCLR runtimes provide multiple tiers of .NET support with different garbage 
 **QCLR Tier 0** compiles single-threaded C# code to native `aarch64` or `x86_64` code without a managed runtime and dynamic memory allocation. AOT compilation to native code does not inherently break C#’s memory safety as native code emitted by ILCompiler still enforces array bounds checks, type checks, null checks, and `ref`-safety escape and scoped lifetime rules. What can compromise memory safety is crossing the FFI/hardware boundary and calling native QNX C API functions like `usbd_alloc`, which return raw memory pointers with manual lifetimes and concurrent hardware mutations. No language that targets QNX including [Ferrocene Rust](https://ferrocene.dev/) can fully solve this at a language level. QCLR use static analysis via Roslyn Analyzers and runtime safeguards to mitigate these memory safety issues and uses several techniques from the [Ferrocene Safety Manual](https://public-docs.ferrocene.dev/main/safety-manual/rustc/unsafety.html)
 
 
-QCLR Tier 1 is a port of the [nanoCLR .NET runtime](https://github.com/nanoframework/nf-interpreter) to QNX together with an incremental garbage collector based on the Perc and JamaicaVM JVM runtimes. `netnano1.0` supports a subset of the standard .NET runtime library and is designed for .NET processes that require more comple runtime library support like .NET generic collections but need better latency guarantees trhan standard .NET runtime gives
+**QCLR Tier 1** is a port of the [nanoCLR .NET runtime](https://github.com/nanoframework/nf-interpreter) to QNX together with an incremental garbage collector based on the Perc and JamaicaVM JVM runtimes. `netnano1.0` supports a subset of the standard .NET runtime library and is designed for .NET processes that require more comple runtime library support like .NET generic collections but need better latency guarantees trhan standard .NET runtime gives
 
-**QCLR Tier 2** supports managed code and NuGet packages that target the full .NET 10 framework on QNX. This tiered support allows .NET developers to write and port code that takes optimal advantage of QNX's unique architecture and features, and supports hybrid architectures for embedded solutions where standard priority .NET processes can run tasks like computer vision or voice recognition or data management, and communicate with higher-priority realtime processes written in C# or C++. Development teams can reuse their existing .NET knowledge and skills and code and reduce the time and engineering effort required for developing realtime QNX applications. 
+**QCLR Tier 2** supports managed code and NuGet packages that target the full .NET 10 framework on QNX. This allows QNX develop 
+
+This tiered support allows .NET developers to write and port code that takes optimal advantage of QNX's unique architecture and features, and supports hybrid architectures for embedded solutions where standard priority .NET processes can run tasks like computer vision or voice recognition or data management, and communicate with higher-priority realtime processes written in C# or C++. Development teams can reuse their existing .NET knowledge and skills and code and reduce the time and engineering effort required for developing realtime QNX solutions. 
 
 The QCLR development tools allow developers to easily target QNX from their existing IDEs like Visual Studio and Visual Studio Code and JetBrains Rider, while re-using their existing .NET IDE knowledge and projects and code and package dependencies. Developers work with standard .csproj projects using a custom MSBuild SDK with all usual IDE features and conveniences, and can build for QNX targets and deploy over a network right from their IDE without installing any custom extensions. The dedicated QCLR extensions also allow developers to debug .NET applications on a QNX device from Visual Studio on Windows or Visual Studio Code on its supported platforms. For Tier 0 code the SDK also includes a dedicated Roslyn Analyzer that only allows the subset of C# supported for native compilation and shows IDE errors when a developer writes C# that dynamically allocates memory or is otherwise not supported for native compilation, so errors surface at design time rather than at compile time
 
@@ -25,7 +27,7 @@ Using QCLR teams can:
 * **Rely on a high-level language that also supports performance-intensive and realtime tasks** Unlike Python, QCLR C# code is statically-typed and supports high-performance features like multithreading, async execution, and JIT compilation using its standard runtime, and can also run on a specially tuned lightweight runtime and garbage collector for better latency sensitivity, and also using AOT compilation to native code with a minimal runtime for realtime application requirements.
 
 (Rewrite, from: https://www.aicas.com/products/jamaicavm/#)
-* **Reuse existing .NET skills and knowledge for QNX embedded development**. Develop QNX apps on one of the world's top ecosystems of developers, libraries, tools, and APIs. Reduce training and hiring effort for embedded development and increase the value of existing software assets.
+* **Reuse existing .NET skills and knowledge for QNX embedded development**. Develop QNX apps on one of the world's top ecosystems of developers, libraries, tools, and APIs. Reduce training and hiring effort for embedded development and increase the value of existing knowledge and code and libraries.
 * **Reduce software defects and engineering effort** Use a statically-typed, memory-safe language to eliminate large classes of manual memory-management and dynamic typing errors. Spend less engineering time on type mismatches, memory management and corruption, and related debugging and reduce the cost and risk of software defects.
 * **Cut embedded development time** Reuse .NET skills, applications, libraries, and standardized APIs instead of building and maintaining separate software stacks. Reduce development efforts, shorten time-to-market, and make existing engineering expertise immediately productive on QNX targets.
 
@@ -41,7 +43,7 @@ Framework moniker: `netrt1.0`
 
 `netrt1.0` is designed for realtime deterministic QNX processes. C# code is compiled to native `aarch64` or `x86_64` code by Microsoft's [ILCompiler](https://www.nuget.org/packages/Microsoft.DotNet.ILCompiler/10.0.15#readme-body-tab) compiler. No dynamic memory allocation and only a minimal runtime is supported for `netrt10` applications consisting of C# language support and bindings to QNX native libraries for operations like message passing and access to libraries.
 
-There are many C# features that implicitly require dynamic memory allocation like type boxing and casting and throwing exceptions. Microsoft's ILCompiler package throws an error when it encounters the IL code for these features but these errors only surface at build
+There are many C# features that implicitly require dynamic memory allocation like type casting and boxing and throwing exceptions. Microsoft's ILCompiler package throws an error when it encounters the IL code for these features but these errors only surface at build
 
 
 ### Tier 1
@@ -54,7 +56,13 @@ Framework moniker: `net10.0`
 
 `net10.0` is a port of the Mono runtime and standard library for QNX. This tier supports all managed .NET code and NuGet packages that do not depend on native dependencies. Packages like Microsoft's ONNX Runtime that have native dependencies can be supported via special builds that include the QNX ports of the native library dependencies from apk/
 
-## .NET Development Environment
-.NET code for all QCLR tiers using a custom MSBuild SDK
+### .NET Development Environment
 
-can be debugged by the QCLR Visual Studio and Visua
+#### .NET Project SDK
+QClr.Sdk is a custom [MSBuild project SDK](https://learn.microsoft.com/en-us/visualstudio/msbuild/how-to-use-project-sdk?view=visualstudio) that allows .NET developers to develop for QNX and deploy their projects to remote targets without having to install any additional libraries or tools. When a .NET developer sets their project's SDK to `QClr.Sdk`, MSBuild automatically downloads all the required packages and tools without any further steps required by the developer. Building the project will automatically use the QCLR runtime library packages, and for Tier 0 projects the AOT compiler library packages and the QNX SDP tools from the `QNX_HOST` env var location. If the developer add a `targets.json` file to their project directory then they can also invoke the MSBuild deploy and run tasks from their IDE or command-line to deploy their code over SSH, run it and view the console output from their IDE or command-line.
+
+
+#### .NET Debugging
+.NET code for all QCLR tiers can be debugged by the QCLR Visual Studio and Visual Studio Code extensions. Each tier uses a different library:
+
+

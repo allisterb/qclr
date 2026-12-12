@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Packs QClr.Runtime.NanoClr.Qnx (task 0024 step 3R): the nanoCLR interpreter QClr.Sdk deploys for netnano1.0
+       programs, per architecture under nanoclr/<arch>/ (bin/nanoFramework.nanoCLR.test, lib/nanoFramework.nanoCLR.so and
+       native_assemblies.json), and its build with the debugger under nanoclr-debug/<arch>/. Versioned and packed with
+       QClr.Sdk by tools/qclr_runtime_pack.py, which builds and stages the files and passes QClrRuntimeStage; the project
+       builds no code of its own. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <PackageId>QClr.Runtime.NanoClr.Qnx</PackageId>
+    <Description>The nanoCLR interpreter for QNX 8 (x86_64 and aarch64) that QClr.Sdk deploys for netnano1.0 programs, with its debugger build. Not referenced directly: QClr.Sdk downloads it.</Description>
+    <PackageTags>QCLR;QNX;nanoFramework</PackageTags>
+    <Authors>Allister Beharry</Authors>
+    <Copyright>Copyright (c) Allister Beharry</Copyright>
+    <PackageProjectUrl>https://github.com/allisterb/qclr</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/allisterb/qclr</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <!-- no lib/: nothing here is a reference (NU5128, NU5100) -->
+    <NoWarn>$(NoWarn);NU5128;NU5100</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="NOTICE.md;README.md" Pack="true" PackagePath="" />
+    <None Include="..\QClr.VSCode\images\icon.png" Pack="true" PackagePath="" />
+    <None Include="..\..\ext\nf-interpreter\LICENSE.md" Pack="true" PackagePath="nf-interpreter-LICENSE.md" />
+    <None Include="$(QClrRuntimeStage)**" Pack="true" PackagePath="" Condition="'$(QClrRuntimeStage)' != ''" />
+  </ItemGroup>
+
+  <Target Name="QClrCheckRuntimeStage" BeforeTargets="GenerateNuspec">
+    <Error Condition="'$(QClrRuntimeStage)' == '' or !Exists('$(QClrRuntimeStage)nanoclr\x86_64\native_assemblies.json') or !Exists('$(QClrRuntimeStage)nanoclr-debug\aarch64\native_assemblies.json')"
+           Text="QClrRuntimeStage must name a folder with nanoclr\ and nanoclr-debug\ builds: pack with tools/qclr_runtime_pack.py." />
+  </Target>
+
+</Project>

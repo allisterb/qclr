@@ -16,6 +16,12 @@
        Build MetadataProcessor and configure the interpreter build first: the pack copies their output. qclr-run is
        published from src/QClr.Run (Release) as part of the pack.
 
+       Outside the repository the packed SDK downloads QClr.Runtime.Mono.Qnx and QClr.Runtime.NanoClr.Qnx at its own
+       version (Sdk/QClr.Version.props), so a pack at any other version (a -dev one) needs runtime packages packed at
+       that version too (tools/qclr_runtime_pack.py), or programs that set QClrMonoRuntime, or QClrInterpreterBuild and
+       QClrDebugInterpreterBuild:
+       their restore fails with NU1101 otherwise.
+
        The manifest is the interpreter build QCLR ships: a Release posix build with NANO_POSIX_QNX_IPC and
        NANO_POSIX_GC_NOGC_REGION (QClr.Qnx and QClr.Device). The pack refuses a manifest without them. A project
        running on another build sets QClrNativeManifest. -->
@@ -28,6 +34,15 @@
     <PackageType>MSBuildSdk</PackageType>
     <Description>MSBuild project SDK for QCLR: C# programs for QNX on nanoCLR (netnano1.0) and Mono (net10.0), and Tier 0 native executables (netrt1.0).</Description>
     <PackageTags>QCLR;QNX;nanoFramework;MSBuildSdk</PackageTags>
+    <!-- task 0024 step 3: nuget.org metadata; the SDK's built-in Source Link fills RepositoryCommit from git -->
+    <Authors>Allister Beharry</Authors>
+    <Copyright>Copyright (c) 2026,2027 Allister Beharry</Copyright>
+    <PackageProjectUrl>https://github.com/allisterb/qclr</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/allisterb/qclr</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
     <!-- QClr.Sdk is MIT; mustache-sharp, which MetadataProcessor uses, is the Unlicense (NOTICE.md) -->
     <PackageLicenseExpression>MIT AND Unlicense</PackageLicenseExpression>
     <!-- no lib/ folder: an MSBuild SDK package has none (NU5128), and the DLLs under Sdk/tools are tools the SDK runs,
@@ -42,9 +57,12 @@
 
   <ItemGroup>
     <None Include="Sdk\**" Pack="true" PackagePath="Sdk\" />
-    <None Include="NOTICE.md" Pack="true" PackagePath="" />
-    <!-- not the Windows apphost (.exe): the SDK runs the .dll with dotnet -->
-    <None Include="$(QClrMetadataProcessorDir)**" Exclude="$(QClrMetadataProcessorDir)**\*.pdb;$(QClrMetadataProcessorDir)**\*.exe"
+    <None Include="NOTICE.md;README.md" Pack="true" PackagePath="" />
+    <!-- the VS Code extension's icon (D7) -->
+    <None Include="..\QClr.VSCode\images\icon.png" Pack="true" PackagePath="" />
+    <!-- not the Windows apphost (.exe): the SDK runs the .dll with dotnet; nor the referenced Core project's deps.json,
+         which a build with -o (tools/qclr_sdk_pack.py) copies and nothing reads -->
+    <None Include="$(QClrMetadataProcessorDir)**" Exclude="$(QClrMetadataProcessorDir)**\*.pdb;$(QClrMetadataProcessorDir)**\*.exe;$(QClrMetadataProcessorDir)nanoFramework.Tools.MetadataProcessor.Core.deps.json"
           Pack="true" PackagePath="Sdk\tools\MetadataProcessor\" />
     <None Include="$(_QClrManifestBuild)native_assemblies.json" Pack="true" PackagePath="Sdk\" />
   </ItemGroup>
@@ -60,6 +78,19 @@
       <_QClrUtc>$([System.DateTime]::UtcNow.ToString('o'))</_QClrUtc>
       <PackageVersion>$(PackageVersion)-dev.$(_QClrUtc.Substring(0, 19).Replace('-', '').Replace(':', '').Replace('T', ''))</PackageVersion>
     </PropertyGroup>
+  </Target>
+
+  <!-- Sdk/QClr.Version.props: the package's own version, after QClrDevVersion, for the runtime packages the SDK
+       downloads at that version (task 0024 step 3R) -->
+  <Target Name="QClrVersionProps" BeforeTargets="_GetPackageFiles" DependsOnTargets="QClrDevVersion">
+    <PropertyGroup>
+      <_QClrVersionProps>$([System.IO.Path]::GetFullPath('$(BaseIntermediateOutputPath)QClr.Version.props'))</_QClrVersionProps>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_QClrVersionProps)" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="&lt;Project&gt;;  &lt;PropertyGroup&gt;;    &lt;_QClrSdkVersion&gt;$(PackageVersion)&lt;/_QClrSdkVersion&gt;;  &lt;/PropertyGroup&gt;;&lt;/Project&gt;" />
+    <ItemGroup>
+      <None Include="$(_QClrVersionProps)" Pack="true" PackagePath="Sdk\" />
+    </ItemGroup>
   </Target>
 
   <!-- qclr-run: published framework-dependent (run with dotnet, no apphost) and packed under Sdk/tools/QClr.Run. A

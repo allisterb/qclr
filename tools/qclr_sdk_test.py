@@ -10,8 +10,8 @@ Usage: python -I tools/qclr_sdk_test.py [--corelib DIR] [--mdp DIR] [--interpret
   --work               scratch folder outside the repository; emptied first (only if this tool created it)
 
 Setup, all in --work and from a local feed only (nuget.config clears every source; nothing comes from nuget.org):
-packs QClr.Sdk at a unique version (0.1.0-test.<timestamp>), so no cached SDK is used; packs a CoreLibrary-like
-package (lib/netnano1.0/mscorlib.*), a meta package depending on it for netnano1.0, a "net472 too" variant shaped
+packs QClr.Sdk at a unique version (0.1.0-test.<timestamp>), so no cached SDK is used; packs a stand-in
+nanoFramework.CoreLibrary at the version the SDK references implicitly (lib/netnano1.0/mscorlib.*), a meta package depending on it for netnano1.0, a "net472 too" variant shaped
 like nanoFramework.CoreLibrary, a package whose lib/netnano1.0 has a .dll and no .pe, and a net10.0 package with
 portable, runtimes/unix/lib and runtimes/win/lib variants of one assembly (dotnet pack of a nuspec); pins the SDK in
 global.json (fixtures say Sdk="QClr.Sdk"); builds a baseline nfdebug.pe from tests/nfdebug/DebugTarget.cs the way
@@ -38,6 +38,16 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
   symbols          NETNANOFRAMEWORK and NANOFRAMEWORK_1_0 defined for netnano1.0 only; NETRT, NETRT1_0 and QCLR_TIER0
                    for neither netnano1.0 nor net10.0
   capability       ProjectCapability QClr for both frameworks
+  corelib-implicit a netnano1.0 Exe with no packages builds (mscorlib.pe beside it) on the SDK's implicit
+                   nanoFramework.CoreLibrary (the Sdk.targets version, IsImplicitlyDefined); a project's own reference
+                   replaces it (built; in other letter case, evaluated only), as does one in a Directory.Build.targets
+                   (built without warnings: no NETSDK1023), QClrImplicitCoreLibrary=false drops it, and net10.0 never
+                   has it
+  runtime-packages a program's restore downloads the runtime package of the SDK's version (stand-ins in the feed):
+                   QClr.Runtime.NanoClr.Qnx for netnano1.0 and QClr.Runtime.Mono.Qnx for net10.0, and QClrInterpreterBuild,
+                   QClrDebugInterpreterBuild and QClrMonoRuntime point into them; a library downloads nothing, nor a
+                   program that sets QClrMonoRuntime (which is kept); with the package folder gone, ComputeRunArguments
+                   is QCLR1042 asking for dotnet restore
   errors.*         builds that must fail with exactly one error code: QCLR1000 (net472), QCLR1001 (QClrRuntime=mono in
                    a two-framework project), NU1701 (the net472-too package unconditional), QCLR1010 (missing
                    QClrMetadataProcessor), QCLR1011 (a QClrMetadataProcessor that isn't MDP), QCLR1012 (a package
@@ -244,9 +254,14 @@ RUN_IN_PACKAGE = "Sdk/tools/QClr.Run/"
 MARKER_FILE = ".qclr-sdktest"  # --work is emptied only when it holds this (or is empty)
 NANO, NET, RT = "netnano1.0", "net10.0", "netrt1.0"  # RT: Tier 0 (task 0017)
 PKG_VERSION = "0.0.1"
-CORELIB_PKG, META_PKG, NET472_PKG, NOPE_PKG = ("QClr.Test.CoreLibrary", "QClr.Test.Meta", "QClr.Test.CoreLibraryNet472",
-                                              "QClr.Test.NoPe")
+# the CoreLibrary stand-in has the real id at the version the SDK references implicitly, so fixtures get it as users
+# do (from the isolated --work/packages, never the user's cache)
+CORELIB_PKG, META_PKG, NET472_PKG, NOPE_PKG = ("nanoFramework.CoreLibrary", "QClr.Test.Meta",
+                                              "QClr.Test.CoreLibraryNet472", "QClr.Test.NoPe")
+CORELIB_VERSION = re.search(r"<_QClrCoreLibraryVersion>([^<]+)</",
+                            (REPO / "src" / "QClr.Sdk" / "Sdk" / "Sdk.targets").read_text(encoding="utf-8"))[1]
 NOPE_ASSEMBLY = "QClr.SdkTest.NoPe"
+MONO_RUNTIME_PKG, NANOCLR_RUNTIME_PKG = "QClr.Runtime.Mono.Qnx", "QClr.Runtime.NanoClr.Qnx"
 UNIX_PKG, UNIX_ASSEMBLY = "QClr.Test.UnixAsset", "UnixAsset"
 # the package's three UnixAsset.dll variants: the classlib's bytes plus a suffix, so each is recognisable
 UNIX_SUFFIX = {"lib": b"", "unix": b"QCLR-UNIX-ASSET", "win": b"QCLR-WIN-ASSET"}
@@ -282,7 +297,7 @@ ILC_PACKAGE, ILC_VERSION = f"runtime.{HOST_RID}.microsoft.dotnet.ilcompiler", "1
 # checks of Visual Studio's Tier 0 debugging (qclr-gdb, MIEngine: task 0019), which is Windows only
 WINDOWS_ONLY_CHECKS = {"tier0-gdb-options", "tier0-gdb-options-release", "tier0-gdb-clean-refused"}  # checked below
 DEFAULT_SDP = Path("D:/qnx800")
-EXPECTED = 100  #3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, 23 errors.*, deployfiles-mono-set,
+EXPECTED = 102  #3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, corelib-implicit, runtime-packages, 23 errors.*, deployfiles-mono-set,
 #                deployfiles-mono-references, 4 run-arguments, deploy-unicode, clean-response-files, 5 native-*,
 #                3 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean, 45 tier0-* (tier0-pack + the 44 in TIER0_CHECKS)
 
@@ -653,18 +668,18 @@ def pack_sdk(ctx):
     return path
 
 
-def nupkg(feed, pid, metadata_extra, files):
+def nupkg(feed, pid, metadata_extra, files, version=PKG_VERSION):
     """A .nupkg with a generated nuspec; files maps package paths to local files."""
     package = ET.Element("package", xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd")
     metadata = ET.SubElement(package, "metadata")
-    for k, v in (("id", pid), ("version", PKG_VERSION), ("authors", "qclr-sdktest"),
+    for k, v in (("id", pid), ("version", version), ("authors", "qclr-sdktest"),
                  ("description", "QCLR SDK test package")):
         ET.SubElement(metadata, k).text = v
     metadata.extend(metadata_extra)
     types = ET.Element("Types", xmlns="http://schemas.openxmlformats.org/package/2006/content-types")
     for ext in ("nuspec", "dll", "pe", "pdbx"):
         ET.SubElement(types, "Default", Extension=ext, ContentType="application/octet")
-    with zipfile.ZipFile(feed / f"{pid}.{PKG_VERSION}.nupkg", "w", zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(feed / f"{pid}.{version}.nupkg", "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(f"{pid}.nuspec", xml(package))
         z.writestr("[Content_Types].xml", xml(types))
         for name, path in files.items():
@@ -675,16 +690,23 @@ def dependencies(group_deps):
     deps = ET.Element("dependencies")
     group = ET.SubElement(deps, "group", targetFramework=NANO)
     for pid in group_deps:
-        ET.SubElement(group, "dependency", id=pid, version=PKG_VERSION)
+        ET.SubElement(group, "dependency", id=pid, version=CORELIB_VERSION if pid == CORELIB_PKG else PKG_VERSION)
     return deps
 
 
 def pack_test_packages(ctx):
     mscorlib = {f"lib/{NANO}/mscorlib.{ext}": ctx.a.corelib / f"mscorlib.{ext}" for ext in ("dll", "pe", "pdbx")}
-    nupkg(ctx.feed, CORELIB_PKG, [dependencies([])], mscorlib)
+    nupkg(ctx.feed, CORELIB_PKG, [dependencies([])], mscorlib, CORELIB_VERSION)
     nupkg(ctx.feed, META_PKG, [dependencies([CORELIB_PKG])], {})
     # as nanoFramework.CoreLibrary ships (ext/CoreLibrary/nanoFramework.CoreLibrary.nuspec): lib/netnano1.0 and lib/net472
     nupkg(ctx.feed, NET472_PKG, [], {**mscorlib, **{k.replace(NANO, "net472"): v for k, v in mscorlib.items()}})
+    # stand-ins for the runtime packages a packed SDK downloads for programs at its own version (task 0024 step 3R):
+    # restore needs them, and nothing here runs them
+    manifest = ctx.a.interpreter_build / "native_assemblies.json"
+    nupkg(ctx.feed, MONO_RUNTIME_PKG, [], {f"mono/{a}/.qclr-mono-runtime": ctx.work / MARKER_FILE for a in NATIVE_ARCHS},
+          ctx.version)
+    nupkg(ctx.feed, NANOCLR_RUNTIME_PKG, [], {f"{f}/{a}/native_assemblies.json": manifest for a in NATIVE_ARCHS
+                                              for f in ("nanoclr", "nanoclr-debug")}, ctx.version)
 
 
 def write_config(ctx):
@@ -1033,6 +1055,117 @@ def check_capability(ctx):
     return problems
 
 
+def check_corelib_implicit(ctx):
+    """netnano1.0 gets nanoFramework.CoreLibrary at the SDK's version unless the project references it (any case) or
+    sets QClrImplicitCoreLibrary=false; net10.0 never does."""
+    problems = []
+    implicit = (CORELIB_PKG, CORELIB_VERSION, "true")
+
+    def case(name, frameworks, props, packages, want_refs, build=True, files=None):
+        key = "TargetFrameworks" if ";" in frameworks else "TargetFramework"
+        proj = write_project(ctx.plain / name, name, {"OutputType": "Exe", key: frameworks, **props},
+                             [(None, [("PackageReference", {"Include": i, "Version": v}) for i, v in packages])],
+                             {"Program.cs": MAIN_CS, **(files or {})})
+        if build and ctx.build(f"corelib-{name}", proj).built(problems, name) and \
+                not (proj.parent / "bin" / "Debug" / NANO / "mscorlib.pe").is_file():
+            problems.append(f"{name}: no mscorlib.pe in bin/Debug/{NANO}")
+        for tf, want in want_refs.items():
+            r = ctx.msbuild(f"corelib-{name}-{tf}", proj, f"-p:TargetFramework={tf}", "-getItem:PackageReference")
+            if r.rc:
+                problems.append(f"{name} {tf}: -getItem failed (log {r.log})")
+                continue
+            got = sorted((i.get("Identity"), i.get("Version"), i.get("IsImplicitlyDefined") or "")
+                         for i in r.json()["Items"].get("PackageReference", []))
+            if got != sorted(want):
+                problems.append(f"{name} {tf}: PackageReference items {got}, expected {sorted(want)} (log {r.log})")
+
+    case("CoreImplicit", NANO, {}, [], {NANO: [implicit]})
+    case("CoreExplicit", NANO, {}, [(CORELIB_PKG, CORELIB_VERSION)], {NANO: [(CORELIB_PKG, CORELIB_VERSION, "")]})
+    # evaluation only: a local feed's lookup of an id in other letter case may depend on the file system
+    odd = ("NanoFramework.CORELIBRARY", CORELIB_VERSION)
+    case("CoreExplicitCase", NANO, {}, [odd], {NANO: [(*odd, "")]}, build=False)
+    # a reference from Directory.Build.targets (imported by Microsoft.NET.Sdk's targets) counts too: one item, and no
+    # NETSDK1023 from the SDK's implicit-reference backstop (the build allows no warnings)
+    dbt = f"""<Project>
+  <ItemGroup>
+    <PackageReference Include="{CORELIB_PKG}" Version="{CORELIB_VERSION}" />
+  </ItemGroup>
+</Project>
+"""
+    case("CoreDbt", NANO, {}, [], {NANO: [(CORELIB_PKG, CORELIB_VERSION, "")]},
+         files={"Directory.Build.targets": dbt})
+    case("CoreOff", NANO, {"QClrImplicitCoreLibrary": "false"}, [(META_PKG, PKG_VERSION)],
+         {NANO: [(META_PKG, PKG_VERSION, "")]})
+    case("CoreBoth", f"{NANO};{NET}", {}, [], {NANO: [implicit], NET: []})
+    return problems
+
+
+def downloads(proj):
+    """{framework: sorted [(package, version range)]} of the restore's PackageDownloads (project.assets.json)."""
+    assets = json.loads((proj.parent / "obj" / "project.assets.json").read_text(encoding="utf-8-sig"))
+    return {tf: sorted((d["name"], d["version"]) for d in f.get("downloadDependencies", []))
+            for tf, f in assets["project"]["frameworks"].items()}
+
+
+def check_runtime_packages(ctx):
+    """A program's runtime defaults to the runtime package of the SDK's version, which its restore downloads: Mono for
+    net10.0, nanoCLR (both builds) for netnano1.0, nothing for a library or when the project sets the runtime;
+    QCLR1042 names dotnet restore when the package folder is missing."""
+    problems = []
+    exact = f"[{ctx.version}, {ctx.version}]"
+    root = Path(os.path.normpath(ctx.packages))
+
+    def folder(pid, *sub):
+        return os.path.normcase(os.path.normpath(root / pid.lower() / ctx.version / Path(*sub)))
+
+    def case(name, frameworks, props, want_downloads, want_props):
+        key = "TargetFrameworks" if ";" in frameworks else "TargetFramework"
+        proj = write_project(ctx.plain / name, name, {key: frameworks, **props}, [], {"Program.cs": MAIN_CS})
+        r = ctx.run(f"runtime-pkg-{name}-restore", ["dotnet", "restore", str(proj), "-nologo"], proj.parent)
+        if r.rc:
+            problems.append(f"{name}: restore failed (log {r.log})")
+            return proj
+        got = downloads(proj)
+        for tf, want in want_downloads.items():
+            if got.get(tf) != sorted(want):
+                problems.append(f"{name} {tf}: PackageDownloads {got.get(tf)}, expected {sorted(want)}")
+        for tf, expected in want_props.items():
+            # QClrRuntime too: with one -getProperty MSBuild prints the bare value, not JSON
+            r = ctx.msbuild(f"runtime-pkg-{name}-{tf}", proj, f"-p:TargetFramework={tf}", "-getProperty:QClrRuntime",
+                            *(f"-getProperty:{p}" for p in expected))
+            if r.rc:
+                problems.append(f"{name} {tf}: -getProperty failed (log {r.log})")
+                continue
+            values = r.json()["Properties"]
+            for p, want in expected.items():
+                value = values.get(p) or ""
+                if (os.path.normcase(os.path.normpath(value)) if want and value else value) != want:
+                    problems.append(f"{name} {tf}: {p} is {value!r}, expected {want!r}")
+        return proj
+
+    mono_dir = folder(MONO_RUNTIME_PKG, "mono", "{arch}")
+    nano = {"QClrInterpreterBuild": folder(NANOCLR_RUNTIME_PKG, "nanoclr", "{arch}"),
+            "QClrDebugInterpreterBuild": folder(NANOCLR_RUNTIME_PKG, "nanoclr-debug", "{arch}")}
+    both = case("RtPkgBoth", f"{NANO};{NET}", {"OutputType": "Exe"},
+                {NANO: [(NANOCLR_RUNTIME_PKG, exact)], NET: [(MONO_RUNTIME_PKG, exact)]},
+                {NANO: nano, NET: {"QClrMonoRuntime": mono_dir}})
+    case("RtPkgLib", NET, {"OutputType": "Library"}, {NET: []}, {})
+    own = str(ctx.plain / "own-mono") + os.sep
+    case("RtPkgOwn", NET, {"OutputType": "Exe", "QClrMonoRuntime": own}, {NET: []},
+         {NET: {"QClrMonoRuntime": os.path.normcase(os.path.normpath(own))}})
+    # the package folder gone (a restore into another cache): QCLR1042 asking for a restore, before qclr-run starts
+    package = root / MONO_RUNTIME_PKG.lower() / ctx.version
+    moved = package.with_name(ctx.version + ".moved")
+    package.rename(moved)
+    try:
+        r = ctx.msbuild("runtime-pkg-missing", both, f"-p:TargetFramework={NET}", "-t:ComputeRunArguments")
+        if r.errors != ["QCLR1042"] or "run dotnet restore" not in r.out:
+            problems.append(f"missing package: errors {r.errors}, expected QCLR1042 asking for dotnet restore (log {r.log})")
+    finally:
+        moved.rename(package)
+    return problems
+
+
 def expect_error(ctx, label, proj, code, texts=(), *extra):
     r = ctx.build(f"errors-{label}", proj, *extra)
     problems = []
@@ -1098,9 +1231,10 @@ def error_cases(ctx):
                              {"Program.cs": MAIN_CS})
         return only(expect_error(ctx, "qclr1001", proj, "QCLR1001"))
 
-    def leak_project(name, props=None):
+    def leak_project(name, props=None):  # the package stands in for CoreLibrary, so not the SDK's as well
         return write_project(ctx.errors / name, name,
-                             dict(OutputType="Exe", TargetFrameworks=f"{NANO};{NET}", **(props or {})),
+                             dict(OutputType="Exe", TargetFrameworks=f"{NANO};{NET}", QClrImplicitCoreLibrary="false",
+                                  **(props or {})),
                              [(None, [pkg(NET472_PKG)])], {"Program.cs": MAIN_CS})
 
     def leak():
@@ -1207,8 +1341,10 @@ def error_cases(ctx):
                                    f"-p:QClrRunTool={fake_tool(ctx)}", f"-p:QClrTarget={RUN_TARGET}",
                                    "-p:QClrDeployDir=/tmp/qclr-sdktest", f"-p:QClrTargetsFile={targets}")
         rsp = proj.parent / "obj" / "Debug" / NANO / "qclr-deploy.rsp"
+        # --interpreter: outside the repository, the runtime package of the SDK's version (task 0024 step 3R)
+        interpreter = str(ctx.packages / NANOCLR_RUNTIME_PKG.lower() / ctx.version / "nanoclr" / "{arch}") + os.sep
         header = ["deploy", "--runtime", "nanoclr", "--app-name", "DeployFailed", "--target", RUN_TARGET,
-                  "--targets-file", targets, "--deploy-dir", "/tmp/qclr-sdktest"]
+                  "--interpreter", interpreter, "--targets-file", targets, "--deploy-dir", "/tmp/qclr-sdktest"]
         if not rsp.is_file():
             problems.append(f"no {rsp}")
         elif (lines := rsp.read_text(encoding="utf-8").split("\n"))[:len(header)] != header:
@@ -3651,6 +3787,8 @@ def main():
     run("symbols", check_symbols, ctx)
     run("deployfiles-mono", check_deployfiles_mono, ctx)  # uses the symbols check's net10.0 project
     run("capability", check_capability, ctx)
+    run("corelib-implicit", check_corelib_implicit, ctx)
+    run("runtime-packages", check_runtime_packages, ctx)
     for name, func in error_cases(ctx):
         run(name, func)
     multi = multi_project(ctx)

@@ -343,6 +343,39 @@ public sealed class DebugSessionLifecycleTests : IDisposable
         h.AssertQuiet();
     }
 
+    [Fact]
+    public async Task Attach_ProgramExits_SendsNoProgressEnd_EvenWhenTheClientShowsProgress()
+    {
+        // no progressStart was sent, so the exit has no progress to end
+        h.Call("initialize", """{"supportsProgressReporting":true}""");
+        Assert.True(SessionHarness.IsEvent(h.Next(), "initialized"));
+        var ready = AttachAndConnect();
+        h.Call("configurationDone");
+        await Ended(ready);
+
+        h.Debugger.RaiseExited();
+
+        SessionHarness.AssertEvent(h.Next(), "terminated");
+        h.AssertQuiet();
+        h.Call("disconnect");
+        await Ended(h.Session.Finished);
+        h.AssertQuiet();
+    }
+
+    [Fact]
+    public void Attach_ConnectionFails_SendsNoProgressEnd_EvenWhenTheClientShowsProgress()
+    {
+        h.Call("initialize", """{"supportsProgressReporting":true}""");
+        Assert.True(SessionHarness.IsEvent(h.Next(), "initialized"));
+        h.Debugger.OnConnect = (_, _, _) => h.Debugger.RaiseExited();
+
+        var request = h.Send("attach", """{"address":"127.0.0.1","port":5555}""");
+
+        SessionHarness.AssertResponse(h.Next(), request, success: false);
+        SessionHarness.AssertEvent(h.Next(), "terminated");
+        h.AssertQuiet();
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("""{"restart":false}""")]

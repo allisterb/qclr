@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (preview)
+## 0.1.0 (preview)
 
 The first Marketplace release, as **QCLR Toolkit**.
 
@@ -10,6 +10,7 @@ The first Marketplace release, as **QCLR Toolkit**.
 - The "QCLR: Forget the Tier 0 Debug Target" command.
 - "QCLR: Add Target" and "QCLR: Set Default Target": add a QNX target (checking its host key with you) and choose the
   default, without the command line.
-- "QCLR: Debug on QNX": starts debugging without VS Code's debugger picker.
+- "QCLR: Debug on QNX": starts debugging without VS Code's debugger picker, using the folder's `qclr` launch
+  configuration when it has one.
 - F5 offers only programs, not libraries, when it asks which project to debug.
-- Mono (`net10.0`) and nanoCLR (`netnano1.0`) debugging, as in the earlier `.vsix` builds.
+- Mono (`net10.0`) and nanoCLR (`netnano1.0`) debugging

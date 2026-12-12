@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -118,6 +119,31 @@ public sealed class DebugSessionLaunchTests : IAsyncDisposable
         var disposed = timeline.IndexOf("Dispose()");
         Assert.True(disposed >= 0, order);
         Assert.All(entries, e => Assert.True(timeline.IndexOf(e) is var i && i >= 0 && i < disposed, $"{e}: {order}"));
+    }
+
+    private static bool IsProgress(JsonObject m) => ((string?)m["event"])?.StartsWith("progress") == true;
+
+    // One progressStart, then one progressEnd, both before terminated (which comes once)
+    private static void AssertOneProgressBeforeTerminated(List<JsonObject> seen)
+    {
+        Assert.Equal(1, seen.Count(m => SessionHarness.IsEvent(m, "progressStart")));
+        Assert.Equal(1, seen.Count(m => SessionHarness.IsEvent(m, "progressEnd")));
+        Assert.Equal(1, seen.Count(m => SessionHarness.IsEvent(m, "terminated")));
+        var start = seen.FindIndex(m => SessionHarness.IsEvent(m, "progressStart"));
+        var end = seen.FindIndex(m => SessionHarness.IsEvent(m, "progressEnd"));
+        var terminated = seen.FindIndex(m => SessionHarness.IsEvent(m, "terminated"));
+        Assert.True(start < end && end < terminated, Describe(seen));
+    }
+
+    // After terminated: nothing until the client disconnects, and no progress event in the disconnect's messages
+    private async Task<List<JsonObject>> DisconnectedAfterTerminated()
+    {
+        h.AssertQuiet();
+        var seen = h.Exchange("disconnect");
+        await Ended(h.Session.Finished);
+        Assert.DoesNotContain(seen, IsProgress);
+        h.AssertQuiet();
+        return seen;
     }
 
     private const string WrongProgramMessage = "another program on the target is using the debugger port";
@@ -244,6 +270,117 @@ public sealed class DebugSessionLaunchTests : IAsyncDisposable
         Assert.Equal("""{"progressId":"qclr-launch"}""", seen[^1]["body"]!.ToJsonString());
         h.Call("configurationDone");
         await Ended(await ready.Task);
+    }
+
+    [Fact]
+    public async Task Launch_WithProgress_ChildExitsAfterReady_SendsOneProgressEndBeforeTerminated()
+    {
+        Initialize(progress: true);
+        var ready = ConnectRaisesReady();
+        h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsResponse(m, "launch"));
+        seen.AddRange(h.Exchange("configurationDone"));
+        await Ended(await ready.Task);
+
+        child!.Stop();
+        seen.AddRange(h.Until(m => SessionHarness.IsEvent(m, "terminated")));
+
+        AssertOneProgressBeforeTerminated(seen);
+        Assert.True(seen.FindIndex(m => SessionHarness.IsResponse(m, "launch")) < seen.FindIndex(m => SessionHarness.IsEvent(m, "progressEnd")),
+                    Describe(seen));
+        Assert.Equal(Stopped, (int)seen.Single(m => SessionHarness.IsEvent(m, "exited"))["body"]!["exitCode"]!);
+        await DisconnectedAfterTerminated();
+    }
+
+    [Fact]
+    public async Task Launch_WithProgress_ProgramExitsAsTheLaunchIsAnswered_SendsOneProgressEndBeforeTerminated()
+    {
+        // the race the exit gate closes: the child exits between the launch's answer and the Ready handler's progressEnd.
+        // The handler is held inside the response's write until the child has exited and its exit handling has had time to
+        // reach Exit, so the exit and the handler's progressEnd compete
+        Initialize(progress: true);
+        var ready = ConnectRaisesReady();
+        h.OnMessage = m =>
+        {
+            if (!SessionHarness.IsResponse(m, "launch")) return;
+            h.OnMessage = null;
+            h.Debugger.RaiseExited();
+            child!.Stop();
+            child.Exited.Wait(Waits.Long);
+            Thread.Sleep(Waits.Quiet);
+        };
+
+        h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+        seen.AddRange(h.Exchange("configurationDone"));
+        await Ended(await ready.Task);
+
+        Assert.True(SessionHarness.IsResponse(seen.First(m => !SessionHarness.IsEvent(m, "output") && !IsProgress(m)), "launch"), Describe(seen));
+        AssertOneProgressBeforeTerminated(seen);
+        Assert.Single(seen, m => SessionHarness.IsEvent(m, "exited"));
+        Assert.DoesNotContain(seen.SkipWhile(m => !SessionHarness.IsEvent(m, "terminated")).Skip(1), IsProgress);
+        await DisconnectedAfterTerminated();
+    }
+
+    [Fact]
+    public async Task Launch_WithProgress_ChildExitsBeforeTheReadyLine_SendsOneProgressEndBeforeTerminated()
+    {
+        script = "echo Building...& exit 3";
+        Initialize(progress: true);
+
+        var request = h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+
+        SessionHarness.AssertResponse(seen.Single(m => SessionHarness.IsResponse(m, "launch")), request, success: false);
+        AssertOneProgressBeforeTerminated(seen);
+        AssertNoExited(seen);
+        await DisconnectedAfterTerminated();
+    }
+
+    [Fact]
+    public async Task Launch_WithProgress_DisconnectBeforeTheReadyLine_SendsOneProgressEndBeforeTerminated()
+    {
+        script = "set /p x=& exit 42";
+        Initialize(progress: true);
+        h.Send("launch", LaunchArguments());
+
+        var seen = h.Exchange("disconnect");
+        await Ended(h.Session.Finished);
+
+        AssertOneProgressBeforeTerminated(seen);
+        Assert.Equal(Stopped, await ChildExit());
+        h.AssertQuiet();
+    }
+
+    [Fact]
+    public async Task Launch_WithoutProgressSupport_SendsNoProgressEventsFromLaunchToTheEnd()
+    {
+        Initialize(progress: false);
+        var ready = ConnectRaisesReady();
+        h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsResponse(m, "launch"));
+        seen.AddRange(h.Exchange("configurationDone"));
+        await Ended(await ready.Task);
+
+        child!.Stop();
+        seen.AddRange(h.Until(m => SessionHarness.IsEvent(m, "terminated")));
+        seen.AddRange(await DisconnectedAfterTerminated());
+
+        Assert.DoesNotContain(seen, IsProgress);
+        Assert.Single(seen, m => SessionHarness.IsEvent(m, "exited"));
+    }
+
+    [Fact]
+    public async Task Launch_WithoutProgressSupport_FailedLaunchSendsNoProgressEvents()
+    {
+        script = "echo Building...& exit 3";
+        Initialize(progress: false);
+
+        h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+        seen.AddRange(await DisconnectedAfterTerminated());
+
+        Assert.DoesNotContain(seen, IsProgress);
     }
 
     [Theory]

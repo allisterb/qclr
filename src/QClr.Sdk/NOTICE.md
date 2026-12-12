@@ -3,7 +3,8 @@
 QClr.Sdk is MIT-licensed. `Sdk/tools/MetadataProcessor/` and `Sdk/tools/QClr.Run/` redistribute the following
 components unmodified, apart from MetadataProcessor itself, which is QCLR's .NET 10 port. qclr-run (`qclr-run.dll`)
 is QCLR's own (MIT). `Sdk/tools/QClr.Rt/` (Tier 0's system module and its native layer, which every Tier 0
-executable links) is QCLR's own (MIT), except as the table notes.
+executable links) is QCLR's own (MIT), except as the table notes. So are `Sdk/tools/QClr.Analyzers/` (the Tier 0
+analyzer), the MSBuild files under `Sdk/`, `README.md` and `icon.png`.
 
 | Component | Files | Licence | Copyright | Source |
 |---|---|---|---|---|

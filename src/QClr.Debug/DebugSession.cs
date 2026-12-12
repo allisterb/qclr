@@ -479,10 +479,10 @@ public sealed partial class DebugSession
     private void Exit(int? code)
     {
         exitReported = true;
-        // a progress still open ends with the session (Progress sends progressEnd at most once)
-        Progress("end", null);
         lock (exitGate)
         {
+            // a progress still open ends with the session, before terminated
+            Progress("end", null);
             if (exitSent) return;
             exitSent = true;
             if (code is { } c) Event("exited", new JsonObject { ["exitCode"] = c });
@@ -593,13 +593,19 @@ public sealed partial class DebugSession
         catch (Exception e) when (e is IOException or ObjectDisposedException) { }
     }
 
-    // progressStart/progressEnd only for clients that said they show them (VS warns about unknown messages)
+    // progressStart/progressEnd only for clients that said they show them (VS warns about unknown messages); an end is sent
+    // once, under exitGate (re-entrant from Exit) so that it never follows terminated
     private void Progress(string phase, string? title)
     {
-        if (!progress || (phase == "end" && Interlocked.Exchange(ref progressOpen, 0) == 0)) return;
-        if (phase == "start") progressOpen = 1;
-        Event("progress" + (phase == "start" ? "Start" : "End"),
-              phase == "start" ? new JsonObject { ["progressId"] = ProgressId, ["title"] = title } : new JsonObject { ["progressId"] = ProgressId });
+        if (!progress) return;
+        if (phase == "start")
+        {
+            progressOpen = 1;
+            Event("progressStart", new JsonObject { ["progressId"] = ProgressId, ["title"] = title });
+            return;
+        }
+        lock (exitGate)
+            if (!exitSent && Interlocked.Exchange(ref progressOpen, 0) != 0) Event("progressEnd", new JsonObject { ["progressId"] = ProgressId });
     }
 
     private static JsonObject Value(DebugValue v, string valueName) => new()

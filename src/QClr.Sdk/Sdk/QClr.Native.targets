@@ -9,8 +9,8 @@
 
        Properties a project may set:
          QClrQnxSdp               QNX SDP root (holds host/ and target/); else the QNX_HOST and QNX_TARGET variables.
-         QClrIlc                  ilc.exe or ilc (default: the ILCompiler 10.0.15 host package in the NuGet cache; in the QCLR
-                                  repository, restore tests/tier0/Ilc.csproj to get it).
+         QClrIlc                  ilc.exe or ilc (default: the ILCompiler 10.0.15 host package in the NuGet cache, which a
+                                  program's restore downloads when QClrIlc isn't set).
          QClrArch                 x86_64 or aarch64: build only that one (default both; dotnet run uses the target's).
          QClrRtDir                QClr.Rt's folder (QClr.Rt.dll and native/); default the SDK's, or src/QClr.Rt in the
                                   repository.
@@ -67,7 +67,9 @@
     <_QClrNuGetRoot Condition="'$(_QClrNuGetRoot)' == '' and '$(NUGET_PACKAGES)' != ''">$(NUGET_PACKAGES)</_QClrNuGetRoot>
     <_QClrNuGetRoot Condition="'$(_QClrNuGetRoot)' == ''">$([MSBuild]::NormalizeDirectory('$(_QClrUserHome)', '.nuget', 'packages'))</_QClrNuGetRoot>
     <_QClrIlcPackage>runtime.$(_QClrHostRid).microsoft.dotnet.ilcompiler</_QClrIlcPackage>
-    <QClrIlc Condition="'$(QClrIlc)' == '' and '$(_QClrHostRid)' != ''">$([MSBuild]::NormalizePath('$(_QClrNuGetRoot)', '$(_QClrIlcPackage)', '10.0.15', 'tools', 'ilc$(_QClrHostExe)'))</QClrIlc>
+    <_QClrIlcVersion>10.0.15</_QClrIlcVersion>
+    <_QClrIlcDownload Condition="'$(QClrIlc)' == '' and '$(_QClrHostRid)' != '' and '$(OutputType)' == 'Exe'">true</_QClrIlcDownload>
+    <QClrIlc Condition="'$(QClrIlc)' == '' and '$(_QClrHostRid)' != ''">$([MSBuild]::NormalizePath('$(_QClrNuGetRoot)', '$(_QClrIlcPackage)', '$(_QClrIlcVersion)', 'tools', 'ilc$(_QClrHostExe)'))</QClrIlc>
     <!-- a relative QClrQnxSdp is taken from the project's folder -->
     <_QClrQnxHost Condition="'$(QClrQnxSdp)' != '' and '$(_QClrSdpHost)' != ''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(QClrQnxSdp)', 'host', '$(_QClrSdpHost)', 'x86_64'))</_QClrQnxHost>
     <_QClrQnxTarget Condition="'$(QClrQnxSdp)' != ''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(QClrQnxSdp)', 'target', 'qnx'))</_QClrQnxTarget>
@@ -102,6 +104,11 @@
     <_QClrNativeArch Include="$(_QClrNativeArchitectures)" />
     <_QClrNativeArch Update="x86_64" IlcArch="x64" QccVariant="gcc_ntox86_64" Stubs="qclr_rt_x64.S" Archiver="ntox86_64-ar$(_QClrHostExe)" />
     <_QClrNativeArch Update="aarch64" IlcArch="arm64" QccVariant="gcc_ntoaarch64le" Stubs="qclr_rt_arm64.S" Archiver="ntoaarch64-ar$(_QClrHostExe)" />
+  </ItemGroup>
+  <!-- D6 (task 0024): restore fetches the build host's ILCompiler (the vetted package, at exactly that version) for a
+       program that doesn't name its own QClrIlc; it adds no assets or references, only the package in the NuGet cache -->
+  <ItemGroup Condition="'$(_QClrIlcDownload)' == 'true'">
+    <PackageDownload Include="runtime.$(_QClrHostRid).Microsoft.DotNet.ILCompiler" Version="[$(_QClrIlcVersion)]" />
   </ItemGroup>
   <!-- the analyzer's QCLR2009 accepts the declared modules (_QClrNativeModules sets the property) -->
   <ItemGroup Condition="'$(QClrTier0Analyzer)' != 'false'">
@@ -246,8 +253,10 @@
     <Error Condition="'%(_QClrNativeArch.IlcArch)' == ''" Code="QCLR1060" Text="QClrArch is '$(QClrArch)': Tier 0 builds x86_64 or aarch64." />
     <Error Condition="'$(OutputType)' == 'Exe' and '$(QClrIlc)' == ''" Code="QCLR1060"
            Text="Tier 0 builds on x64 Windows or x64 Linux hosts; this one is $([System.Runtime.InteropServices.RuntimeInformation]::OSDescription) ($([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)). Set QClrIlc to an ILCompiler 10.0.15 for it to try anyway." />
-    <Error Condition="'$(OutputType)' == 'Exe' and '$(QClrIlc)' != '' and !Exists('$(QClrIlc)')" Code="QCLR1060"
-           Text="ILCompiler not found at '$(QClrIlc)'. Restore runtime.$(_QClrHostRid).Microsoft.DotNet.ILCompiler 10.0.15 (in the QCLR repository: dotnet restore tests/tier0/Ilc.csproj; elsewhere, a project of your own with a PackageDownload of that exact version), or set QClrIlc to its ilc$(_QClrHostExe)." />
+    <Error Condition="'$(OutputType)' == 'Exe' and '$(QClrIlc)' != '' and !Exists('$(QClrIlc)') and '$(_QClrIlcDownload)' == 'true'" Code="QCLR1060"
+           Text="ILCompiler not found at '$(QClrIlc)'. A program's restore downloads runtime.$(_QClrHostRid).Microsoft.DotNet.ILCompiler $(_QClrIlcVersion): run dotnet restore (a restore with a different NUGET_PACKAGES or RestorePackagesPath puts it elsewhere), or set QClrIlc to its ilc$(_QClrHostExe)." />
+    <Error Condition="'$(OutputType)' == 'Exe' and '$(QClrIlc)' != '' and !Exists('$(QClrIlc)') and '$(_QClrIlcDownload)' != 'true'" Code="QCLR1060"
+           Text="ILCompiler not found at '$(QClrIlc)', which the project sets as QClrIlc." />
     <Error Condition="!('$(_QClrInRepo)' == 'true' and Exists('$(QClrRtDir)QClr.Rt.csproj')) and !Exists('$(QClrRtDir)QClr.Rt.dll')" Code="QCLR1060"
            Text="QClr.Rt.dll isn't at '$(QClrRtDir)' (set QClrRtDir)." />
     <Error Condition="'$(OutputType)' == 'Exe' and ('$(_QClrQcc)' == '' or !Exists('$(_QClrQcc)') or '$(_QClrQnxTarget)' == '')" Code="QCLR1061"

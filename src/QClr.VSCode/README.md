@@ -1,37 +1,35 @@
 # QCLR Toolkit
 
-Build, run and debug C# programs on [QNX](https://blackberry.qnx.com/) 8 targets from VS Code, with
-[QCLR](https://github.com/allisterb/qclr). Press F5: your project is built, deployed to the target over SSH and started
-under a debugger, with breakpoints, stepping, locals and watches in your C# source.
+Debug [QCLR](https://github.com/allisterb/qclr) C# programs on [QNX 8](https://qnx.software/en/software/products-and-solutions/qnx-software-development-platform) targets from Visual Studio Code. 
+QCLR C# projects are built and deployed to the QNX target over SSH and started
+under the debugger. Supports F5, launch configurations, breakpoints, stepping, locals, watches etc.
 
-QCLR runs C# on QNX in three tiers, and this extension debugs all three:
+QCLR runs C# on QNX in three tiers:
 
-| Tier | Target framework | Runs on | Debugged by |
+| Tier | Target framework | Runtime | Debugged by |
 |---|---|---|---|
-| **Tier 0** | `netrt1.0` | Native code (NativeAOT), no garbage collector: for realtime loops | QNX's own [QNX Toolkit](https://marketplace.visualstudio.com/items?itemName=qnx.qnx-vscode), which this extension hands the session to |
-| **Tier 1** | `netnano1.0` | nanoCLR, a small interpreter with a realtime-friendly garbage collector | this extension |
-| **Tier 2** | `net10.0` | Mono: .NET 10's libraries and NuGet packages | this extension |
+| Tier 0 | `netrt1.0` | Native code (NativeAOT): no garbage collector and minimal runtime. For realtime application requirements. | QNX's own [QNX Toolkit](https://marketplace.visualstudio.com/items?itemName=qnx.qnx-vscode) and GDB remote debugging.|
+| Tier 1 | `netnano1.0` | nanoCLR: a small interpreter and runtime with a realtime-friendly garbage collector. | This extension connecting remotely to the runtime.|
+| Tier 2 | `net10.0` | Mono: .NET 10's CLR and libraries and NuGet packages | This extension connecting remotely to the runtime. |
 
-This is a **preview**: QCLR is new, and has been tested on a QEMU x86_64 guest and a Raspberry Pi 4 running QNX 8.
+This is a **preview**: QCLR has been tested on a QEMU x86_64 guest and a Raspberry Pi 4 running QNX 8.
 
 ## Getting started
 
-### 1. What you need
+### 1. Requirements
 
-- **VS Code** on Windows or Linux (x64), with Microsoft's C# extension for editing.
-- **The [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)**, with `dotnet` on `PATH`. It also runs this
-  extension's debugger.
-- **A QNX 8 target** you can reach over SSH as a user with a key: a QEMU or VMware guest, or a board such as a
-  Raspberry Pi 4. Its `sshd` must allow TCP forwarding (`AllowTcpForwarding yes`, the default), which the debugger uses.
-- **For Tier 0 only:** a licensed [QNX SDP 8.0](https://www.qnx.com/products/everywhere/) on your machine, and QNX's
+- VS Code on Windows or Linux (x64), with Microsoft's [C# extension](https://marketplace.visualstudio.com/items?itemName=ms-dotnettools.csharp) for editing.
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) with `dotnet` on `PATH`.
+- A QNX 8 target you can reach over SSH as a user with a key. Its `sshd` must allow TCP forwarding (`AllowTcpForwarding yes`, the default), which the debugger uses.
+- **For Tier 0 only:** a licensed [QNX SDP 8.0](https://www.qnx.com/products/everywhere/) and QNX's
   QNX Toolkit extension (see [Tier 0](#tier-0-netrt10)).
 
 ### 2. Create a project
 
-A QCLR project is an ordinary SDK-style `.csproj` that uses the `QClr.Sdk` package from nuget.org. For Mono (Tier 2):
+A QCLR project is an ordinary SDK-style `.csproj` that uses the `QClr.Sdk` package from nuget.org e.g. for .NET 10 projects (Tier 2):
 
 ```xml
-<Project Sdk="QClr.Sdk/0.1.0-preview.1">
+<Project Sdk="QClr.Sdk/0.1.0-preview">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -39,8 +37,10 @@ A QCLR project is an ordinary SDK-style `.csproj` that uses the `QClr.Sdk` packa
 </Project>
 ```
 
-Use `netnano1.0` for nanoCLR (Tier 1), or `netrt1.0` for Tier 0. The SDK downloads the matching QNX runtime from
-nuget.org when you build. <!-- task 0024 step 3R: QClr.Runtime.Mono.Qnx and QClr.Runtime.NanoClr.Qnx -->
+Use `netnano1.0` for nanoCLR (Tier 1), or `netrt1.0` for Tier 0. Restoring a program downloads its QNX runtime from
+nuget.org (`QClr.Runtime.Mono.Qnx` or `QClr.Runtime.NanoClr.Qnx`), and the first run uploads it to the target: about
+55 MB for Mono, 1 MB for nanoCLR. `System.Security.Cryptography` on Mono needs the target's OpenSSL 3 (`libcrypto.so.3`
+and `libssl.so.3`), which many QNX images lack.
 
 ### 3. Add your target
 
@@ -61,22 +61,22 @@ on Linux). From a terminal, the same tool is `qclr-run` in the `QClr.Sdk` packag
 (`dotnet nuget locals global-packages -l` prints the cache's folder):
 
 ```powershell
-dotnet exec "<global-packages>/qclr.sdk/0.1.0-preview.1/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --user root --identity ~/.ssh/id_ed25519
+dotnet exec "<global-packages>/qclr.sdk/0.1.0-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --user root --identity ~/.ssh/id_ed25519
 ```
 
 There, an unknown host key stops the command with its fingerprint: check it, then run the command again with
 `--host-key SHA256:…` added. `target list` and `target default NAME` manage the list.
 
-### 4. Press F5
+### 4. Choose Start Debugging from the Run menu or Press F5
 
-If Microsoft's C# extension asks to add "required assets to build and debug", answer **Not Now**: those are for
-running on your own machine, not on QNX.
+Note: If Microsoft's C# extension asks to add "required assets to build and debug", answer **Not Now** (or **Don't
+Ask Again**): these are for running .NET on your own machine, not on QNX, and F5 would use them instead.
 
 Open the project's folder and run **"QCLR: Debug on QNX"** from the command palette (or press F5 and choose "QCLR (C#
-on QNX)" when VS Code asks which debugger: Microsoft's C# extension offers its own first). With no `launch.json`, the
-extension finds the workspace's program (a `QClr.Sdk` project with `<OutputType>Exe</OutputType>`), or asks which one
-when there are several. Run and Debug's list
-also offers one "QCLR: debug <project> on QNX" entry per project.
+on QNX)" when VS Code asks which debugger: Microsoft's C# extension offers its own first). The command runs the folder's
+`qclr` launch configuration, asking which when there are several. With none, the extension finds the workspace's
+program (a `QClr.Sdk` project with `<OutputType>Exe</OutputType>`), or asks which one when there are several. Run and
+Debug's list also offers one "QCLR: debug <project> on QNX" entry per project.
 
 ## Debugging Mono and nanoCLR
 
@@ -125,15 +125,15 @@ Toolkit, which uploads the program and runs it under GDB through the target's `q
 
 You need:
 - **A licensed QNX SDP 8.0.** The build finds it from the QNX Toolkit's SDP path (`qnx.sdpPath`), from `QNX_HOST`
-  and `QNX_TARGET` (the SDP's `qnxsdp-env` script sets them), or from the project's `QClrQnxSdp` property.
+  and `QNX_TARGET` (the SDP's `qnxsdp-env` script sets them), or from the project's `QClrQnxSdp` property, which wins
+  over the other two.
 - **[QNX Toolkit](https://marketplace.visualstudio.com/items?itemName=qnx.qnx-vscode)**, pointed at your SDP. If it
   isn't installed, F5 offers to show it.
 - **`qconn` running on the target** (QNX development images run it on port 8000). It accepts anyone on the network as
   root, so use it only on development targets.
-- **The .NET ahead-of-time compiler for your host:** the `runtime.win-x64.Microsoft.DotNet.ILCompiler` or
-  `runtime.linux-x64.Microsoft.DotNet.ILCompiler` package, version 10.0.15, in your NuGet cache. If the build stops
-  with QCLR1060, add `<PackageDownload Include="runtime.linux-x64.Microsoft.DotNet.ILCompiler" Version="[10.0.15]" />`
-  (or `win-x64`) to an `<ItemGroup>` in your project and build again. <!-- task 0024 D6: the SDK adds this itself -->
+- Nothing else: restoring a `netrt1.0` program downloads Microsoft's .NET ahead-of-time compiler for your host
+  (`runtime.win-x64.Microsoft.DotNet.ILCompiler` or `runtime.linux-x64.Microsoft.DotNet.ILCompiler`, 10.0.15) into your
+  NuGet cache.
 
 The first F5 asks for two things, saved for that project in this workspace:
 1. **The target:** a name from the QNX Toolkit's QNX Targets view, or `host:8000`.

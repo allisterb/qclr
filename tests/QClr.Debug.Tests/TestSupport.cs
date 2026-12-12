@@ -307,12 +307,16 @@ public sealed class SessionHarness : IDisposable
     public SessionHarness(Func<IReadOnlyList<string>, string, ChildRun>? startChild = null, bool deferred = false)
     {
         Debugger = new FakeDebugger(Record);
-        Sink = new FrameSink(m => Record(m["type"]?.ToString() switch
+        Sink = new FrameSink(m =>
         {
-            "response" => $"response {m["command"]} {((bool)m["success"]! ? "ok" : "failed")}",
-            "event" => $"event {m["event"]}",
-            var t => $"{t}"
-        }));
+            Record(m["type"]?.ToString() switch
+            {
+                "response" => $"response {m["command"]} {((bool)m["success"]! ? "ok" : "failed")}",
+                "event" => $"event {m["event"]}",
+                var t => $"{t}"
+            });
+            OnMessage?.Invoke(m);
+        });
         var dap = new DapStream(Stream.Null, Sink);
         Session = deferred
             ? new DebugSession(dap, target =>
@@ -323,6 +327,12 @@ public sealed class SessionHarness : IDisposable
             }, startChild)
             : new DebugSession(dap, Debugger, startChild);
     }
+
+    /// <summary>
+    /// Run on the writing thread as each message is written, before a reader sees it (inside the session's write lock: it
+    /// must not wait for another message).
+    /// </summary>
+    public Action<JsonObject>? OnMessage { get; set; }
 
     /// <summary>The targets the deferred session's factory was given.</summary>
     public ConcurrentQueue<DebugTarget> Targets { get; } = new();
