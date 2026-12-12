@@ -59,13 +59,13 @@ namespace QClr.Rt.Qnx
     }
 
     /// <summary>Time: the monotonic clock, the CPU cycle counter, and absolute sleeps.</summary>
-    // SAFETY: the only pointers are to locals (a TimeSpec, a tolerance and its previous value) that outlive the calls.
-    public static unsafe class Clock
+    public static class Clock
     {
         #region Properties
 
         /// <summary>CLOCK_MONOTONIC, in nanoseconds.</summary>
-        public static long MonotonicNanoseconds
+        // SAFETY: clock_gettime writes one timespec into the local, which outlives the call.
+        public static unsafe long MonotonicNanoseconds
         {
             get
             {
@@ -97,7 +97,9 @@ namespace QClr.Rt.Qnx
         /// up to a whole tick late. 0 restores tick timing and the process's original default. Below the tick needs the
         /// <c>PROCMGR_AID_HIGH_RESOLUTION_TIMER</c> ability (root has it); without it the sleeps fail with EPERM. Errno.
         /// </summary>
-        public static int SetTimerTolerance(long nanoseconds)
+        // SAFETY: procmgr_timer_tolerance reads and writes one 64-bit value through pointers to locals (previous may be
+        // null, which it allows).
+        public static unsafe int SetTimerTolerance(long nanoseconds)
         {
             if (nanoseconds < 0)
             {
@@ -242,10 +244,7 @@ namespace QClr.Rt.Qnx
     /// Pulses: QNX's non-blocking message (a code and a value, with a priority). Tier 0 tells lower tiers about new
     /// data with them, never waiting on a reply. Handles are QNX channel and connection ids.
     /// </summary>
-    // SAFETY: Open checks the name's length against NameMax before writing it and its terminator into the NameMax + 1
-    // byte stackalloc; the receives pass pointers to locals, which the native helpers fill from a struct _pulse of their
-    // own; channel and connection ids are plain ints the kernel validates.
-    public static unsafe class Pulses
+    public static class Pulses
     {
         #region Methods
 
@@ -288,8 +287,10 @@ namespace QClr.Rt.Qnx
         /// limit). Start-up only: it waits for the server to answer, which a lower tier's GC can delay, so call it before
         /// the deadline loop (or use <see cref="Connect"/>).
         /// </summary>
+        // SAFETY: the name's length is checked against NameMax before it and its terminator are written into the
+        // NameMax + 1 byte stackalloc.
         [Allocates]
-        public static int Open(string name)
+        public static unsafe int Open(string name)
         {
             byte* text = stackalloc byte[NameMax + 1];
             if (name.Length > NameMax)
@@ -330,7 +331,8 @@ namespace QClr.Rt.Qnx
         }
 
         /// <summary>Waits for a pulse on <paramref name="channel"/>. Errno; the pulse's code and value on success.</summary>
-        public static int Receive(int channel, out int code, out int value)
+        // SAFETY: the native helper writes one int through each pointer, to locals.
+        public static unsafe int Receive(int channel, out int code, out int value)
         {
             int c, v;
             int error = Native.ReceivePulse(channel, &c, &v);
@@ -344,7 +346,8 @@ namespace QClr.Rt.Qnx
         /// <paramref name="deadlineNanoseconds"/> (absolute; a passed deadline still takes a queued pulse, so it polls).
         /// Pulses with other codes are dropped. Errno: 0 with the pulse's value, or ETIMEDOUT.
         /// </summary>
-        public static int ReceiveUntil(int channel, int code, long deadlineNanoseconds, out int value)
+        // SAFETY: the native helper writes one int through the pointer, to a local.
+        public static unsafe int ReceiveUntil(int channel, int code, long deadlineNanoseconds, out int value)
         {
             int v = 0;
             int error = Native.ReceivePulseUntil(channel, code, deadlineNanoseconds, &v);
@@ -359,7 +362,8 @@ namespace QClr.Rt.Qnx
         /// <paramref name="scoid"/> identifies the sender's connection (<see cref="SenderPid"/>). 0, ETIMEDOUT, or
         /// another errno (EBADF, ESRCH for a bad channel).
         /// </summary>
-        public static int ReceiveAnyUntil(int channel, long deadlineNanoseconds, out int code, out int value, out int scoid)
+        // SAFETY: the native helper writes one int through each pointer, to locals.
+        public static unsafe int ReceiveAnyUntil(int channel, long deadlineNanoseconds, out int code, out int value, out int scoid)
         {
             int c = 0, v = 0, s = 0;
             int error = Native.ReceiveAnyPulseUntil(channel, deadlineNanoseconds, &c, &v, &s);

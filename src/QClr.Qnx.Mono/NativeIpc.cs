@@ -25,7 +25,7 @@ namespace QClr.Qnx
     // (as a _pulse, or a message's type) only by the receiving thread while Receiving keeps Teardown from freeing it;
     // MsgSend, MsgReply and MsgRead get pinned managed arrays with lengths no larger than the arrays (checked by the
     // callers in src/QClr.Qnx); MsgInfo, NativePulse and SchedParam are at least as large as the kernel's structs.
-    internal static unsafe class NativeIpc
+    internal static class NativeIpc
     {
         #region Methods
 
@@ -149,7 +149,10 @@ namespace QClr.Qnx
         /// Blocks the calling thread in MsgReceive until a pulse or message arrives or the channel closes. Kernel pulses
         /// and system messages are handled here and not returned.
         /// </summary>
-        internal static int Receive(int channel, long[] header)
+        // SAFETY: MsgReceive writes at most MaxMessage bytes into the channel's MaxMessage-byte buffer and one _msg_info
+        // into the local; the buffer is read (as a _pulse or a message's type) only while Receiving keeps Teardown from
+        // freeing it, and a message's type is read only when at least 2 bytes arrived.
+        internal static unsafe int Receive(int channel, long[] header)
         {
             ChannelState state = Find(channel);
             if (state == null)
@@ -299,7 +302,8 @@ namespace QClr.Qnx
         }
 
         /// <summary>Copies the message's bytes from the sender (MsgRead). Errno.</summary>
-        internal static int ReadMessage(int channel, int message, byte[] buffer)
+        // SAFETY: MsgRead writes at most buffer.Length bytes into the pinned array.
+        internal static unsafe int ReadMessage(int channel, int message, byte[] buffer)
         {
             ChannelState state = Find(channel);
             if (state == null)
@@ -321,7 +325,8 @@ namespace QClr.Qnx
             }
         }
 
-        internal static int Reply(int channel, int message, int status, byte[] data, int length)
+        // SAFETY: the pinned array with a length ReceivedMessage.Reply checked against it (0 <= length <= data.Length).
+        internal static unsafe int Reply(int channel, int message, int status, byte[] data, int length)
         {
             fixed (byte* bytes = data)
             {
@@ -329,7 +334,8 @@ namespace QClr.Qnx
             }
         }
 
-        internal static int Error(int channel, int message, int error) =>
+        // SAFETY: passes no data (a null pointer, length 0); MsgError reads none.
+        internal static unsafe int Error(int channel, int message, int error) =>
             Complete(channel, message, 0, null, 0, error < 0 ? EINVAL : error);
 
         /// <summary>Handle, or -errno.</summary>
@@ -373,7 +379,9 @@ namespace QClr.Qnx
         }
 
         /// <summary>Blocks the calling thread only, in MsgSend. Errno; status[0] gets the server's reply status.</summary>
-        internal static int Send(int connection, byte[] message, int length, byte[] reply, int[] status)
+        // SAFETY: MsgSend reads length bytes of the pinned message (Connection.Send checked 0 <= length <= its length)
+        // and writes at most reply.Length bytes into the pinned reply.
+        internal static unsafe int Send(int connection, byte[] message, int length, byte[] reply, int[] status)
         {
             ConnectionState state = BeginUse(connection);
             if (state == null)
@@ -416,7 +424,8 @@ namespace QClr.Qnx
             return error;
         }
 
-        internal static long NowNanoseconds()
+        // SAFETY: clock_gettime writes one timespec into the local.
+        internal static unsafe long NowNanoseconds()
         {
             TimeSpec now;
             Libc.clock_gettime(ClockMonotonic, &now);
@@ -462,7 +471,8 @@ namespace QClr.Qnx
         }
 
         // Reply (error < 0) or Error.
-        private static int Complete(int channel, int message, int status, byte* data, int length, int error)
+        // SAFETY: data and length come from Reply's pinned, checked array (null and 0 for Error); MsgReply reads only them.
+        private static unsafe int Complete(int channel, int message, int status, byte* data, int length, int error)
         {
             ChannelState state = Find(channel);
             if (state == null)
@@ -618,7 +628,8 @@ namespace QClr.Qnx
         }
 
         // The calling thread's priority now, including what it inherited, or its assigned priority.
-        private static int CurrentPriority(bool running)
+        // SAFETY: SchedGet writes one sched_param (48 bytes on QNX 8) into the 64-byte local.
+        private static unsafe int CurrentPriority(bool running)
         {
             SchedParam param;
             return Libc.SchedGet(0, 0, &param) == -1 ? 10 : running ? param.CurrentPriority : param.Priority;
@@ -769,7 +780,7 @@ namespace QClr.Qnx
         // only the buffers and structs passed, for the lengths passed, and keeps no pointer, except name_attach's and
         // dispatch_create_channel's own allocations, which Destroy frees exactly once. Strings are marshalled as
         // NUL-terminated UTF-8 copies.
-        private static class Libc
+        private static unsafe class Libc
         {
             private const string Lib = "libc";
 

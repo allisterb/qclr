@@ -18,9 +18,7 @@ static class Program
 {
     static int Main()
     {        
-        int samples = Runtime.ArgumentCount > 1 ? ParseInt(Runtime.Argument(1)) : 2000;
-        //object o = samples;            // QCLR2003 boxing
-        //int[] a = new int[samples];    // QCLR2002 heap array
+        int samples = Runtime.ArgumentCount > 1 ? ParseInt(Runtime.Argument(1)) : 2000;       
         var  x = (long) samples; // to avoid a "no heap" warning
         if (samples <= 0)
         {

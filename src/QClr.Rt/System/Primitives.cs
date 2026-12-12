@@ -15,9 +15,7 @@ using System.Runtime.InteropServices;
 // Mitigations: String's indexer is bounds-checked; layouts are pinned by the names and order ILCompiler finds them by.
 namespace System
 {
-    // SAFETY: methodTable is the object's first field, set by ILCompiler (or the static arena's start-up); GetRawData
-    // reinterprets the object as RawData only to take the address just past that field, where an object's data starts.
-    public unsafe class Object
+    public class Object
     {
         #region Constructors
 
@@ -37,7 +35,8 @@ namespace System
 
         public virtual int GetHashCode() => 0;
 
-        internal void* GetMethodTable() => methodTable;
+        // SAFETY: returns the pointer ILCompiler (or start-up) stored in the object's first field; doesn't dereference it.
+        internal unsafe void* GetMethodTable() => methodTable;
 
         // SAFETY: RawData's one field sits where every object's data starts, just past the MethodTable pointer.
         internal ref byte GetRawData() => ref Unsafe.As<RawData>(this).Data;
@@ -46,7 +45,8 @@ namespace System
 
         #region Fields
 
-        private void* methodTable;
+        // SAFETY: the MethodTable pointer, the object's first field: written only by ILCompiler or start-up.
+        private unsafe void* methodTable;
 
         #endregion
 

@@ -15,9 +15,7 @@ namespace QClr.Rt.Qnx
     /// <see cref="Dispose"/> the others get EBADF instead of writing to a descriptor the process has reused. Results
     /// are errno values, 0 on success. Single-threaded, as Tier 0 is.
     /// </summary>
-    // SAFETY: pointers are only to a stackalloc'd path buffer (bounded by its length check) and to fixed spans passed
-    // to write() with their own length; the descriptor comes from the slot table, checked by generation.
-    public unsafe struct FileWriter : IDisposable
+    public struct FileWriter : IDisposable
     {
         #region Properties
 
@@ -32,8 +30,10 @@ namespace QClr.Rt.Qnx
         /// EINVAL for a NUL or non-ASCII character, EMFILE when all <see cref="Slots"/> writers are open, else creat()'s
         /// errno.
         /// </summary>
+        // SAFETY: path is shorter than PathMax (checked), and CopyCString writes it and its terminator within the
+        // PathMax-byte stackalloc.
         [Allocates]
-        public static int Create(string path, out FileWriter writer)
+        public static unsafe int Create(string path, out FileWriter writer)
         {
             writer = default;
             if (path == null)
@@ -51,8 +51,10 @@ namespace QClr.Rt.Qnx
         }
 
         /// <summary>As <see cref="Create(string, out FileWriter)"/>, for a path's bytes (a program argument, say).</summary>
+        // SAFETY: path.Length < PathMax (checked), so the copy (indexes below path.Length) and the terminator at
+        // path.Length stay within the PathMax-byte stackalloc.
         [Allocates]
-        public static int Create(ReadOnlySpan<byte> path, out FileWriter writer)
+        public static unsafe int Create(ReadOnlySpan<byte> path, out FileWriter writer)
         {
             writer = default;
             if (path.Length >= PathMax)
@@ -76,7 +78,9 @@ namespace QClr.Rt.Qnx
         }
 
         /// <summary>Writes all of <paramref name="data"/>, looping over short writes and EINTR.</summary>
-        public readonly int Write(ReadOnlySpan<byte> data)
+        // SAFETY: write() gets the fixed span's pointer at done < data.Length with the bytes left; the slot comes from a
+        // live handle (Slot), so table.Fds[slot] is in range.
+        public readonly unsafe int Write(ReadOnlySpan<byte> data)
         {
             int slot = Slot(handle);
             if (slot < 0)
@@ -162,8 +166,10 @@ namespace QClr.Rt.Qnx
         }
 
         /// <summary>Closes the file: close()'s errno, or EBADF if this or another copy already did.</summary>
+        // SAFETY: the slot comes from a live handle (Slot: masked to the table's size), so the fixed buffers are indexed
+        // in range.
         [Allocates]
-        public int Close()
+        public unsafe int Close()
         {
             int slot = Slot(handle);
             handle = 0;
@@ -181,7 +187,8 @@ namespace QClr.Rt.Qnx
         [Allocates]
         public void Dispose() => Close();
 
-        private static int Open(byte* name, out FileWriter writer)
+        // SAFETY: name is a NUL-terminated path in the caller's PathMax buffer; the table is indexed below Slots.
+        private static unsafe int Open(byte* name, out FileWriter writer)
         {
             writer = default;
             int slot = -1;
@@ -211,7 +218,8 @@ namespace QClr.Rt.Qnx
         }
 
         // the slot of a live handle, or -1 (a stale copy, the default value, or a forged number)
-        private static int Slot(int handle)
+        // SAFETY: slot is masked to Slots - 1, so the fixed buffers are indexed in range.
+        private static unsafe int Slot(int handle)
         {
             int slot = handle & (Slots - 1);
             int generation = (handle >> SlotBits) - 1;
@@ -248,7 +256,8 @@ namespace QClr.Rt.Qnx
         #region Child types
 
         // Fds holds descriptor + 1 (0: free); a handle carries generation + 1, so it's never 0 (the default is closed)
-        private struct Table
+        // SAFETY: two fixed int buffers of Slots elements, indexed only with masked or loop-bounded slots.
+        private unsafe struct Table
         {
             public fixed int Fds[Slots];
             public fixed int Generations[Slots];

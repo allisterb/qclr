@@ -123,7 +123,7 @@ namespace System.Runtime.CompilerServices
 
     // SAFETY: ILCompiler expands the intrinsics at compile time; OffsetToStringData is a constant written here, String's
     // layout (8 bytes of MethodTable pointer and 4 of length); no body here touches memory.
-    public static unsafe class RuntimeHelpers
+    public static class RuntimeHelpers
     {
         // Roslyn: string fixed, and array initializers.
         public static int OffsetToStringData => 12;

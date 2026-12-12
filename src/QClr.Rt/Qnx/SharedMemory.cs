@@ -19,8 +19,9 @@ namespace QClr.Rt.Qnx
     /// processes open it read-only by name (<c>/dev/shmem/&lt;name&gt;</c>). Results are errno values, 0 on success.
     /// </summary>
     // SAFETY: the pointer comes from a successful mmap of exactly Size bytes of an object sealed against resizing
-    // (checked to hold at least Size bytes once sealed), so no process can shrink it under us; it is never unmapped; Bytes spans exactly that range, and the 32-bit
-    // accessors check offset and alignment against Size before touching it.
+    // (checked to hold at least Size bytes once sealed), so no process can shrink it under us; it is never unmapped.
+    // Bytes spans exactly that range, and the 32-bit accessors check offset and alignment against Size before touching
+    // it. Nearly every member uses the pointer, so the whole type is the unsafe module.
     public unsafe struct SharedMemory
     {
         #region Properties

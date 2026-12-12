@@ -20,11 +20,13 @@ namespace QClr.Qnx
     // SAFETY: devctl fills ProcessInfoSize or ThreadStatusSize bytes of a stackalloc of exactly that size, and every
     // field read is at a constant offset inside it; pthread_getname_np writes at most NameMax bytes, NUL-terminated,
     // into a NameMax-byte buffer; the ClockPeriod and clock_gettime structs are locals.
-    internal static unsafe class NativeDiagnostics
+    internal static class NativeDiagnostics
     {
         #region Methods
 
-        internal static int Process(long[] values)
+        // SAFETY: devctl fills ProcessInfoSize bytes of a stackalloc of that size (its DCMD encodes the same size), and
+        // every read is at a constant offset inside it; ClockPeriod writes one struct into a local.
+        internal static unsafe int Process(long[] values)
         {
             byte* info = stackalloc byte[ProcessInfoSize];
             int errno = WithControl(fd => Devctl(fd, DcmdProcInfo, info, ProcessInfoSize));
@@ -42,7 +44,9 @@ namespace QClr.Qnx
             return 0;
         }
 
-        internal static int Threads(long[] values)
+        // SAFETY: devctl fills ThreadStatusSize bytes of a stackalloc of that size (its DCMD encodes the same size), every
+        // read is at a constant offset inside it, and values past the caller's array are skipped.
+        internal static unsafe int Threads(long[] values)
         {
             int found = 0;
             int errno = WithControl(fd =>
@@ -84,7 +88,7 @@ namespace QClr.Qnx
 
         // SAFETY: pthread_getname_np NUL-terminates within NameMax bytes on success, so PtrToStringUTF8 stops inside the
         // buffer; on failure the buffer isn't read.
-        internal static string ThreadName(int tid)
+        internal static unsafe string ThreadName(int tid)
         {
             byte* name = stackalloc byte[NameMax];
             return Libc.pthread_getname_np(tid, name, NameMax) != 0 || name[0] == 0
@@ -93,7 +97,8 @@ namespace QClr.Qnx
         }
 
         // devctl, retried while a signal (Boehm's GC suspend, for one) interrupts it. Errno.
-        private static int Devctl(int fd, int command, void* data, int size)
+        // SAFETY: passes the caller's buffer and its size through to devctl unchanged.
+        private static unsafe int Devctl(int fd, int command, void* data, int size)
         {
             int error;
             do
@@ -105,7 +110,8 @@ namespace QClr.Qnx
             return error;
         }
 
-        private static long NowNanoseconds()
+        // SAFETY: clock_gettime writes one timespec into the local.
+        private static unsafe long NowNanoseconds()
         {
             TimeSpec now;
             Libc.clock_gettime(ClockMonotonic, &now);
@@ -180,7 +186,7 @@ namespace QClr.Qnx
         // SAFETY: QNX 8's prototypes; each writes only through the pointer and size it is given (devctl: bytes at data;
         // ClockPeriod: one struct _clockperiod; clock_gettime: one timespec; pthread_getname_np: length bytes) and keeps
         // none.
-        private static class Libc
+        private static unsafe class Libc
         {
             private const string Lib = "libc";
 

@@ -13,10 +13,7 @@ namespace QClr.Rt
     /// The process: arguments, output, exit and fail-fast. Tier 0 has no exceptions: an unexpected state stops the
     /// process with a reason code (as its exit status) and a message on stderr, for a supervisor to act on.
     /// </summary>
-    // SAFETY: arguments[index] is read only after the index is checked against argumentCount, and strlen runs on a
-    // NUL-terminated argv string; Fail and Write pass a fixed string's or span's own pointer with its own length (a null
-    // message gives a null pointer with length 0).
-    public static unsafe class Runtime
+    public static class Runtime
     {
         #region Properties
 
@@ -28,7 +25,9 @@ namespace QClr.Rt
         #region Methods
 
         /// <summary>Argument <paramref name="index"/> as its bytes (no terminator).</summary>
-        public static ReadOnlySpan<byte> Argument(int index)
+        // SAFETY: arguments[index] is read only after the index is checked against argumentCount; argv's strings are
+        // NUL-terminated and live for the process, so strlen and the span stay within one.
+        public static unsafe ReadOnlySpan<byte> Argument(int index)
         {
             if ((uint)index >= (uint)argumentCount)
             {
@@ -43,7 +42,9 @@ namespace QClr.Rt
         /// Stops the process now with <paramref name="reason"/> as its exit status (1-255; any other value exits 255).
         /// Never returns.
         /// </summary>
-        public static void Fail(int reason, string message)
+        // SAFETY: the fixed string's own pointer and length (a null message: a null pointer and length 0); qclr_rt_fail
+        // reads at most that many characters and never returns.
+        public static unsafe void Fail(int reason, string message)
         {
             fixed (char* text = message)
             {
@@ -55,7 +56,8 @@ namespace QClr.Rt
         public static void Exit(int code) => Native.Exit(code);
 
         /// <summary>Writes bytes to stdout, unbuffered.</summary>
-        public static void Write(ReadOnlySpan<byte> bytes)
+        // SAFETY: write() gets the span's own pointer and length.
+        public static unsafe void Write(ReadOnlySpan<byte> bytes)
         {
             fixed (byte* data = bytes)
             {
@@ -131,7 +133,8 @@ namespace QClr.Rt
         public const int ReasonTimer = 76;
 
         internal static int argumentCount;
-        internal static byte** arguments;
+        // SAFETY: main()'s argv, set once at start-up (StartupCodeHelpers) and never written again.
+        internal static unsafe byte** arguments;
 
         #endregion
     }

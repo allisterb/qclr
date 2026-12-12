@@ -17,7 +17,7 @@ namespace QClr.Qnx
     // SAFETY: the I2C message is header + max(write, read) bytes (stackalloc up to 256, else an array), pinned for the
     // devctl, which reads and writes only that length; the header fields written (at most 20 bytes) fit, and the data is
     // copied in and out with span bounds checks. The bus speed is a local uint passed with its size.
-    internal static unsafe class NativeDevices
+    internal static class NativeDevices
     {
         #region Fields
 
@@ -66,7 +66,9 @@ namespace QClr.Qnx
 
         internal static void I2cClose(int fd) => Libc.close(fd);
 
-        internal static int I2cTransfer(int fd, int address, byte[] write, int writeLength, byte[] read, int readLength)
+        // SAFETY: the message is header + max(write, read) bytes, pinned for devctl, which touches only that length; the
+        // header fields written (16 or 20 bytes) fit, and data is copied in and out with span bounds checks.
+        internal static unsafe int I2cTransfer(int fd, int address, byte[] write, int writeLength, byte[] read, int readLength)
         {
             if (address < 0 || address > 0x7F || writeLength < 0 || readLength < 0 ||
                 writeLength > MaxI2cLength || readLength > MaxI2cLength || (writeLength == 0 && readLength == 0) ||
@@ -115,7 +117,8 @@ namespace QClr.Qnx
             }
         }
 
-        internal static int I2cSetBusSpeed(int fd, int hertz)
+        // SAFETY: devctl reads one uint from the local, with its size.
+        internal static unsafe int I2cSetBusSpeed(int fd, int hertz)
         {
             uint speed = (uint)hertz;
             return Devctl(fd, DCMD_I2C_SET_BUS_SPEED, &speed, sizeof(uint));
@@ -203,7 +206,8 @@ namespace QClr.Qnx
 
         // devctl, retried on EINTR: a signal (a Boehm GC stop) can interrupt the send before the driver has the
         // request; libi2c-master keeps a received request until it replies, so a retry can't repeat a transaction.
-        private static int Devctl(int fd, int command, void* data, nuint length)
+        // SAFETY: passes the caller's buffer and its length through to devctl unchanged.
+        private static unsafe int Devctl(int fd, int command, void* data, nuint length)
         {
             for (int tries = 1; ; tries++)
             {
@@ -283,7 +287,7 @@ namespace QClr.Qnx
 
         // SAFETY: open and close take a NUL-terminated UTF-8 copy and a descriptor; devctl reads and writes only bytes
         // bytes at data (info may be null), and keeps no pointer.
-        private static class Libc
+        private static unsafe class Libc
         {
             private const string Lib = "libc";
 
