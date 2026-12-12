@@ -467,9 +467,11 @@ public sealed partial class DebugSession
 
     private void FailLaunch(string message)
     {
+        // the progress ends before the failed response: VS Code drops the session on that response, and a progressEnd
+        // after it would leave its "Starting ..." notification up
+        Progress("end", null);
         if (Interlocked.Exchange(ref pending, null) is { } request) Fail(request, message);
         else Output("stderr", message + "\n");
-        Progress("end", null);
         // reported before the child is stopped, whose own exit code isn't the program's
         Exit(null);
         if (child is { } c) _ = StopChild(c);

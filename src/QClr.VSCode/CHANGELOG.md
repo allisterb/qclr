@@ -15,6 +15,8 @@ Goes with QClr.Sdk 0.2.0-preview.
   - Targets files may hold comments, from QClr.Sdk 0.2.0-preview (0.1.0-preview's qclr-run doesn't read them).
 - "QCLR: Add Target" keeps a replaced target's `root` (with QClr.Sdk 0.2.0-preview).
 - The README has a command list, the attach properties and a troubleshooting table.
+- Fixed: the "Starting … on QNX" notification stayed up after a launch failed before the program started (for example
+  on a target's unknown host key).
   - Targets files get a JSON schema, so the editor describes and checks each property.
 
 ## 0.1.0 (preview)

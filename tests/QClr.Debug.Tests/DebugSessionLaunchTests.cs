@@ -135,6 +135,23 @@ public sealed class DebugSessionLaunchTests : IAsyncDisposable
         Assert.True(start < end && end < terminated, Describe(seen));
     }
 
+    // A failed launch with progress: progressStart, progressEnd, the failed response, then terminated, each once, and no
+    // progress event after terminated. VS Code drops the session on the failed response, so a progressEnd after it would
+    // leave the "Starting ..." notification up. Gives the response
+    private static JsonObject AssertProgressEndedBeforeTheFailedLaunch(List<JsonObject> seen, JsonObject request)
+    {
+        AssertOneProgressBeforeTerminated(seen);
+        var response = seen.Single(m => SessionHarness.IsResponse(m, "launch"));
+        SessionHarness.AssertResponse(response, request, success: false);
+        var start = seen.FindIndex(m => SessionHarness.IsEvent(m, "progressStart"));
+        var end = seen.FindIndex(m => SessionHarness.IsEvent(m, "progressEnd"));
+        var failed = seen.IndexOf(response);
+        var terminated = seen.FindIndex(m => SessionHarness.IsEvent(m, "terminated"));
+        Assert.True(start < end && end < failed && failed < terminated, Describe(seen));
+        Assert.DoesNotContain(seen.Skip(terminated + 1), IsProgress);
+        return response;
+    }
+
     // After terminated: nothing until the client disconnects, and no progress event in the disconnect's messages
     private async Task<List<JsonObject>> DisconnectedAfterTerminated()
     {
@@ -331,8 +348,59 @@ public sealed class DebugSessionLaunchTests : IAsyncDisposable
         var request = h.Send("launch", LaunchArguments());
         var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
 
-        SessionHarness.AssertResponse(seen.Single(m => SessionHarness.IsResponse(m, "launch")), request, success: false);
-        AssertOneProgressBeforeTerminated(seen);
+        AssertProgressEndedBeforeTheFailedLaunch(seen, request);
+        AssertNoExited(seen);
+        await DisconnectedAfterTerminated();
+    }
+
+    [Fact]
+    public async Task Launch_WithProgress_ChildPrintsAnErrorAndExitsBeforeTheReadyLine_EndsTheProgressBeforeTheFailedLaunch()
+    {
+        // the user-visible bug: qclr-run failing before its ready line (here on the target's host key) left VS Code's
+        // "Starting App on QNX" notification up, as its progressEnd came after the failed launch
+        script = "echo Building...& 1>&2 echo qclr-run: error: the host key of 192.168.8.203 doesn't match& exit 1";
+        Initialize(progress: true);
+
+        var request = h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+
+        var response = AssertProgressEndedBeforeTheFailedLaunch(seen, request);
+        Assert.Equal("qclr-run: error: the host key of 192.168.8.203 doesn't match", (string?)response["message"]);
+        AssertNoExited(seen);
+        Assert.Null(h.Debugger.Connected);
+        await DisconnectedAfterTerminated();
+    }
+
+    [Fact]
+    public async Task Launch_WithProgress_ConnectionEndsBeforeReady_EndsTheProgressBeforeTheFailedLaunch()
+    {
+        // Connect's failures arrive as Exited while the launch is pending (OnProgramGone)
+        h.Debugger.OnConnect = (_, _, _) => h.Debugger.RaiseExited();
+        Initialize(progress: true);
+
+        var request = h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+
+        var response = AssertProgressEndedBeforeTheFailedLaunch(seen, request);
+        Assert.StartsWith("couldn't attach to the program through 127.0.0.1:5555", (string?)response["message"]);
+        AssertReadyLineBefore(seen, m => SessionHarness.IsEvent(m, "progressEnd"));
+        Assert.Equal(Stopped, await ChildExit());
+        AssertNoExited(seen);
+        await DisconnectedAfterTerminated();
+    }
+
+    [Fact]
+    public async Task Launch_WithProgress_ConnectThrows_EndsTheProgressBeforeTheFailedLaunch()
+    {
+        h.Debugger.OnConnect = (_, _, _) => throw new IOException("connection refused");
+        Initialize(progress: true);
+
+        var request = h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+
+        var response = AssertProgressEndedBeforeTheFailedLaunch(seen, request);
+        Assert.EndsWith("(connection refused)", (string?)response["message"]);
+        Assert.Equal(Stopped, await ChildExit());
         AssertNoExited(seen);
         await DisconnectedAfterTerminated();
     }
@@ -342,12 +410,13 @@ public sealed class DebugSessionLaunchTests : IAsyncDisposable
     {
         script = "set /p x=& exit 42";
         Initialize(progress: true);
-        h.Send("launch", LaunchArguments());
+        var request = h.Send("launch", LaunchArguments());
 
         var seen = h.Exchange("disconnect");
         await Ended(h.Session.Finished);
 
-        AssertOneProgressBeforeTerminated(seen);
+        var response = AssertProgressEndedBeforeTheFailedLaunch(seen, request);
+        Assert.Equal("the launch was stopped", (string?)response["message"]);
         Assert.Equal(Stopped, await ChildExit());
         h.AssertQuiet();
     }
@@ -396,15 +465,15 @@ public sealed class DebugSessionLaunchTests : IAsyncDisposable
         var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
         var held = await ready.Task.WaitAsync(Waits.Long, TestContext.Current.CancellationToken);
 
-        var response = seen.Single(m => SessionHarness.IsResponse(m, "launch"));
-        SessionHarness.AssertResponse(response, request, success: false);
+        var response = AssertProgressEndedBeforeTheFailedLaunch(seen, request);
         Assert.StartsWith($"the debugger reached {entry}, not {assemblyName ?? "App"}: {WrongProgramMessage}", (string?)response["message"]);
-        Assert.Contains(seen, m => SessionHarness.IsEvent(m, "progressEnd"));
         AssertReadyLineBefore(seen, m => SessionHarness.IsResponse(m, "launch"));
         SessionHarness.WaitUntil(() => h.CountOf("Detach()") == 1, "Detach wasn't called");
         // stopped through stdin, not killed
         Assert.Equal(Stopped, await ChildExit());
         Assert.False(held.IsCompleted, "Ready returned with the wrong program detached");
+        // nothing (in particular no late progressEnd) after terminated
+        h.AssertQuiet();
     }
 
     [Fact]

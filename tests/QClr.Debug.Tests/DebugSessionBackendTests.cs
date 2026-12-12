@@ -709,6 +709,27 @@ public sealed class DebugSessionBackendLaunchTests : IAsyncDisposable
         Assert.Null(h.Debugger.Connected);
         Assert.DoesNotContain(seen, m => SessionHarness.IsEvent(m, "exited"));
     }
+
+    [Fact]
+    public async Task Launch_WithProgress_FactoryThatThrows_EndsTheProgressBeforeTheFailedLaunch()
+    {
+        // VS Code drops the session on the failed launch: a progressEnd after it would leave "Starting App on QNX" up
+        // nothing printed after the ready line, so the session must be quiet once the child has stopped
+        script = Cmd.ReadyThenWait;
+        h.CreateFailure = new InvalidOperationException("no Mono debugger");
+        h.Call("initialize", """{"supportsProgressReporting":true}""");
+        SessionHarness.AssertEvent(h.Next(), "initialized");
+
+        var request = h.Send("launch", LaunchArguments());
+        var seen = h.Until(m => SessionHarness.IsEvent(m, "terminated"));
+
+        string[] order = ["progressStart", "progressEnd", "launch", "terminated"];
+        var names = seen.Select(m => (string?)m["event"] ?? (string?)m["command"]).Where(n => order.Contains(n)).ToList();
+        Assert.Equal(order, names);
+        SessionHarness.AssertResponse(seen.Single(m => SessionHarness.IsResponse(m, "launch")), request, success: false);
+        Assert.Equal(42, await child!.Exited.WaitAsync(Waits.Long, TestContext.Current.CancellationToken));
+        h.AssertQuiet();
+    }
 }
 
 /// <summary>

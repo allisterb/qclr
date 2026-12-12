@@ -436,3 +436,4 @@ docs/internal/
 .claude/agent-memory/
 .vscode/
 **/launchSettings.json
+**/qclr.targets.json
