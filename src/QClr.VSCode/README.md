@@ -179,7 +179,10 @@ The first F5 asks for two things, saved for that project in this workspace:
 
 The Tier 0 target isn't one of QCLR's SSH targets: the QNX Toolkit reaches it through `qconn`, so `qnxTarget` is a
 name from the QNX Toolkit's QNX Targets view or `host:port` (qconn's port, 8000 by default), never a QCLR target's
-name. "QCLR: Forget the Tier 0 Debug Target" asks again on the next F5. A `launch.json` configuration can set
+name. The choice is saved for the project in this workspace. A QCLR target is saved by name, and its host, port and
+CPU are read from the targets file on each F5, so after editing the target there (a new IP address, say) F5 just uses
+it; if the target is removed or renamed, F5 asks again. A target typed in or the QNX Toolkit's is saved as given.
+"QCLR: Forget the Tier 0 Debug Target" asks again on the next F5. A `launch.json` configuration can set
 `qnxTarget` and `arch` instead, e.g. `"qnxTarget": "192.0.2.10:8000", "arch": "x86_64"`. The extension builds the project first (the Debug configuration, which has the debug information
 GDB needs; `noBuild` skips it), so you don't need a `tasks.json`. The same build is offered as "qclr: build
 <project>" in Run Task. A `qclr` configuration's `args`, `preLaunchTask` and `postDebugTask` carry over to the QNX

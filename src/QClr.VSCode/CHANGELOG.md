@@ -10,14 +10,15 @@ Goes with QClr.Sdk 0.2.0-preview.
   from QClr.Sdk 0.2.0-preview (0.1.0-preview ignores it and reports QCLR1040 if you have no per-user targets file). A
   project's `QClrTargetsFile` property is honoured too.
 - Tier 0 debugging offers your QCLR targets as the target to debug on, through their `qconn` port, and takes the CPU
-  from the one you pick.
+  from the one you pick. It remembers the target by name and reads its host, port and CPU from the targets file on each
+  F5, so editing the target there is enough.
 - "QCLR: Edit Targets File" opens the project's targets file, or creates one from a commented template.
   - Targets files may hold comments, from QClr.Sdk 0.2.0-preview (0.1.0-preview's qclr-run doesn't read them).
+  - Targets files get a JSON schema, so the editor describes and checks each property.
 - "QCLR: Add Target" keeps a replaced target's `root` (with QClr.Sdk 0.2.0-preview).
 - The README has a command list, the attach properties and a troubleshooting table.
 - Fixed: the "Starting … on QNX" notification stayed up after a launch failed before the program started (for example
   on a target's unknown host key).
-  - Targets files get a JSON schema, so the editor describes and checks each property.
 
 ## 0.1.0 (preview)
 

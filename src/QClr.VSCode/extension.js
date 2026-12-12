@@ -271,22 +271,38 @@ async function build(project, framework) {
 }
 
 /** The QNX Toolkit target and CPU for a Tier 0 project: the launch's, else the one saved for this project in this
- * workspace, else asked (and saved). */
+ * workspace, else asked (and saved). A QCLR target is saved by name, and its host, qconnPort and CPU are read from the
+ * targets file on each launch. */
 async function tier0Target(config, info) {
     const key = `tier0:${config.project}`;
-    const saved = state.get(key) ?? {};
-    let target = config.qnxTarget ?? saved.target;
-    let arch = config.arch ?? saved.arch ?? (info.built.length === 1 ? info.built[0] : undefined);
+    let saved = state.get(key) ?? {};
+    const file = info.targetsFile || targetsFile(path.dirname(config.project));
+    const known = !config.qnxTarget && saved.name ? readQconnTargets(file) : undefined;
+    if (known === null) {
+        // kept: the file may be half edited
+        void vscode.window.showErrorMessage(`QCLR: couldn't read the Tier 0 target ${saved.name} from ${file}: fix the file's JSON and press F5 again.`);
+        return undefined;
+    }
+    const named = known?.find(t => t.name === saved.name);
+    if (known && !named) {
+        void vscode.window.showWarningMessage(`QCLR: the Tier 0 target ${saved.name} isn't in ${file} (with a host the QNX Toolkit can reach): choose another.`);
+        await state.update(key, undefined);
+        saved = {};
+    }
+    let target = config.qnxTarget ?? (named ? `${named.host}:${named.qconnPort}` : saved.target);
+    let arch = config.arch ?? named?.arch ?? saved.arch ?? (info.built.length === 1 ? info.built[0] : undefined);
     const ask = { target: !target, arch: !arch };
-    let archFrom = config.arch ? '"arch" in launch.json' : 'the saved CPU';
+    let archFrom = config.arch ? '"arch" in launch.json' : named ? `${named.name}'s CPU in ${file}` : 'the saved CPU';
+    let pickedName;
     if (ask.target) {
         const picked = await pickTier0Target(config.project, info);
         if (!picked) return undefined;
         target = picked.target;
+        pickedName = picked.name;
         // a QCLR target knows its CPU, over a single built architecture or a saved one; launch.json's "arch" still wins
         if (picked.arch && config.arch == null) {
             arch = picked.arch;
-            ask.arch = true;  // saved with the target
+            ask.arch = false;  // read from the targets file each time
             archFrom = `${picked.name}'s CPU in ${picked.file}`;
         }
     }
@@ -302,8 +318,10 @@ async function tier0Target(config, info) {
         void vscode.window.showErrorMessage(`QCLR: the target's CPU is ${arch} (from ${archFrom}), but ${info.targetName} is built for ${info.built.join(' and ')} (QClrArch). Build for ${arch} too, or change "arch" in launch.json, or run "QCLR: Forget the Tier 0 Debug Target" to choose again.`);
         return undefined;
     }
-    // only what was asked is saved: a value from launch.json stays there
-    if (ask.target || ask.arch) {
+    // only what was asked is saved: a value from launch.json stays there, and a QCLR target's address and CPU in its file
+    if (pickedName) {
+        await state.update(key, { name: pickedName, ...(ask.arch ? { arch } : {}) });
+    } else if (ask.target || ask.arch) {
         await state.update(key, { ...saved, ...(ask.target ? { target } : {}), ...(ask.arch ? { arch } : {}) });
     }
     return { target, arch };
@@ -523,8 +541,13 @@ function commandFolder() {
 
 /** A targets file's entries the QNX Toolkit can reach (host:qconnPort): [] if it is missing or unreadable. IPv6
  * addresses are left out, since host:port can't carry them. */
-function qconnTargets(file) {
+const qconnTargets = file => readQconnTargets(file) ?? [];
+
+/** As qconnTargets, but null when the file exists and can't be read or parsed (perhaps half edited); [] if missing. */
+function readQconnTargets(file) {
     try {
+        // a stat error other than ENOENT (ENOTDIR, EACCES) throws, so counts as unreadable
+        if (!isFile(file)) return [];
         // trimStart drops a byte order mark too (U+FEFF is JavaScript white space); comments and trailing commas are
         // allowed, as qclr-run allows them
         const doc = JSON.parse(withoutComments(fs.readFileSync(file, 'utf8').trimStart()));
@@ -536,7 +559,7 @@ function qconnTargets(file) {
                 arch: ARCHES.includes(t.arch) ? t.arch : 'x86_64'
             }));
     } catch {
-        return [];
+        return null;
     }
 }
 
