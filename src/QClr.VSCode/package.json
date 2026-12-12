@@ -2,7 +2,7 @@
   "name": "qclr-toolkit",
   "displayName": "QCLR Toolkit",
   "description": "Build, run and debug C# programs on QNX targets with QCLR",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "preview": true,
   "publisher": "AllisterBeharry",
   "license": "MIT",
@@ -52,6 +52,28 @@
     "onCommand:workbench.action.tasks.runTask"
   ],
   "contributes": {
+    "languages": [
+      {
+        "id": "jsonc",
+        "filenames": [
+          "qclr.targets.json"
+        ],
+        "filenamePatterns": [
+          "**/QClr/targets.json",
+          "**/qclr/targets.json"
+        ]
+      }
+    ],
+    "jsonValidation": [
+      {
+        "fileMatch": [
+          "qclr.targets.json",
+          "**/QClr/targets.json",
+          "**/qclr/targets.json"
+        ],
+        "url": "./schemas/qclr-targets.schema.json"
+      }
+    ],
     "commands": [
       {
         "command": "qclr.debugOnQnx",
@@ -66,6 +88,11 @@
       {
         "command": "qclr.setDefaultTarget",
         "title": "Set Default Target",
+        "category": "QCLR"
+      },
+      {
+        "command": "qclr.editTargets",
+        "title": "Edit Targets File",
         "category": "QCLR"
       },
       {

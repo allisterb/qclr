@@ -458,6 +458,61 @@ function targetsFile(start) {
         : path.join(os.homedir(), '.config', 'qclr', 'targets.json');
 }
 
+/** JSONC as JSON, as qclr-run reads it (System.Text.Json, comments skipped, trailing commas allowed): // and block
+ * comments become white space and a comma before ']' or '}' is dropped, outside strings only. An unterminated block
+ * comment is left in, so JSON.parse fails as qclr-run does. */
+function withoutComments(text) {
+    // the end of the comment at i, or -1 if none starts there (or it's unterminated)
+    const commentEnd = i => {
+        if (text[i] !== '/') return -1;
+        if (text[i + 1] === '/') {
+            const end = text.indexOf('\n', i);
+            return end < 0 ? text.length : end;
+        }
+        if (text[i + 1] === '*') {
+            const end = text.indexOf('*/', i + 2);
+            return end < 0 ? -1 : end + 2;
+        }
+        return -1;
+    };
+    let out = '';
+    for (let i = 0; i < text.length;) {
+        const c = text[i];
+        if (c === '"') {
+            const start = i;
+            for (i++; i < text.length && text[i] !== '"'; i++) {
+                if (text[i] === '\\') i++;
+            }
+            out += text.slice(start, ++i);
+            continue;
+        }
+        const end = commentEnd(i);
+        if (end >= 0) {
+            out += ' ';
+            i = end;
+            continue;
+        }
+        if (c === ',') {
+            // a trailing comma: only white space and comments before ']' or '}'
+            let j = i + 1;
+            for (;;) {
+                while (j < text.length && /\s/.test(text[j])) j++;
+                const after = commentEnd(j);
+                if (after < 0) break;
+                j = after;
+            }
+            // not right after '[', '{' or another comma: [ ,] and {,} stay invalid, as in qclr-run
+            if ((text[j] === ']' || text[j] === '}') && !/[[{,]$/.test(out.trimEnd())) {
+                i++;
+                continue;
+            }
+        }
+        out += c;
+        i++;
+    }
+    return out;
+}
+
 /** The folder the target commands work for, as F5 and the build would for that project: the active editor's file's
  * folder when it is in the workspace, else the first workspace folder. */
 function commandFolder() {
@@ -470,8 +525,9 @@ function commandFolder() {
  * addresses are left out, since host:port can't carry them. */
 function qconnTargets(file) {
     try {
-        // trimStart drops a byte order mark too (U+FEFF is JavaScript white space)
-        const doc = JSON.parse(fs.readFileSync(file, 'utf8').trimStart());
+        // trimStart drops a byte order mark too (U+FEFF is JavaScript white space); comments and trailing commas are
+        // allowed, as qclr-run allows them
+        const doc = JSON.parse(withoutComments(fs.readFileSync(file, 'utf8').trimStart()));
         return (Array.isArray(doc.targets) ? doc.targets : [])
             .filter(t => t && typeof t.name === 'string' && typeof t.host === 'string' && /^[A-Za-z0-9._-]+$/.test(t.host))
             .map(t => ({
@@ -500,7 +556,7 @@ async function addTarget(start = commandFolder(), file = targetsFile(start)) {
         { validateInput: v => /^[A-Za-z0-9._-]+(:\d{1,5})?$/.test(v.trim()) ? undefined : 'host or host:port' });
     if (!address) return;
     const [host, port] = address.trim().split(':');
-    const user = await ask('user', 'The user qclr-run logs in as (it needs write access to /tmp)',
+    const user = await ask('user', 'The user qclr-run logs in as (it needs write access to the target\'s root folder, /tmp/qclr unless changed)',
         { value: 'root', validateInput: v => /^[A-Za-z0-9._-]+$/.test(v) ? undefined : 'A user name' });
     if (!user) return;
     const key = (await vscode.window.showOpenDialog({
@@ -540,6 +596,72 @@ async function addTarget(start = commandFolder(), file = targetsFile(start)) {
     }
     const line = r.stdout.split(/\r?\n/).find(l => l.startsWith('target ')) ?? `target ${name} added`;
     void vscode.window.showInformationMessage(`QCLR: ${line}`);
+}
+
+/** The folder of the project the active editor's file belongs to: the nearest folder with a .csproj, from the file's
+ * folder up to its workspace folder; else commandFolder(). */
+function projectFolder() {
+    const uri = vscode.window.activeTextEditor?.document.uri;
+    const workspace = uri?.scheme === 'file' ? vscode.workspace.getWorkspaceFolder(uri) : undefined;
+    if (workspace) {
+        const top = workspace.uri.fsPath;
+        for (let dir = path.dirname(uri.fsPath); ; dir = path.dirname(dir)) {
+            try {
+                if (fs.readdirSync(dir).some(f => f.toLowerCase().endsWith('.csproj'))) return dir;
+            } catch {
+                break;
+            }
+            if (path.relative(top, dir) === '' || path.dirname(dir) === dir) break;
+        }
+    }
+    return commandFolder();
+}
+
+/** "QCLR: Edit Targets File": opens the targets file the current project uses. With QCLR_TARGETS_FILE set, only that
+ * file (created if missing). Otherwise a project's qclr.targets.json opens directly; without one, it offers to create
+ * one for this project from the commented template, or to open (creating if missing) the per-user file. A created
+ * per-user or QCLR_TARGETS_FILE file is plain JSON, which every qclr-run reads (QClr.Sdk 0.1.0-preview's rejects
+ * comments); a project file is only read by later SDKs, which accept them. */
+async function editTargets(context) {
+    const title = 'QCLR: Edit Targets File';
+    const folder = projectFolder();
+    const resolved = targetsFile(folder);
+    let target;
+    if (process.env.QCLR_TARGETS_FILE || path.basename(resolved).toLowerCase() === PROJECT_TARGETS) {
+        target = { file: resolved, commented: false };
+        if (!isFile(resolved)) {
+            const create = await vscode.window.showQuickPick([{ label: `$(new-file) Create ${resolved}`, description: 'QCLR_TARGETS_FILE' }],
+                { title, placeHolder: 'QCLR_TARGETS_FILE names a file that doesn\'t exist yet' });
+            if (!create) return;
+        }
+    } else {
+        const items = [
+            ...(folder ? [{ label: '$(new-file) Create qclr.targets.json for this project', description: folder,
+                detail: 'Used instead of your per-user file for the projects in this folder and below (needs QClr.Sdk 0.2.0-preview or later). Keep it out of source control.',
+                file: path.join(folder, PROJECT_TARGETS), commented: true }] : []),
+            { label: `$(home) ${isFile(resolved) ? 'Open' : 'Create'} your per-user targets file`, description: resolved,
+                detail: 'Used by every project without a qclr.targets.json of its own.', file: resolved, commented: false }
+        ];
+        target = await vscode.window.showQuickPick(items, { title, placeHolder: 'This project has no qclr.targets.json of its own' });
+        if (!target) return;
+    }
+
+    if (!isFile(target.file)) {
+        const template = fs.readFileSync(path.join(context.extensionPath, 'templates', 'targets.jsonc'), 'utf8');
+        const text = target.commented ? template : JSON.stringify(JSON.parse(withoutComments(template)), null, 2) + '\n';
+        try {
+            fs.mkdirSync(path.dirname(target.file), { recursive: true });
+            // 'wx': never overwrite; a file that appeared meanwhile is opened below
+            fs.writeFileSync(target.file, text, { flag: 'wx' });
+            output.appendLine(`created ${target.file} from the template`);
+        } catch (e) {
+            if (!(e.code === 'EEXIST' && isFile(target.file))) {
+                void vscode.window.showErrorMessage(`QCLR: couldn't create ${target.file}: ${e.message}`);
+                return;
+            }
+        }
+    }
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(target.file)));
 }
 
 async function setDefaultTarget() {
@@ -588,6 +710,7 @@ function activate(context) {
         }),
         vscode.commands.registerCommand('qclr.addTarget', () => addTarget()),
         vscode.commands.registerCommand('qclr.setDefaultTarget', setDefaultTarget),
+        vscode.commands.registerCommand('qclr.editTargets', () => editTargets(context)),
         vscode.tasks.registerTaskProvider(TYPE, taskProvider),
         vscode.commands.registerCommand('qclr.forgetTier0Target', async () => {
             const keys = state.keys().filter(k => k.startsWith('tier0:'));

@@ -631,6 +631,147 @@ public sealed class TargetStoreTests : IDisposable
     public void CheckAccepts_OtherFileAndKnownHosts_Accepts(string name) =>
         TargetStore.Load(temp.Combine("QClr", name)).CheckAccepts(Qemu());
 
+    // JSONC: comments and trailing commas are read; Save writes plain JSON
+
+    private static string TemplatePath =>
+        Path.Combine(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..")), "src", "QClr.VSCode", "templates", "targets.jsonc");
+
+    [Theory]
+    [InlineData("targets.json")]
+    [InlineData(TargetStore.ProjectFileName)]
+    public void Load_TheVsCodeTemplate_GivesItsOneTarget(string name)
+    {
+        Assert.True(File.Exists(TemplatePath), $"{TemplatePath} is missing");
+        var file = temp.File(name, File.ReadAllText(TemplatePath));
+
+        var target = Assert.Single(TargetStore.Load(file).Targets);
+
+        Assert.Equal(new Target("mypi", "192.0.2.10", 22, "root", "~/.ssh/id_ed25519", null, "aarch64", "/tmp/qclr", true, 8000), target);
+        Assert.Same(target.Validated(), target);
+    }
+
+    [Fact]
+    public void Load_CommentsEverywhereAndTrailingCommas_AreAccepted()
+    {
+        temp.File(FilePath, """
+            // leading line comment
+            /* leading block
+               comment */
+            {
+              "version": 1, // after a value
+              "targets": [ /* before the first target */
+                {
+                  // inside a target
+                  "name": "pi", /* between properties */ "host": "pi.local",
+                  "identity": "k",
+                  "qconnPort": /* before a value */ 8123,
+                },
+                // between targets
+                { "name": "qemu", "host": "qemu.local", "identity": "k", "default": true, },
+                /* after the last target */
+              ],
+            }
+            // trailing comment
+            """);
+
+        var targets = TargetStore.Load(FilePath).Targets;
+
+        Assert.Equal(["pi", "qemu"], targets.Select(t => t.Name));
+        Assert.Equal(8123, targets[0].QconnPort);
+        Assert.Equal("pi.local", targets[0].Host);
+        Assert.True(targets[1].IsDefault);
+    }
+
+    [Fact]
+    public void Load_CommentMarkersInsideStrings_AreKeptIntact()
+    {
+        temp.File(FilePath, """
+            { "targets": [ { "name": "pi", "host": "pi.local", "identity": "C://keys/k /* not a comment */", "root": "/tmp//qclr",
+                             "knownHosts": "//server/share/known_hosts" } ] } // a real comment
+            """);
+
+        var target = Assert.Single(TargetStore.Load(FilePath).Targets);
+
+        Assert.Equal("C://keys/k /* not a comment */", target.Identity);
+        Assert.Equal("/tmp//qclr", target.Root);
+        Assert.Equal("//server/share/known_hosts", target.KnownHosts);
+    }
+
+    [Fact]
+    public void Save_AfterLoadingJsonc_WritesPlainJsonKeepingUnknownProperties()
+    {
+        temp.File(FilePath, """
+            // a comment
+            {
+              "version": 1,
+              "targets": [
+                {
+                  /* the extension's own data */
+                  "name": "pi", "host": "pi.local", "identity": "k", "default": true,
+                  "debug": { "socket": "/tmp/nanoclr.sock", }, // trailing comma inside
+                },
+              ],
+            }
+            """);
+        var store = TargetStore.Load(FilePath);
+
+        store.Put(store.Find("pi")! with { Host = "pi4.local" });
+        store.Put(Qemu());
+        store.Save();
+
+        var text = File.ReadAllText(FilePath);
+        Assert.DoesNotContain("//", text);
+        Assert.DoesNotContain("/*", text);
+        var json = JsonNode.Parse(text)!; // strict: no comments or trailing commas allowed
+        Assert.Equal("/tmp/nanoclr.sock", (string?)json["targets"]![0]!["debug"]!["socket"]);
+        Assert.Equal(["pi4.local", "qemu.local"], TargetStore.Load(FilePath).Targets.Select(t => t.Host));
+    }
+
+    [Fact]
+    public void Targets_ProjectFileWithKnownHostsCommentedOut_IsAccepted()
+    {
+        var store = TargetStore.Load(temp.File(TargetStore.ProjectFileName, """
+            { "targets": [ {
+                "name": "pi", "host": "pi.local", "identity": "k",
+                // "knownHosts": "./known_hosts",
+                /* "knownHosts": "./other", */
+            } ] }
+            """));
+
+        Assert.Null(Assert.Single(store.Targets).KnownHosts);
+    }
+
+    [Fact]
+    public void Targets_ProjectFileJsoncWithKnownHosts_ThrowsQclr1055()
+    {
+        var store = TargetStore.Load(temp.File(TargetStore.ProjectFileName, """
+            { "targets": [ {
+                "name": "pi", "host": "pi.local", "identity": "k",
+                // trusted, honest
+                "knownHosts": "./known_hosts", /* still refused */
+            } ] }
+            """));
+
+        Assert.Equal("QCLR1055", Assert.Throws<ToolException>(() => store.Targets).Code);
+    }
+
+    [Theory]
+    [InlineData("{ \"targets\": [ ] ")]
+    [InlineData("{ \"targets\": [ ] } /* unterminated")]
+    [InlineData("{ \"targets\": [ ,] }")]
+    [InlineData("{ \"targets\": [ ], , }")]
+    [InlineData("# not a comment\n{ \"targets\": [ ] }")]
+    [InlineData("{ 'targets': [ ] }")]
+    public void Load_InvalidJsonc_ThrowsNotValidJson(string content)
+    {
+        temp.File(FilePath, content);
+
+        var e = Assert.Throws<ToolException>(() => TargetStore.Load(FilePath));
+
+        Assert.Contains("is not valid JSON", e.Message);
+        Assert.Contains(FilePath, e.Message);
+    }
+
     [Fact]
     public void Put_KnownHostsIntoAFileNamedTargetsJson_IsAccepted()
     {

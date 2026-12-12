@@ -25,7 +25,8 @@ The packages are read from the NuGet folders src/QClr.Debug's project.assets.jso
 decides what is described.
 
 The .vsix holds [Content_Types].xml, extension.vsixmanifest and extension/: package.json, extension.js (the launch
-configuration provider: plain JavaScript, no packages), README.md, CHANGELOG.md, the icon (package.json's, a PNG of at
+configuration provider: plain JavaScript, no packages), README.md, CHANGELOG.md, templates/targets.jsonc and
+schemas/qclr-targets.schema.json (QCLR: Edit Targets File's template and the targets file's schema), the icon (package.json's, a PNG of at
 least 128x128 or the pack fails), LICENSE.txt (the repository's), THIRD-PARTY-NOTICES.txt, notices/ and bin/. Install it with VS Code's "Extensions: Install from
 VSIX..." or code --install-extension FILE. Prints the .vsix path and its size; exits 1 on any failure.
 """
@@ -66,7 +67,11 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 """
 CONTENT_TYPES = {".json": "application/json", ".vsixmanifest": "text/xml", ".md": "text/markdown",
                  ".txt": "text/plain", ".rtf": "application/rtf", ".dll": "application/octet-stream",
-                 ".js": "application/javascript", ".png": "image/png"}
+                 ".js": "application/javascript", ".png": "image/png", ".jsonc": "application/json"}
+# the extension's own files besides package.json's icon (the template "QCLR: Edit Targets File" copies, the targets
+# file's JSON schema)
+EXTENSION_FILES = ("package.json", "extension.js", "README.md", "CHANGELOG.md", "templates/targets.jsonc",
+                   "schemas/qclr-targets.schema.json")
 # --release refuses uncommitted changes in these (the published .vsix must be what a commit holds)
 RELEASE_TREES = (REPO / "src" / "QClr.Debug", EXTENSION, DEBUGGER_LIBS)
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -340,7 +345,7 @@ def main():
     stage = work / "stage"
     ext_dir = stage / "extension"
     stage_bin(published, ext_dir / "bin", names)
-    for f in ("package.json", "extension.js", "README.md", "CHANGELOG.md", *([pkg["icon"]] if pkg.get("icon") else [])):
+    for f in (*EXTENSION_FILES, *([pkg["icon"]] if pkg.get("icon") else [])):
         if not (EXTENSION / f).is_file():
             fail(f"{EXTENSION / f} is missing")
         (ext_dir / f).parent.mkdir(parents=True, exist_ok=True)

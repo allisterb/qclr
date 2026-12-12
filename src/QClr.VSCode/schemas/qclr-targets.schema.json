@@ -1,0 +1,79 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "QCLR targets",
+  "description": "The QNX targets dotnet run and F5 deploy to over SSH (qclr-run's targets file: qclr.targets.json in a project's folder or above it, else %APPDATA%\\QClr\\targets.json or ~/.config/qclr/targets.json).",
+  "type": "object",
+  "allowTrailingCommas": true,
+  "required": [ "targets" ],
+  "properties": {
+    "version": {
+      "description": "The file's format version: 1.",
+      "const": 1
+    },
+    "targets": {
+      "description": "The targets. Exactly one should have \"default\": true.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [ "name", "host", "identity" ],
+        "properties": {
+          "name": {
+            "description": "A name for the target: QClrTarget, QCLR_TARGET or launch.json's \"target\" picks it. Letters, digits, '.', '_', '+' and '-', not starting with '-', and not '.' or '..'.",
+            "type": "string",
+            "pattern": "^(?!-)(?!\\.\\.?$)[A-Za-z0-9._+-]+$"
+          },
+          "host": {
+            "description": "The target's host name or IP address. When it changes, run \"QCLR: Add Target\" with the same name: it checks the new host key and adds it to ~/.ssh/known_hosts (it asks for user and key again, detects the CPU, and keeps root and qconnPort).",
+            "type": "string",
+            "minLength": 1
+          },
+          "port": {
+            "description": "The target's SSH port (default 22).",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "default": 22
+          },
+          "user": {
+            "description": "The user qclr-run logs in as (default root). It needs write access to root.",
+            "type": "string",
+            "pattern": "^(?!-)(?!\\.\\.?$)[A-Za-z0-9._+-]+$",
+            "default": "root"
+          },
+          "identity": {
+            "description": "The SSH private key (no passphrase) that logs in to the target. \"~\" is your home folder.",
+            "type": "string",
+            "minLength": 1
+          },
+          "knownHosts": {
+            "description": "Another known_hosts file (default ~/.ssh/known_hosts). Not allowed in a project's qclr.targets.json (QCLR1055): a repository mustn't vouch for its own hosts' keys.",
+            "type": [ "string", "null" ]
+          },
+          "arch": {
+            "description": "The target's CPU: x86_64, or aarch64 (a Raspberry Pi 4).",
+            "enum": [ "x86_64", "aarch64" ],
+            "default": "x86_64"
+          },
+          "root": {
+            "description": "The absolute folder on the target that QCLR deploys apps and runtimes into (default /tmp/qclr).",
+            "type": "string",
+            "pattern": "^(/|(/(?!-)(?!\\.\\.?(/|$))[A-Za-z0-9._+-]+)+)$",
+            "default": "/tmp/qclr"
+          },
+          "qconnPort": {
+            "description": "qconn's port on the target, for debugging Tier 0 (netrt1.0) programs through QNX's QNX Toolkit (default 8000).",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "default": 8000
+          },
+          "default": {
+            "description": "The target used when none is named.",
+            "type": "boolean",
+            "default": false
+          }
+        }
+      }
+    }
+  }
+}

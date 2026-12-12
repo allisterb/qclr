@@ -18,7 +18,7 @@ QCLR has multiple tiers for .NET execution. The .NET project's target framework 
 ## Usage
 
 ```xml
-<Project Sdk="QClr.Sdk/0.1.0-preview">
+<Project Sdk="QClr.Sdk/0.2.0-preview">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -42,7 +42,7 @@ Targets are added with `qclr-run`, which this package carries (`dotnet nuget loc
 cache's folder):
 
 ```
-dotnet exec "<global-packages>/qclr.sdk/0.1.0-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --user root --identity ~/.ssh/id_ed25519
+dotnet exec "<global-packages>/qclr.sdk/0.2.0-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --user root --identity ~/.ssh/id_ed25519
 ```
 
 The first time, it stops with the target's host key fingerprint: check it against the target's console, then run the

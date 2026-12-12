@@ -95,13 +95,18 @@ public sealed class TargetStore
         return null;
     }
 
+    /// <summary>
+    /// The targets file at <paramref name="path"/>, or an empty one if it doesn't exist. Comments (// and /* */) and
+    /// trailing commas are allowed, as in the QCLR extension's template; <see cref="Save"/> writes plain JSON, so a
+    /// rewrite drops them.
+    /// </summary>
     public static TargetStore Load(string? path = null)
     {
         path ??= DefaultPath;
         if (!File.Exists(path)) return new(path, new JsonObject { ["version"] = 1, ["targets"] = new JsonArray() });
         try
         {
-            return JsonNode.Parse(File.ReadAllText(path)) is JsonObject o && o["targets"] is JsonArray ? new(path, o)
+            return JsonNode.Parse(File.ReadAllText(path), documentOptions: readOptions) is JsonObject o && o["targets"] is JsonArray ? new(path, o)
                  : throw new ToolException($"{path} has no 'targets' array");
         }
         catch (JsonException e) { throw new ToolException($"{path} is not valid JSON: {e.Message}"); }
@@ -223,6 +228,9 @@ public sealed class TargetStore
 
     /// <summary>A project's targets file, found in the project's folder or above it.</summary>
     public const string ProjectFileName = "qclr.targets.json";
+
+    // comments and trailing commas, as JSONC (the extension's template has both kinds of comment)
+    private static readonly JsonDocumentOptions readOptions = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
 
     // Save's renames: up to 5 tries, 50 ms more apart each time (half a second in all)
     private const int SaveAttempts = 5, SaveRetryMs = 50;

@@ -321,7 +321,8 @@ public static class Program
         var log = Logger(a.Flag("-v"));
         var target = new Target(name, a.Required("--host"), int.TryParse(a.Option("--port") ?? "22", out var port) ? port : 0,
                                 a.Option("--user") ?? "root", a.Required("--identity"), a.Option("--known-hosts"),
-                                a.Option("--arch") ?? "x86_64", a.Option("--root") ?? TargetStore.DefaultRoot,
+                                // a replaced target keeps its root unless one is given (as its qconn port, below)
+                                a.Option("--arch") ?? "x86_64", a.Option("--root") ?? store.Find(name)?.Root ?? TargetStore.DefaultRoot,
                                 a.Flag("--default") || store.Targets.Count == 0 || store.Find(name)?.IsDefault == true,
                                 // a replaced target keeps its qconn port unless one is given
                                 a.Option("--qconn-port") is { } qconn
@@ -519,7 +520,7 @@ public static class Program
                            and writes run.sh, doesn't run
           qclr-run target  add NAME --host HOST --identity KEY [--port 22] [--user root] [--known-hosts FILE]
                                [--arch x86_64|aarch64] [--root /tmp/qclr] [--qconn-port 8000] [--default]
-                               [--host-key SHA256:...]
+                               [--host-key SHA256:...]   (replacing NAME keeps its root and qconn port unless given)
           qclr-run target  list | remove NAME | default NAME | resolve [NAME]
           qclr-run unlock  TARGET
           qclr-run clean   TARGET --apps|--runtimes|--all

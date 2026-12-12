@@ -14,6 +14,18 @@ QCLR runs C# on QNX in three tiers:
 
 This is a **preview**: QCLR has been tested on a QEMU x86_64 guest and a Raspberry Pi 4 running QNX 8.
 
+## Commands
+
+Run them from the command palette (Ctrl+Shift+P):
+
+| Command | What it does |
+|---|---|
+| **QCLR: Debug on QNX** | Builds, deploys and debugs: the folder's `qclr` launch configuration, or the program it finds ([step 4](#4-choose-start-debugging-from-the-run-menu-or-press-f5)) |
+| **QCLR: Add Target** | Adds a QNX target, or replaces the one with the same name, after checking its SSH host key ([step 3](#3-add-your-target)) |
+| **QCLR: Set Default Target** | Lists the targets in the file in use and makes the one you pick the default |
+| **QCLR: Edit Targets File** | Opens the targets file in use, or creates one from a commented template ([step 3](#3-add-your-target)) |
+| **QCLR: Forget the Tier 0 Debug Target** | Clears the Tier 0 target and CPU saved for this workspace, so the next F5 asks again ([Tier 0](#tier-0-netrt10)) |
+
 ## Getting started
 
 ### 1. Requirements
@@ -29,7 +41,7 @@ This is a **preview**: QCLR has been tested on a QEMU x86_64 guest and a Raspber
 A QCLR project is an ordinary SDK-style `.csproj` that uses the `QClr.Sdk` package from nuget.org e.g. for .NET 10 projects (Tier 2):
 
 ```xml
-<Project Sdk="QClr.Sdk/0.1.0-preview">
+<Project Sdk="QClr.Sdk/0.2.0-preview">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -46,15 +58,21 @@ and `libssl.so.3`), which many QNX images lack.
 
 Build your project once (`dotnet build`), so `QClr.Sdk` is in your NuGet cache. Then run **"QCLR: Add Target"** from
 the command palette (Ctrl+Shift+P). It asks for:
-- a name for the target;
-- its host name or IP address;
-- the user to log in as (`root` by default);
-- the SSH private key that logs in, without a passphrase.
+- a name for the target (letters, digits, `.`, `_` and `-`);
+- its host name or IP address, with `:port` if its SSH server isn't on port 22 (`192.0.2.10:2222`);
+- the user to log in as (`root` by default; it needs write access to the target's root folder, `/tmp/qclr`);
+- the SSH private key that logs in, without a passphrase (the private key, not its `.pub` file).
+
+It then connects and detects the target's CPU (`x86_64` or `aarch64`). If a target with that name exists, it asks
+before replacing it: that's also how you update a target whose address changed.
 
 The first time, it shows the target's host key fingerprint. Compare it with the one the target's own console prints
 (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) before trusting it; the key then goes into your
-`~/.ssh/known_hosts`. The first target you add becomes the default; **"QCLR: Set Default Target"** changes it, and a
-launch configuration's `target` picks another one.
+`~/.ssh/known_hosts`. The first target you add becomes the default.
+
+**"QCLR: Set Default Target"** lists the targets in the file in use and makes the one you pick the default: the one
+`dotnet run` and F5 use when no target is named. A launch configuration's `target` picks another one for that
+configuration.
 
 QCLR keeps its targets in a file of its own (`%APPDATA%\QClr\targets.json` on Windows, `~/.config/qclr/targets.json`
 on Linux). A project can have its own instead: a `qclr.targets.json` in the project's folder, or in a folder above it
@@ -66,11 +84,18 @@ addresses and key paths, so it usually belongs in `.gitignore`. It can't name a 
 is used), so a repository can't vouch for its own hosts' keys through it. That isn't a sandbox: building a repository
 runs its code, so build only repositories you trust.
 
+**"QCLR: Edit Targets File"** opens the project's `qclr.targets.json`. Without one, it offers to create it beside the
+project, from a template whose comments explain each setting, or to open your per-user file (created as plain JSON if
+you have none). Hovering over a property in the editor describes it, too. When a target's address changes, run "QCLR:
+Add Target" with the same name rather than editing `host`: it checks the new host key and adds it to
+`~/.ssh/known_hosts`. It asks for the user and key again and detects the CPU; it keeps `root` and `qconnPort`. That
+command, and "Set Default Target", rewrite the file without its comments.
+
 From a terminal, the same tool is `qclr-run` in the `QClr.Sdk` package
 (`dotnet nuget locals global-packages -l` prints the cache's folder):
 
 ```powershell
-dotnet exec "<global-packages>/qclr.sdk/0.1.0-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --user root --identity ~/.ssh/id_ed25519
+dotnet exec "<global-packages>/qclr.sdk/0.2.0-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --user root --identity ~/.ssh/id_ed25519
 ```
 
 There, an unknown host key stops the command with its fingerprint: check it, then run the command again with
@@ -110,6 +135,7 @@ To keep settings, add a configuration to `.vscode/launch.json` ("Add Configurati
 | `project` | the `.csproj`; if it is left out, the workspace's project, or the one you pick. A relative path is taken from the workspace folder |
 | `target` | the target's name (default: the project's `QClrTarget`, then the `QCLR_TARGET` variable, then the default target) |
 | `framework` | only for a multi-targeted project: the leg to debug (`net10.0`, `netnano1.0` or `netrt1.0`) |
+| `assemblyName` | the app's assembly name, if it differs from the project file's name |
 | `qnxTarget`, `arch` | `netrt1.0` only: see [Tier 0](#tier-0-netrt10) |
 | `configuration` | default `Debug` |
 | `args` | the program's arguments (nanoCLR takes none) |
@@ -151,8 +177,10 @@ The first F5 asks for two things, saved for that project in this workspace:
 2. **Its CPU,** unless a QCLR target was picked: `x86_64` or `aarch64`. The QNX Toolkit doesn't check it, and a
    program built for the other CPU fails with "Exec format error".
 
-"QCLR: Forget the Tier 0 Debug Target" asks again on the next F5. A `launch.json` configuration can set `qnxTarget`
-and `arch` instead. The extension builds the project first (the Debug configuration, which has the debug information
+The Tier 0 target isn't one of QCLR's SSH targets: the QNX Toolkit reaches it through `qconn`, so `qnxTarget` is a
+name from the QNX Toolkit's QNX Targets view or `host:port` (qconn's port, 8000 by default), never a QCLR target's
+name. "QCLR: Forget the Tier 0 Debug Target" asks again on the next F5. A `launch.json` configuration can set
+`qnxTarget` and `arch` instead, e.g. `"qnxTarget": "192.0.2.10:8000", "arch": "x86_64"`. The extension builds the project first (the Debug configuration, which has the debug information
 GDB needs; `noBuild` skips it), so you don't need a `tasks.json`. The same build is offered as "qclr: build
 <project>" in Run Task. A `qclr` configuration's `args`, `preLaunchTask` and `postDebugTask` carry over to the QNX
 Toolkit's session; its `configuration` and `justMyCode` don't apply.
@@ -191,7 +219,29 @@ Then use "QCLR: attach to nanoCLR on QNX", with `port` from its `[qclr-run] debu
 }
 ```
 
+| Property | Meaning |
+|---|---|
+| `runtime` | `mono` (the default) or `nanoclr` |
+| `port` | the debugger's port on this PC, from the `[qclr-run] debugger: 127.0.0.1:N` line |
+| `address` | where the debugger or its forward listens (default `127.0.0.1`) |
+| `tokenFile` | nanoCLR only: the token file the program was started with |
+| `symbols` | nanoCLR only: the folders of the `.pe` files (with their `.pdbx` and `.pdb`), from the `[qclr-run] symbols:` lines |
+| `justMyCode` | default `true`, as for launch |
+
 Disconnect leaves the program running.
+
+## Troubleshooting
+
+| Message | Cause and fix |
+|---|---|
+| `QCLR1040: no QNX target` | No targets file, or no default target in it. Run "QCLR: Add Target", or "Set Default Target" |
+| `<host> has no key in …known_hosts` | The target's address changed, or it was never added. Run "QCLR: Add Target" with the target's name and its current address: it shows the host key's fingerprint to check, then records it |
+| `<host> offered …, which differs from its key in <file>` | The target was reinstalled, so its host key changed. Remove the old key (`ssh-keygen -R <host> -f <file>`), then run "QCLR: Add Target" again and check the new fingerprint on the target's console |
+| `cannot connect to root@<host>:22` | The target is off, at another address, or its SSH server isn't running. Check the address (on the target: `ifconfig`) and update it with "QCLR: Add Target" |
+| `getaddrinfo ENOTFOUND <name>` (Tier 0) | The Tier 0 target was given as a name the QNX Toolkit doesn't know, such as a QCLR target's name. Run "QCLR: Forget the Tier 0 Debug Target", then press F5 and enter `host:8000` |
+| "Exec format error" (Tier 0) | The program was built for the other CPU. Set `arch` (or forget the Tier 0 target and pick again) |
+
+The Output panel's **QCLR** channel logs the commands the extension runs and their output.
 
 ## Not supported
 
