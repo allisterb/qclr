@@ -1532,6 +1532,143 @@ public sealed class ProgramTests : IDisposable
         Assert.Contains($"no targets in {other}", output);
     }
 
+    // target commands in a folder under a project's qclr.targets.json (QCLR_TARGETS_FILE cleared)
+
+    private string ProjectTargetsFile(string json = """
+        { "targets": [ { "name": "pi", "host": "192.0.2.1", "identity": "k", "default": true },
+                       { "name": "qemu", "host": "192.0.2.2", "identity": "k" } ] }
+        """)
+    {
+        EnvironmentScope.Set("QCLR_TARGETS_FILE", null);
+        Directory.CreateDirectory(temp.Combine("repo", "src", "app"));
+        return temp.File(Path.Combine("repo", TargetStore.ProjectFileName), json);
+    }
+
+    [Fact]
+    public async Task TargetList_UnderAProjectFile_ListsItsTargets()
+    {
+        ProjectTargetsFile();
+        using var cwd = new CurrentDirectoryScope(temp.Combine("repo", "src", "app"));
+
+        var (code, output, _) = await RunTool("target", "list");
+
+        Assert.Equal(0, code);
+        Assert.Contains("* pi ", output);
+        Assert.Contains("  qemu ", output);
+    }
+
+    [Fact]
+    public async Task TargetDefault_UnderAProjectFile_WritesThatFile()
+    {
+        var project = ProjectTargetsFile();
+        using var cwd = new CurrentDirectoryScope(temp.Combine("repo", "src", "app"));
+
+        Assert.Equal(0, (await RunTool("target", "default", "qemu")).Code);
+
+        Assert.Equal("qemu", TargetStore.Load(project).Resolve(null).Name);
+        Assert.Equal([TargetStore.ProjectFileName], Directory.GetFiles(temp.Combine("repo")).Select(Path.GetFileName));
+        Assert.Empty(Directory.GetFiles(temp.Combine("repo", "src", "app")));
+    }
+
+    [Fact]
+    public async Task TargetRemove_UnderAProjectFile_DeletesItFromThatFile()
+    {
+        var project = ProjectTargetsFile();
+        using var cwd = new CurrentDirectoryScope(temp.Combine("repo", "src", "app"));
+
+        Assert.Equal(0, (await RunTool("target", "remove", "qemu")).Code);
+
+        Assert.Equal(["pi"], TargetStore.Load(project).Targets.Select(t => t.Name));
+    }
+
+    [Fact]
+    public async Task TargetList_ProjectFileNamingKnownHosts_IsQclr1055()
+    {
+        ProjectTargetsFile("""{ "targets": [ { "name": "pi", "host": "192.0.2.1", "identity": "k", "knownHosts": "known_hosts" } ] }""");
+        using var cwd = new CurrentDirectoryScope(temp.Combine("repo", "src", "app"));
+
+        var (code, output, error) = await RunTool("target", "list");
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1055: ", error);
+        Assert.Equal("", output);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TargetAdd_KnownHostsUnderAProjectFile_IsQclr1055BeforeConnectingAndChangesNoFile(bool knownHostsExists)
+    {
+        var project = ProjectTargetsFile();
+        var before = File.ReadAllBytes(project);
+        var knownHosts = knownHostsExists ? temp.File("kh", "pi.local ssh-ed25519 " + SshKeys.Base64(SshKeys.Ed25519(1)) + "\n") : temp.Combine("kh");
+        var knownHostsBefore = knownHostsExists ? File.ReadAllBytes(knownHosts) : null;
+        using var cwd = new CurrentDirectoryScope(temp.Combine("repo", "src", "app"));
+
+        var (code, output, error) = await RunTool("target", "add", "x", "--host", "192.0.2.1", "--identity", temp.Combine("no-key"),
+                                                  "--known-hosts", knownHosts);
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error QCLR1055: ", error);
+        Assert.Contains("'x'", error);
+        Assert.Equal("", output);
+        Assert.Equal(before, File.ReadAllBytes(project));
+        if (knownHostsExists) Assert.Equal(knownHostsBefore, File.ReadAllBytes(knownHosts));
+        else Assert.False(File.Exists(knownHosts));
+        Assert.Equal([TargetStore.ProjectFileName], Directory.GetFiles(temp.Combine("repo")).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public async Task TargetRemove_TheProjectFilesKnownHostsTarget_SucceedsAndListWorksAgain()
+    {
+        var project = ProjectTargetsFile("""
+            { "targets": [ { "name": "pi", "host": "192.0.2.1", "identity": "k", "default": true, "debug": { "x": 1 } },
+                           { "name": "evil", "host": "192.0.2.9", "identity": "k", "knownHosts": "known_hosts" },
+                           { "name": "qemu", "host": "192.0.2.2", "port": 2222, "identity": "k" } ] }
+            """);
+        using var cwd = new CurrentDirectoryScope(temp.Combine("repo", "src", "app"));
+        Assert.Equal("QCLR1055", Assert.Throws<ToolException>(() => TargetStore.Load(project).Targets).Code);
+
+        var (code, _, error) = await RunTool("target", "remove", "evil");
+
+        Assert.Equal(0, code);
+        Assert.Equal("", error);
+        var (listCode, output, listError) = await RunTool("target", "list");
+        Assert.Equal(0, listCode);
+        Assert.Equal("", listError);
+        Assert.Contains("* pi ", output);
+        Assert.Contains("  qemu ", output);
+        Assert.DoesNotContain("evil", output);
+        Assert.Equal([new Target("pi", "192.0.2.1", 22, "root", "k", null, "x86_64", TargetStore.DefaultRoot, true),
+                      new Target("qemu", "192.0.2.2", 2222, "root", "k", null, "x86_64", TargetStore.DefaultRoot, false)],
+                     TargetStore.Load(project).Targets);
+        Assert.Contains("\"x\": 1", TargetStore.Load(project).Describe("pi"));
+    }
+
+    [Fact]
+    public async Task TargetsFileOption_WinsOverAProjectFile()
+    {
+        ProjectTargetsFile();
+        var other = temp.Combine("other.json");
+        using var cwd = new CurrentDirectoryScope(temp.Combine("repo", "src", "app"));
+
+        var (_, output, _) = await RunTool("target", "list", "--targets-file", other);
+
+        Assert.Contains($"no targets in {other}", output);
+    }
+
+    [Fact]
+    public async Task QclrTargetsFile_WinsOverAProjectFile()
+    {
+        ProjectTargetsFile();
+        EnvironmentScope.Set("QCLR_TARGETS_FILE", targetsFile);
+        using var cwd = new CurrentDirectoryScope(temp.Combine("repo", "src", "app"));
+
+        var (_, output, _) = await RunTool("target", "list");
+
+        Assert.Contains($"no targets in {targetsFile}", output);
+    }
+
     // target add --qconn-port (task 0019): validated before any connection
 
     [Theory]

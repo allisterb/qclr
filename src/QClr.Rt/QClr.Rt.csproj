@@ -49,4 +49,8 @@
        (NETSDK1005) -->
   <Target Name="RunResolvePackageDependencies" />
 
+  <!-- task 0025: every unsafe site, import and Unsafe/MemoryMarshal call needs a // SAFETY: comment (QCLR2011, an
+       error here) -->
+  <Import Project="..\QClr.Analyzers\QClr.Safety.targets" />
+
 </Project>

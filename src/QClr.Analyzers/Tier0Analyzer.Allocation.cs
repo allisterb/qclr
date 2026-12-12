@@ -21,7 +21,7 @@ namespace QClr.Analyzers
     public sealed partial class Tier0Analyzer
     {
         #region Methods
-        private static void InitializeAllocation(AnalysisContext context)
+        private static void InitializeAllocation(CompilationStartAnalysisContext context)
         {
             context.RegisterOperationAction(AnalyzeAllocatingUse,
                 OperationKind.Invocation, OperationKind.ObjectCreation, OperationKind.PropertyReference, OperationKind.MethodReference,

@@ -1,6 +1,15 @@
 /*
  * QClr.Rt's x86_64 helpers (QCLR task 0017), in assembly because the JIT calls them with a fixed register contract.
  * With no GC, a write barrier is only the store; the stack probe touches each page of a large frame in order.
+ *
+ * SAFETY MODULE: the x86_64 helpers ILCompiler's code calls with a fixed register contract (write barriers, the stack
+ * probe).
+ * Preconditions: the JIT passes a valid destination and reference (its own register contract); the probe is called
+ * with a frame size the JIT computed.
+ * Tests: tools/qclr_tier0_test.py:eager_cctor_reference (the write barrier; no test has a frame big enough, over 4 KiB,
+ * to call the stack probe)
+ * Mitigations: a probe past the guard page faults into the native layer's handler, which fails fast (ReasonMemoryFault),
+ * on its own signal stack on the main thread.
  */
     .intel_syntax noprefix
     .text

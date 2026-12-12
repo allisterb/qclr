@@ -1,3 +1,10 @@
+// SAFETY MODULE: start-up: reading ILCompiler's ReadyToRun module headers to set up static bases and run eager static
+// constructors.
+// Preconditions: the headers are ILCompiler 10's (version 16, checked), in the image's __modules section; relative
+// pointers in them point within the image.
+// Tests: tools/qclr_tier0_test.py:eager_cctor, tools/qclr_tier0_test.py:eager_cctor_reference, tools/qclr_tier0_test.py:preinit_array
+// Mitigations: an unexpected header (signature, major version, entry size) or an exhausted static arena fails fast
+// (ReasonStartup) before anything is misread.
 using System;
 using System.Runtime.InteropServices;
 
@@ -8,6 +15,10 @@ namespace Internal.Runtime.CompilerHelpers
     /// <see cref="InitializeCommandLineArgs"/> first and then the program's Main. That first call also initializes the
     /// modules, from the ReadyToRun headers ILCompiler put in the image (the ELF __modules section).
     /// </summary>
+    // SAFETY: every pointer read comes from a header whose signature, major version and row size were checked, or from
+    // its rows' start and end; a static base's object gets BaseSize bytes from the arena (null fails fast), and the
+    // pre-initialized data copied into it is BaseSize minus the header and MethodTable pointer, which the arena block
+    // holds. Eager constructors are ILCompiler's function pointers.
     internal static unsafe class StartupCodeHelpers
     {
         #region Methods

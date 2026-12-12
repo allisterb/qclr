@@ -1,3 +1,10 @@
+// SAFETY MODULE: writing files without unsafe code: a handle (slot and generation) into a static descriptor table, so
+// copies of the struct can't write to a descriptor the process has reused (task 0022).
+// Preconditions: paths are checked against PathMax before being copied into the PathMax-byte stackalloc; the slot comes
+// from handle & (Slots - 1), so the fixed buffers are never indexed out of range.
+// Tests: tests/uvc/UvcChecks:file_create, tests/uvc/UvcChecks:file_reuse_stale_copy, tests/uvc/UvcChecks:file_path_max,
+// tests/uvc/UvcChecks:file_slots_full
+// Mitigations: a stale or forged handle gets EBADF; a slot whose generation would wrap is retired.
 using System;
 
 namespace QClr.Rt.Qnx

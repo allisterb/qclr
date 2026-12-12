@@ -2,6 +2,11 @@
  * QClr.Rt's arm64 helpers (QCLR task 0017), in assembly because the JIT calls them with a fixed register contract.
  * With no GC, a write barrier is only the store, a store-release as the memory model requires for publishing a
  * reference. The arm64 JIT probes the stack inline, so there is no stack-probe helper.
+ *
+ * SAFETY MODULE: the arm64 helpers ILCompiler's code calls with a fixed register contract (write barriers).
+ * Preconditions: the JIT passes a valid destination and reference in x14 and x15 (its own register contract).
+ * Tests: tools/qclr_tier0_test.py:eager_cctor_reference, tools/qclr_tier0_test.py:struct
+ * Mitigations: the store is a store-release, so a reference published to another thread is seen with its object.
  */
     .text
 

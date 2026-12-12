@@ -16,6 +16,7 @@ const TYPE = 'qclr';
 const QNX_TOOLKIT = 'qnx.qnx-vscode';
 const SETUP_URL = 'https://github.com/allisterb/qclr/blob/master/src/QClr.VSCode/README.md#tier-0-netrt10';
 const ARCHES = ['x86_64', 'aarch64'];
+const QCONN_PORT = 8000;  // qclr-run's default qconnPort (Target.DefaultQconnPort)
 const MSBUILD_TIMEOUT_MS = 120000;
 let state;  // the extension context's workspaceState: the Tier 0 target per project
 // build output and vendored trees (a checkout's ext/ can hold thousands of projects)
@@ -115,12 +116,18 @@ const provider = {
                 await debugTier0(folder, resolved, info);
                 return undefined;  // the QNX Toolkit's session, if any, was started instead
             }
-            if (!resolved.target && !process.env.QCLR_TARGET && !fs.existsSync(targetsFile())) {
+            const projectDir = typeof resolved.project === 'string' ? path.dirname(resolved.project) : folder?.uri.fsPath;
+            let file = targetsFile(projectDir);
+            // the project's QClrTargetsFile, asked of MSBuild only when the file found here is missing
+            if (!resolved.target && !process.env.QCLR_TARGET && !isFile(file) && typeof resolved.project === 'string') {
+                file = await projectTargetsFile(resolved.project) ?? file;
+            }
+            if (!resolved.target && !process.env.QCLR_TARGET && !isFile(file)) {
                 // qclr-run would stop with QCLR1040; offer the way out instead
                 const add = await vscode.window.showWarningMessage(
                     'QCLR: no QNX target yet. Add the target to run on (its address, user and SSH key)?', { modal: true }, 'Add Target');
-                if (add) await addTarget();
-                if (!fs.existsSync(targetsFile())) return undefined;
+                if (add) await addTarget(projectDir, file);
+                if (!isFile(file)) return undefined;
             }
             return resolved;
         }
@@ -138,11 +145,11 @@ const TIER0 = 'netrt1.0';
 const LITERAL_FRAMEWORKS = /<TargetFrameworks?>\s*([^<$]+?)\s*<\/TargetFrameworks?>/g;
 
 /** MSBuild's own evaluation of a Debug build (a props file may set the framework): TargetFramework(s), TargetDir,
- * TargetName, QClrArch. null if dotnet can't evaluate the project. */
+ * TargetName, QClrArch, QClrTargetsFile. null if dotnet can't evaluate the project. */
 function evaluate(project, framework) {
     const args = ['msbuild', project, '-nologo', '-p:Configuration=Debug', ...(framework ? [`-p:TargetFramework=${framework}`] : []),
         '-getProperty:TargetFramework', '-getProperty:TargetFrameworks', '-getProperty:TargetDir', '-getProperty:TargetName',
-        '-getProperty:QClrArch'];
+        '-getProperty:QClrArch', '-getProperty:QClrTargetsFile'];
     const env = { ...process.env, DOTNET_CLI_UI_LANGUAGE: 'en', DOTNET_NOLOGO: '1', DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1' };
     return new Promise(resolve => execFile('dotnet', args,
         { cwd: path.dirname(project), timeout: MSBUILD_TIMEOUT_MS, windowsHide: true, env },
@@ -187,7 +194,10 @@ async function tier0Info(config) {
         return null;
     }
     const built = (p.QClrArch || ARCHES.join(';')).split(';').map(s => s.trim()).filter(Boolean);
-    return { framework: named, targetDir: p.TargetDir, targetName: p.TargetName, built };
+    return {
+        framework: named, targetDir: p.TargetDir, targetName: p.TargetName, built,
+        targetsFile: p.QClrTargetsFile ? path.resolve(path.dirname(project), p.QClrTargetsFile) : undefined
+    };
 }
 
 /** The build task's name ("qclr: <name>" in Run Task). */
@@ -268,18 +278,19 @@ async function tier0Target(config, info) {
     let target = config.qnxTarget ?? saved.target;
     let arch = config.arch ?? saved.arch ?? (info.built.length === 1 ? info.built[0] : undefined);
     const ask = { target: !target, arch: !arch };
+    let archFrom = config.arch ? '"arch" in launch.json' : 'the saved CPU';
     if (ask.target) {
-        target = await vscode.window.showInputBox({
-            title: `QCLR: debug ${info.targetName} (Tier 0) with the QNX Toolkit`,
-            prompt: 'The target to debug on: a QNX Targets name (QNX Toolkit) or host:8000. Saved for this project; "QCLR: Forget the Tier 0 Debug Target" asks again.',
-            value: vscode.workspace.getConfiguration('qnx').get('targets.defaultTarget') || '',
-            ignoreFocusOut: true,
-            validateInput: v => v.trim() ? undefined : 'A target name or host:8000'
-        });
-        if (!target) return undefined;
-        target = target.trim();
+        const picked = await pickTier0Target(config.project, info);
+        if (!picked) return undefined;
+        target = picked.target;
+        // a QCLR target knows its CPU, over a single built architecture or a saved one; launch.json's "arch" still wins
+        if (picked.arch && config.arch == null) {
+            arch = picked.arch;
+            ask.arch = true;  // saved with the target
+            archFrom = `${picked.name}'s CPU in ${picked.file}`;
+        }
     }
-    if (ask.arch) {
+    if (!arch) {
         arch = (await vscode.window.showQuickPick(info.built.map(a => ({ label: a })), {
             title: `QCLR: the CPU of ${target}`,
             placeHolder: 'The QNX Toolkit doesn\'t check it: a program for the wrong CPU fails with "Exec format error"',
@@ -288,7 +299,7 @@ async function tier0Target(config, info) {
         if (!arch) return undefined;
     }
     if (!info.built.includes(arch)) {
-        void vscode.window.showErrorMessage(`QCLR: "arch" is ${arch}, but ${info.targetName} is built for ${info.built.join(' and ')} (QClrArch). Change "arch" in launch.json, or run "QCLR: Forget the Tier 0 Debug Target" to choose again.`);
+        void vscode.window.showErrorMessage(`QCLR: the target's CPU is ${arch} (from ${archFrom}), but ${info.targetName} is built for ${info.built.join(' and ')} (QClrArch). Build for ${arch} too, or change "arch" in launch.json, or run "QCLR: Forget the Tier 0 Debug Target" to choose again.`);
         return undefined;
     }
     // only what was asked is saved: a value from launch.json stays there
@@ -296,6 +307,39 @@ async function tier0Target(config, info) {
         await state.update(key, { ...saved, ...(ask.target ? { target } : {}), ...(ask.arch ? { arch } : {}) });
     }
     return { target, arch };
+}
+
+/** Asks for a Tier 0 debug target: one of the project's QCLR targets (host:qconnPort, with its CPU), the QNX Toolkit's
+ * default target, or one typed in. { target, arch? }, or undefined if cancelled. */
+async function pickTier0Target(project, info) {
+    const file = info.targetsFile || targetsFile(path.dirname(project));
+    const fromProject = path.basename(file).toLowerCase() === PROJECT_TARGETS;
+    const toolkitDefault = vscode.workspace.getConfiguration('qnx').get('targets.defaultTarget');
+    const other = { label: '$(edit) Another target...', description: 'a QNX Targets name or host:8000' };
+    const items = [
+        ...qconnTargets(file).map(t => ({
+            label: t.name, description: `${t.host}:${t.qconnPort}  ${t.arch}${t.isDefault ? '  (default)' : ''}`,
+            detail: `QCLR target from ${fromProject ? 'the project\'s file ' : ''}${file}`,
+            target: `${t.host}:${t.qconnPort}`, arch: t.arch, name: t.name, file
+        })),
+        ...(typeof toolkitDefault === 'string' && toolkitDefault.trim()
+            ? [{ label: toolkitDefault.trim(), description: 'QNX Toolkit default target', target: toolkitDefault.trim() }] : []),
+        other
+    ];
+    const title = `QCLR: debug ${info.targetName} (Tier 0) with the QNX Toolkit`;
+    const pick = items.length === 1 ? other : await vscode.window.showQuickPick(items, {
+        title, ignoreFocusOut: true,
+        placeHolder: 'The target to debug on, through its qconn. Saved for this project; "QCLR: Forget the Tier 0 Debug Target" asks again.'
+    });
+    if (!pick) return undefined;
+    if (pick !== other) return { target: pick.target, arch: pick.arch, name: pick.name, file: pick.file };
+    const typed = await vscode.window.showInputBox({
+        title,
+        prompt: 'The target to debug on: a QNX Targets name (QNX Toolkit) or host:8000. Saved for this project; "QCLR: Forget the Tier 0 Debug Target" asks again.',
+        ignoreFocusOut: true,
+        validateInput: v => v.trim() ? undefined : 'A target name or host:8000'
+    });
+    return typed ? { target: typed.trim() } : undefined;
 }
 
 /** Hands a netrt1.0 launch to the QNX Toolkit (debug type qnx-gdb), which uploads the Debug build's executable for the
@@ -383,19 +427,68 @@ async function findQclrRun() {
     return undefined;
 }
 
-/** qclr-run's targets file, where it looks for it (src/QClr.Run/Targets.cs): QCLR_TARGETS_FILE, else
- * %APPDATA%\QClr\targets.json on Windows and ~/.config/qclr/targets.json elsewhere. */
-function targetsFile() {
+const PROJECT_TARGETS = 'qclr.targets.json';
+
+/** A file, not a folder (as qclr-run's File.Exists and MSBuild's GetDirectoryNameOfFileAbove see it). */
+const isFile = file => !!file && fs.statSync(file, { throwIfNoEntry: false })?.isFile();
+
+/** The project's QClrTargetsFile (QClr.Sdk's default is the nearest qclr.targets.json), absolute; undefined if it is
+ * empty or dotnet can't evaluate the project. */
+function projectTargetsFile(project) {
+    const env = { ...process.env, DOTNET_CLI_UI_LANGUAGE: 'en', DOTNET_NOLOGO: '1', DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1' };
+    return new Promise(resolve => execFile('dotnet', ['msbuild', project, '-nologo', '-getProperty:QClrTargetsFile'],
+        { cwd: path.dirname(project), timeout: MSBUILD_TIMEOUT_MS, windowsHide: true, env },
+        (error, stdout) => {
+            const value = error ? '' : String(stdout).trim();
+            resolve(value ? path.resolve(path.dirname(project), value) : undefined);
+        }));
+}
+
+/** The targets file for a folder, as qclr-run and QClr.Sdk find it (src/QClr.Run/Targets.cs): QCLR_TARGETS_FILE, else
+ * the nearest qclr.targets.json in the folder or above it, else %APPDATA%\QClr\targets.json on Windows and
+ * ~/.config/qclr/targets.json elsewhere. */
+function targetsFile(start) {
     if (process.env.QCLR_TARGETS_FILE) return process.env.QCLR_TARGETS_FILE;
+    for (let dir = start && path.resolve(start); dir; dir = path.dirname(dir) === dir ? undefined : path.dirname(dir)) {
+        const file = path.join(dir, PROJECT_TARGETS);
+        if (isFile(file)) return file;
+    }
     return process.platform === 'win32'
         ? path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), 'QClr', 'targets.json')
         : path.join(os.homedir(), '.config', 'qclr', 'targets.json');
 }
 
+/** The folder the target commands work for, as F5 and the build would for that project: the active editor's file's
+ * folder when it is in the workspace, else the first workspace folder. */
+function commandFolder() {
+    const uri = vscode.window.activeTextEditor?.document.uri;
+    return uri?.scheme === 'file' && vscode.workspace.getWorkspaceFolder(uri)
+        ? path.dirname(uri.fsPath) : vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+}
+
+/** A targets file's entries the QNX Toolkit can reach (host:qconnPort): [] if it is missing or unreadable. IPv6
+ * addresses are left out, since host:port can't carry them. */
+function qconnTargets(file) {
+    try {
+        // trimStart drops a byte order mark too (U+FEFF is JavaScript white space)
+        const doc = JSON.parse(fs.readFileSync(file, 'utf8').trimStart());
+        return (Array.isArray(doc.targets) ? doc.targets : [])
+            .filter(t => t && typeof t.name === 'string' && typeof t.host === 'string' && /^[A-Za-z0-9._-]+$/.test(t.host))
+            .map(t => ({
+                name: t.name, host: t.host, isDefault: t.default === true,
+                qconnPort: Number.isInteger(t.qconnPort) && t.qconnPort >= 1 && t.qconnPort <= 65535 ? t.qconnPort : QCONN_PORT,
+                arch: ARCHES.includes(t.arch) ? t.arch : 'x86_64'
+            }));
+    } catch {
+        return [];
+    }
+}
+
 /** qclr-run's error lines (its "... error QCLRnnnn: ..." canonical form), for a message. */
 const errorText = r => (r.stderr.trim() || r.stdout.trim()).split(/\r?\n/).filter(Boolean).slice(-3).join(' ');
 
-async function addTarget() {
+/** "QCLR: Add Target": into <file>, else the targets file for <start> (a project's folder; default: commandFolder()). */
+async function addTarget(start = commandFolder(), file = targetsFile(start)) {
     const tool = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: 'QCLR: finding qclr-run' }, findQclrRun);
     if (!tool) return;
@@ -416,13 +509,14 @@ async function addTarget() {
     }))?.[0]?.fsPath;
     if (!key) return;
     output.appendLine(`qclr-run: ${tool}`);
-    const existing = await dotnet(['exec', tool, 'target', 'list']);
+    const existing = await dotnet(['exec', tool, 'target', 'list', '--targets-file', file]);
     if (existing.code === 0 && existing.stdout.split(/\r?\n/).some(l => l.slice(2).split(/\s+/)[0] === name)) {
         const replace = await vscode.window.showWarningMessage(`QCLR: a target named ${name} exists. Replace it?`, { modal: true }, 'Replace');
         if (!replace) return;
     }
 
-    const args = ['exec', tool, 'target', 'add', name, '--host', host, '--user', user, '--identity', key, ...(port ? ['--port', port] : [])];
+    const args = ['exec', tool, 'target', 'add', name, '--host', host, '--user', user, '--identity', key, ...(port ? ['--port', port] : []),
+        '--targets-file', file];
     const run = extra => vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: `QCLR: connecting to ${address}` }, () => dotnet([...args, ...extra]));
     let r = await run([]);
@@ -452,7 +546,8 @@ async function setDefaultTarget() {
     const tool = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Window, title: 'QCLR: finding qclr-run' }, findQclrRun);
     if (!tool) return;
-    const r = await dotnet(['exec', tool, 'target', 'list']);
+    const file = targetsFile(commandFolder());
+    const r = await dotnet(['exec', tool, 'target', 'list', '--targets-file', file]);
     if (r.code !== 0) {
         void vscode.window.showErrorMessage(`QCLR: listing targets failed: ${errorText(r)}`);
         return;
@@ -461,13 +556,13 @@ async function setDefaultTarget() {
     const targets = r.stdout.split(/\r?\n/).map(l => /^([* ]) (\S+)\s+(\S+)\s+(\S+)/.exec(l)).filter(Boolean)
         .map(m => ({ label: m[2], description: `${m[3]}  ${m[4]}${m[1] === '*' ? '  (default)' : ''}` }));
     if (targets.length === 0) {
-        const add = await vscode.window.showInformationMessage('QCLR: no targets yet.', 'Add Target');
+        const add = await vscode.window.showInformationMessage(`QCLR: no targets in ${file} yet.`, 'Add Target');
         if (add) await addTarget();
         return;
     }
-    const pick = await vscode.window.showQuickPick(targets, { title: 'QCLR: Set Default Target', placeHolder: 'The target dotnet run and F5 use by default' });
+    const pick = await vscode.window.showQuickPick(targets, { title: 'QCLR: Set Default Target', placeHolder: `The target dotnet run and F5 use by default (${file})` });
     if (!pick) return;
-    const d = await dotnet(['exec', tool, 'target', 'default', pick.label]);
+    const d = await dotnet(['exec', tool, 'target', 'default', pick.label, '--targets-file', file]);
     if (d.code !== 0) void vscode.window.showErrorMessage(`QCLR: ${errorText(d)}`);
     else void vscode.window.showInformationMessage(`QCLR: ${pick.label} is the default target.`);
 }
@@ -491,7 +586,7 @@ function activate(context) {
             if (launches.length > 1 && !name) return;
             await vscode.debug.startDebugging(folder, name ?? { type: TYPE, request: 'launch', name: 'QCLR: debug on QNX' });
         }),
-        vscode.commands.registerCommand('qclr.addTarget', addTarget),
+        vscode.commands.registerCommand('qclr.addTarget', () => addTarget()),
         vscode.commands.registerCommand('qclr.setDefaultTarget', setDefaultTarget),
         vscode.tasks.registerTaskProvider(TYPE, taskProvider),
         vscode.commands.registerCommand('qclr.forgetTier0Target', async () => {

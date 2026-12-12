@@ -3,14 +3,22 @@
 For each C# project found under the given roots (default: src/QClr.Rt, src/QClr.Usb and ext/qclr-examples), counts
 non-blank lines of code and, of those, the unchecked ones: inside an `unsafe` type, member or block, or a native
 import. Also counts unsafe sites, how many carry a `SAFETY:` comment (QCLR2011's convention), native imports,
-`Unsafe.`/`MemoryMarshal.` calls (no unsafe context needed, so not inside the count), `[Allocates]` marks, and the C
+`Unsafe`/`MemoryMarshal`/`Marshal`/`CollectionsMarshal`/`NativeMemory` calls (no unsafe context needed, so not inside
+the count; Marshal's error-code members aren't counted), `[Allocates]` marks, and the C
 and assembly it links (a project's native/ folder and its QClrNativeSource items). Projects that compile without the
 Tier 0 analyzer (QClr.Rt, or QClrTier0Analyzer/RunAnalyzers false) are trusted whole.
 
 A lexer strips comments and strings before looking for `unsafe`, so the counts are close but not exact (raw string
 literals and nested interpolations are approximated). The analyzer (QCLR2011) is the authority for missing comments.
+Projects that import src/QClr.Analyzers/QClr.Safety.targets (QClr.Rt, QClr.Qnx.Mono: QCLR's own trusted libraries,
+task 0025) run QCLR2011 as an error, so they're checked by it rather than trusted whole.
 
-    python -I tools/qclr_tcb.py [roots...] [--json]
+--check (ADR 0006): in those projects (linked Compile items included), every C# file with unchecked code (an unsafe
+site, a native import, or an unchecked call, as QCLR2011 counts them) and every native file must carry a "SAFETY MODULE:" header naming its one task, and each
+test its "Tests:" list names (path:check, the path relative to the repository: a file, or a folder searched for
+.cs and .py files) must exist as a quoted "check" there. Exit 1 on any problem.
+
+    python -I tools/qclr_tcb.py [roots...] [--json] [--check]
 """
 
 import argparse
@@ -20,7 +28,15 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-DEFAULT_ROOTS = ["src/QClr.Rt", "src/QClr.Usb", "ext/qclr-examples"]
+DEFAULT_ROOTS = ["src/QClr.Rt", "src/QClr.Usb", "src/QClr.Qnx.Mono", "ext/qclr-examples"]
+# QCLR2011's unchecked calls (Tier0Analyzer.Safety.cs): no unsafe context needed; Marshal's error-code members exempt
+UNCHECKED_API = re.compile(r"\b(Unsafe|MemoryMarshal|Marshal|CollectionsMarshal|NativeMemory)\s*\.\s*([A-Z]\w*)")
+ERROR_CODE_MEMBERS = {"GetLastPInvokeError", "SetLastPInvokeError", "GetLastWin32Error", "GetLastSystemError",
+                      "SetLastSystemError"}
+SAFETY_TARGETS = re.compile(r'<Import\s+Project="[^"]*QClr\.Safety\.targets"')
+MODULE_HEADER = "SAFETY MODULE:"
+# a test reference in a module header's Tests: list: path:check
+TEST_REF = re.compile(r"([\w./-]+):([\w-]+)")
 SKIP_DIRS = {"bin", "obj", ".git", ".vs", "node_modules"}
 NATIVE_SUFFIXES = {".c", ".h", ".S", ".s"}
 
@@ -237,7 +253,7 @@ def analyse_text(text):
         "unsafe_sites": sites,
         "documented": documented,
         "imports": imports,
-        "unsafe_api": len(re.findall(r"\b(?:Unsafe|MemoryMarshal)\s*\.\s*[A-Z]\w*", code)),
+        "unsafe_api": len([m for m in UNCHECKED_API.finditer(code) if m.group(2) not in ERROR_CODE_MEMBERS]),
         "allocates": len(re.findall(r"\[\s*(?:QClr\.Rt\.)?Allocates(?:Attribute)?\s*[\],(]", code)),
     }
 
@@ -279,12 +295,89 @@ def analyse_project(csproj):
     totals["native_files"] = sorted(str(p.relative_to(REPO)) if p.is_relative_to(REPO) else str(p) for p in natives)
     totals["native_lines"] = sum(native_lines(p) for p in natives)
     off = re.search(r"<(QClrTier0Analyzer|RunAnalyzers|RunAnalyzersDuringBuild)>\s*false\s*<", xml)
-    # QClr.Sdk adds the analyzer; QClr.Rt targets netrt1.0 through Microsoft.NET.Sdk directly, so it isn't analyzed
+    # QClr.Sdk adds the analyzer; QClr.Rt and QClr.Qnx.Mono import QClr.Safety.targets, which runs QCLR2011 alone
     tier0 = bool(re.search(r'<Import\s+Project="\$\(QClrSdkDir\)Sdk\.props"|Sdk="QClr\.Sdk', xml))
-    totals["analyzed"] = bool(tier0 and not off)
+    totals["safety_only"] = bool(SAFETY_TARGETS.search(xml))
+    totals["analyzed"] = bool((tier0 or totals["safety_only"]) and not off)
     totals["unsafe_allowed"] = not re.search(r"<AllowUnsafeBlocks>\s*false\s*<", xml)
     totals["project"] = str(csproj.relative_to(REPO)) if csproj.is_relative_to(REPO) else str(csproj)
     return totals
+
+
+TESTS_LINE = re.compile(r"\bTests\b[^:\n]*:")
+# where a C# file's code starts (the header must come before it), and a native file's
+CS_CODE = re.compile(r"^\s*(?:namespace|internal|public|static|sealed|unsafe|class|struct)\b", re.M)
+NATIVE_CODE = re.compile(r"^\s*(?:#include|\.text|\.intel_syntax|\.globl)\b", re.M)
+SUPPRESSED = re.compile(r"SuppressMessage(?:Attribute)?\s*\([^)]*(?:QCLR2011|QClr\.Tier0)|#pragma\s+warning\s+disable[^\n]*QCLR2011")
+
+
+def header_tests(header):
+    """The test references in a module header's Tests: list (up to its Mitigations: line)."""
+    m = TESTS_LINE.search(header)
+    if not m:
+        return []
+    end = header.find("Mitigations:", m.end())
+    return TEST_REF.findall(header[m.end():end if end >= 0 else len(header)])
+
+
+def test_exists(path, name):
+    """The check named in the file at path, or in a .cs or .py file under that folder: in C# the first argument of a
+    call (Check("name", ...)), in Python a quoted string."""
+    target = REPO / path
+    files = [target] if target.is_file() else ([p for p in target.rglob("*") if p.suffix in (".cs", ".py")
+                                                 and not SKIP_DIRS & set(p.parts)] if target.is_dir() else [])
+    cs = re.compile(r'\(\s*"' + re.escape(name) + r'"')
+    py = re.compile(r'(?<![\w-])"' + re.escape(name) + r'"')
+    return any((cs if f.suffix == ".cs" else py).search(f.read_text(encoding="utf-8-sig", errors="replace")) for f in files)
+
+
+def compiled_files(csproj):
+    """The project's own .cs files and its linked Compile items (Include globs outside its folder, less Exclude)."""
+    folder = csproj.parent
+    files = set(walk(folder, {".cs"}, True, folder))
+    xml = csproj.read_text(encoding="utf-8-sig", errors="replace")
+    for m in re.finditer(r'<Compile\s+Include="([^"]+)"(?:\s+Exclude="([^"]*)")?', xml):
+        if "$(" in m.group(1):
+            continue
+        excluded = {(folder / e.strip().replace("\\", "/")).resolve() for e in (m.group(2) or "").split(";") if e.strip()}
+        for include in m.group(1).split(";"):
+            files.update(p.resolve() for p in folder.glob(include.strip().replace("\\", "/"))
+                         if p.suffix == ".cs" and p.resolve() not in excluded and not SKIP_DIRS & set(p.parts))
+    return sorted(files)
+
+
+def check_modules(csproj):
+    """--check's problems for one project that imports QClr.Safety.targets."""
+    folder = csproj.parent
+    problems = []
+    sources = [(f, f.read_text(encoding="utf-8-sig", errors="replace")) for f in compiled_files(csproj)]
+    unchecked = [(f, t) for f, t in sources if any(v for k, v in analyse_text(t).items()
+                                                   if k in ("unsafe_sites", "imports", "unsafe_api"))]
+    natives = [(f, f.read_text(encoding="utf-8-sig", errors="replace")) for f in walk(folder, NATIVE_SUFFIXES, True, folder)]
+    for f, text in sources:
+        if SUPPRESSED.search(text):
+            problems.append(f"{rel_path(f)}: suppresses QCLR2011 ([SuppressMessage] or #pragma): ADR 0006 allows no suppression")
+    for f, text in unchecked + natives:
+        rel = rel_path(f)
+        header = text.find(MODULE_HEADER)
+        code = (NATIVE_CODE if f.suffix in NATIVE_SUFFIXES else CS_CODE).search(text)
+        if header < 0:
+            problems.append(f"{rel}: no '{MODULE_HEADER}' header (ADR 0006: the module's one task, preconditions, tests, mitigations)")
+            continue
+        if code and header > code.start():
+            problems.append(f"{rel}: the '{MODULE_HEADER}' header must come before the code")
+        block = text[header:code.start() if code and code.start() > header else len(text)]
+        problems += [f"{rel}: its module header has no '{part}' line" for part in ("Preconditions:", "Mitigations:")
+                     if part not in block]
+        refs = header_tests(block)
+        if not refs:
+            problems.append(f"{rel}: its module header names no tests (path:check)")
+        problems += [f"{rel}: test {path}:{name} not found" for path, name in refs if not test_exists(path, name)]
+    return problems
+
+
+def rel_path(f):
+    return f.relative_to(REPO) if f.is_relative_to(REPO) else f
 
 
 def main():
@@ -292,6 +385,8 @@ def main():
     ap.add_argument("roots", nargs="*", default=DEFAULT_ROOTS, help="folders to search for .csproj files")
     ap.add_argument("--json", action="store_true", help="print JSON instead of a Markdown table")
     ap.add_argument("--self-test", action="store_true", help="check the counting on a built-in sample and exit")
+    ap.add_argument("--check", action="store_true",
+                    help="check module headers and their tests in projects that import QClr.Safety.targets (exit 1 on problems)")
     args = ap.parse_args()
     if args.self_test:
         return self_test()
@@ -299,18 +394,26 @@ def main():
     for root in args.roots:
         r = (REPO / root) if not Path(root).is_absolute() else Path(root)
         projects += sorted(p for p in r.rglob("*.csproj") if not SKIP_DIRS & set(p.parts))
+    if args.check:
+        checked = [p for p in projects if SAFETY_TARGETS.search(p.read_text(encoding="utf-8-sig", errors="replace"))]
+        problems = [problem for p in checked for problem in check_modules(p)]
+        for problem in problems:
+            print(problem)
+        print(f"--check: {len(checked)} project(s) under QClr.Safety.targets, {len(problems)} problem(s)")
+        return 1 if problems or not checked else 0
     rows = [analyse_project(p) for p in projects]
     if args.json:
         json.dump(rows, sys.stdout, indent=2)
         print()
         return 0
 
-    print("| Project | C# lines | unchecked C# | unsafe sites (SAFETY) | imports | Unsafe/MemoryMarshal | [Allocates] | C/asm lines | checked by |")
+    print("| Project | C# lines | unchecked C# | unsafe sites (SAFETY) | imports | unchecked calls | [Allocates] | C/asm lines | checked by |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|---|")
     for r in rows:
         trusted_whole = not r["analyzed"]
         unchecked = f"{r['lines']} (all)" if trusted_whole else str(r["unchecked"])
-        by = "trusted whole" if trusted_whole else ("analyzer, no unsafe" if not r["unsafe_allowed"] else "analyzer")
+        by = ("trusted whole" if trusted_whole else "QCLR2011 (error)" if r["safety_only"]
+              else "analyzer, no unsafe" if not r["unsafe_allowed"] else "analyzer")
         print(f"| {r['project']} | {r['lines']} | {unchecked} | {r['unsafe_sites']} ({r['documented']}) | {r['imports']} "
               f"| {r['unsafe_api']} | {r['allocates']} | {r['native_lines']} | {by} |")
     analysed = [r for r in rows if r["analyzed"]]

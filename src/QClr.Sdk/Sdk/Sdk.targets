@@ -9,8 +9,11 @@
                                   latest for native).
          QClrNullable             Nullable for every QCLR runtime (default disable: nanoFramework's mscorlib has no
                                   NullableAttribute, and shared code must compile the same for both runtimes).
-         QClrMetadataProcessor    MetadataProcessor (a .NET 10 dll) that turns a nanoCLR build into a .pe.
-         QClrNativeManifest       native_assemblies.json of the interpreter the program will run on.
+         QClrMetadataProcessor    MetadataProcessor (a .NET 10 dll) that turns a nanoCLR build into a .pe (default:
+                                  the SDK's tools/MetadataProcessor; in this repository, ext/metadata-processor's
+                                  Release build).
+         QClrNativeManifest       native_assemblies.json of the interpreter the program will run on (default: the
+                                  SDK's; in this repository, QClrInterpreterBuild's for QClrArch, else x86_64).
          QClrSkipInterpreterCheck true skips the .pe compatibility check (for changing an assembly's natives).
          QClrAllowNetFrameworkPackages true keeps NU1701 a warning (see below).
          QClrImplicitCoreLibrary  false: no implicit nanoFramework.CoreLibrary reference for netnano1.0 (see below).
@@ -18,7 +21,7 @@
        Running and deploying on a QNX target over SSH (task 0011; qclr-run, shipped in tools/QClr.Run):
          dotnet run [-f netnano1.0|net10.0|netrt1.0]   builds, deploys and runs on the target, streaming its output.
          dotnet build -t:QClrDeploy            deploys with a run.sh to start it, doesn't run it.
-         QClrTarget              target name in the per-user targets file (else QCLR_TARGET, else its default).
+         QClrTarget              target name in the targets file (else QCLR_TARGET, else its default).
          QClrArch                x86_64 or aarch64, overriding the target's.
          QClrInterpreterBuild    posix nanoCLR build folder (bin/, lib/); {arch} in it becomes the architecture.
          QClrMonoRuntime         Mono runtime folder from mono_qnx_run.py's runtime-only mode (mono-sgen, lib/); {arch} too.
@@ -47,7 +50,8 @@
          QClrRunVerbose          true shows qclr-run's progress and nanoCLR's startup output.
          QClrRunLocal            true runs a net10.0 build on this PC instead (not possible for nanoCLR or native).
          QClrDeployDir           absolute folder on the target for QClrDeploy (default <root>/apps/<name>-<runtime>).
-         QClrTargetsFile         another targets file.
+         QClrTargetsFile         the targets file (default: QCLR_TARGETS_FILE, else the nearest qclr.targets.json in
+                                 the project's folder or above it, else the per-user file).
          QClrRunTool             qclr-run.dll (default: the SDK's).
 
        QClrGetDeployFiles returns the files to deploy, each with QClrRelativePath, TargetFramework and QClrRuntime
@@ -116,6 +120,11 @@
     <QClrInterpreterBuild Condition="'$(QClrInterpreterBuild)' == '' and '$(_QClrNanoClrDownload)' == 'true'">$([MSBuild]::NormalizeDirectory('$(_QClrNanoClrPackageDir)', 'nanoclr', '{arch}'))</QClrInterpreterBuild>
     <QClrDebugInterpreterBuild Condition="'$(QClrDebugInterpreterBuild)' == '' and '$(_QClrNanoClrDownload)' == 'true'">$([MSBuild]::NormalizeDirectory('$(_QClrNanoClrPackageDir)', 'nanoclr-debug', '{arch}'))</QClrDebugInterpreterBuild>
     <QClrMonoRuntime Condition="'$(QClrMonoRuntime)' == '' and '$(_QClrMonoDownload)' == 'true'">$([MSBuild]::NormalizeDirectory('$(_QClrMonoPackageDir)', 'mono', '{arch}'))</QClrMonoRuntime>
+    <!-- a project's own targets file: the nearest qclr.targets.json in the project's folder or above it, unless
+         QCLR_TARGETS_FILE names one. Passed explicitly, so the response files don't depend on qclr-run's working
+         folder, and the QCLR extensions can ask for it. -->
+    <_QClrProjectTargetsDir Condition="'$(QClrTargetsFile)' == '' and '$(QCLR_TARGETS_FILE)' == ''">$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', 'qclr.targets.json'))</_QClrProjectTargetsDir>
+    <QClrTargetsFile Condition="'$(QClrTargetsFile)' == '' and '$(_QClrProjectTargetsDir)' != ''">$([MSBuild]::NormalizePath('$(_QClrProjectTargetsDir)', 'qclr.targets.json'))</QClrTargetsFile>
     <_QClrDotnet>$(DOTNET_HOST_PATH)</_QClrDotnet>
     <_QClrDotnet Condition="'$(_QClrDotnet)' == ''">dotnet</_QClrDotnet>
     <_QClrRunLocalHint Condition="'$(QClrRuntime)' == 'nanoclr'">, or run the net10.0 framework</_QClrRunLocalHint>
@@ -139,6 +148,12 @@
     <TargetFrameworkRootPath>$(MSBuildThisFileDirectory)ref\</TargetFrameworkRootPath>
     <!-- nanoFramework's .nfproj defines this; NETNANOFRAMEWORK comes from the SDK -->
     <DefineConstants>$(DefineConstants);NANOFRAMEWORK_1_0</DefineConstants>
+    <!-- inside the repository: the MetadataProcessor fork's Release build, and the interpreter build's manifest for
+         QClrArch, else x86_64 (both architectures' list the same assemblies) -->
+    <_QClrManifestArch>$(QClrArch)</_QClrManifestArch>
+    <_QClrManifestArch Condition="'$(_QClrManifestArch)' != 'aarch64'">x86_64</_QClrManifestArch>
+    <QClrMetadataProcessor Condition="'$(QClrMetadataProcessor)' == '' and '$(_QClrInRepo)' == 'true'">$(_QClrRepoRoot)ext\metadata-processor\MetadataProcessor.Console.Net\bin\Release\net10.0\nanoFramework.Tools.MetadataProcessor.dll</QClrMetadataProcessor>
+    <QClrNativeManifest Condition="'$(QClrNativeManifest)' == '' and '$(_QClrInRepo)' == 'true'">$([MSBuild]::NormalizePath($(QClrInterpreterBuild.Replace('{arch}', '$(_QClrManifestArch)')), 'native_assemblies.json'))</QClrNativeManifest>
     <QClrMetadataProcessor Condition="'$(QClrMetadataProcessor)' == ''">$(MSBuildThisFileDirectory)tools\MetadataProcessor\nanoFramework.Tools.MetadataProcessor.dll</QClrMetadataProcessor>
     <QClrNativeManifest Condition="'$(QClrNativeManifest)' == ''">$(MSBuildThisFileDirectory)native_assemblies.json</QClrNativeManifest>
     <!-- the CoreLibrary whose mscorlib.pe matches the shipped interpreter (nativeContractHash 0x272B0DC7, vetted

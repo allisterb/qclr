@@ -15,4 +15,4 @@ QCLR2007 | QClr.Tier0 | Error | Tier0Analyzer: string concatenation, interpolati
 QCLR2008 | QClr.Tier0 | Error | Tier0Analyzer: lock, async/await, typeof
 QCLR2009 | QClr.Tier0 | Error | Tier0Analyzer: DllImport other than libc
 QCLR2010 | QClr.Tier0 | Error | Tier0Analyzer: allocation reached outside [Allocates] code
-QCLR2011 | QClr.Tier0 | Warning | Tier0Analyzer: unsafe code or a native import without a // SAFETY: comment
+QCLR2011 | QClr.Tier0 | Warning | Tier0Analyzer: unsafe code, a native import, or an Unsafe/MemoryMarshal call without a // SAFETY: comment (an error with QClrSafetyCommentsAsErrors)

@@ -28,6 +28,39 @@ namespace QClr.Analyzers
             context.EnableConcurrentExecution();
             // generated code runs on Tier 0 too
             context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.Analyze | GeneratedCodeAnalysisFlags.ReportDiagnostics);
+            context.RegisterCompilationStartAction(start =>
+            {
+                var options = start.Options.AnalyzerConfigOptionsProvider.GlobalOptions;
+                // QClrAnalyzerRules=safety: QCLR2011 only, for QCLR's own trusted libraries (QClr.Rt, QClr.Qnx.Mono), which
+                // aren't Tier 0 programs. Ignored where QClr.Rt is referenced (every Tier 0 program and library), so a
+                // .globalconfig can't switch the Tier 0 rules off; QClr.Sdk also warns (QCLR1077) if the property is set.
+                if (!SafetyOnly(options) || ReferencesQClrRt(start.Compilation))
+                {
+                    InitializeSubset(start);
+                    InitializeAllocation(start);
+                }
+
+                InitializeSafety(start, SafetyAsErrors(options));
+            });
+        }
+
+        /// <summary>build_property.QClrAnalyzerRules is "safety" (case-insensitive).</summary>
+        internal static bool SafetyOnly(AnalyzerConfigOptions options) =>
+            options.TryGetValue("build_property.QClrAnalyzerRules", out var value)
+            && string.Equals(value.Trim(), "safety", System.StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>The compilation references an assembly named QClr.Rt: a Tier 0 program or library.</summary>
+        internal static bool ReferencesQClrRt(Compilation compilation) =>
+            compilation.ReferencedAssemblyNames.Any(a => a.Name == "QClr.Rt");
+
+        /// <summary>build_property.QClrSafetyCommentsAsErrors is "true": QCLR2011 is reported as an error.</summary>
+        internal static bool SafetyAsErrors(AnalyzerConfigOptions options) =>
+            options.TryGetValue("build_property.QClrSafetyCommentsAsErrors", out var value)
+            && string.Equals(value.Trim(), "true", System.StringComparison.OrdinalIgnoreCase);
+
+        // QCLR2001-2009
+        private static void InitializeSubset(CompilationStartAnalysisContext context)
+        {
             context.RegisterOperationAction(AnalyzeObjectCreation,
                 OperationKind.ObjectCreation, OperationKind.AnonymousObjectCreation, OperationKind.TypeParameterObjectCreation);
             context.RegisterOperationAction(AnalyzeArrayCreation, OperationKind.ArrayCreation);
@@ -44,16 +77,11 @@ namespace QClr.Analyzers
             context.RegisterOperationAction(AnalyzeUnsupported, OperationKind.Lock, OperationKind.TypeOf, OperationKind.Await);
             context.RegisterSyntaxNodeAction(AnalyzeAsync, SyntaxKind.MethodDeclaration, SyntaxKind.LocalFunctionStatement,
                 SyntaxKind.ParenthesizedLambdaExpression, SyntaxKind.SimpleLambdaExpression, SyntaxKind.AnonymousMethodExpression);
-            context.RegisterCompilationStartAction(start =>
-            {
-                var modules = DeclaredModules(start.Options.AnalyzerConfigOptionsProvider.GlobalOptions);
-                start.RegisterSymbolAction(c => CheckDllImport((IMethodSymbol)c.Symbol, modules, c.ReportDiagnostic, c.CancellationToken), SymbolKind.Method);
-                // symbol actions skip local functions
-                start.RegisterOperationAction(c => CheckDllImport(((ILocalFunctionOperation)c.Operation).Symbol, modules, c.ReportDiagnostic, c.CancellationToken),
-                    OperationKind.LocalFunction);
-            });
-            InitializeAllocation(context);
-            InitializeSafety(context);
+            var modules = DeclaredModules(context.Options.AnalyzerConfigOptionsProvider.GlobalOptions);
+            context.RegisterSymbolAction(c => CheckDllImport((IMethodSymbol)c.Symbol, modules, c.ReportDiagnostic, c.CancellationToken), SymbolKind.Method);
+            // symbol actions skip local functions
+            context.RegisterOperationAction(c => CheckDllImport(((ILocalFunctionOperation)c.Operation).Symbol, modules, c.ReportDiagnostic, c.CancellationToken),
+                OperationKind.LocalFunction);
         }
 
         /// <summary>

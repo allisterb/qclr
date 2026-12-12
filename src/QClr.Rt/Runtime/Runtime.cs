@@ -1,3 +1,9 @@
+// SAFETY MODULE: the process boundary: main()'s arguments, stdout, exit and fail-fast, over libc and the native layer
+// (native/qclr_rt.c).
+// Preconditions: argv holds argc NUL-terminated strings for the process's life (set once at start-up); every write
+// passes a span's own pointer and length.
+// Tests: tools/qclr_tier0_test.py:hello, tools/qclr_tier0_test.py:hello-fail, tools/qclr_tier0_test.py:samples_arg
+// Mitigations: Fail never returns and exits non-zero (a reason outside 1-255 becomes 255); Argument checks its index.
 using System;
 using System.Runtime.InteropServices;
 
@@ -5,8 +11,11 @@ namespace QClr.Rt
 {
     /// <summary>
     /// The process: arguments, output, exit and fail-fast. Tier 0 has no exceptions: an unexpected state stops the
-    /// process with a reason code (as its exit status) and a message on stderr and in slog2, for a supervisor to act on.
+    /// process with a reason code (as its exit status) and a message on stderr, for a supervisor to act on.
     /// </summary>
+    // SAFETY: arguments[index] is read only after the index is checked against argumentCount, and strlen runs on a
+    // NUL-terminated argv string; Fail and Write pass a fixed string's or span's own pointer with its own length (a null
+    // message gives a null pointer with length 0).
     public static unsafe class Runtime
     {
         #region Properties
@@ -128,6 +137,11 @@ namespace QClr.Rt
     }
 
     /// <summary>The native layer (native/qclr_rt.c) and libc, linked directly.</summary>
+    // SAFETY: memmove, memset and write touch exactly the length given, which callers take from a span or a block
+    // ILCompiler laid out; strlen needs a NUL-terminated string (argv's); _exit and qclr_rt_fail never return, and
+    // qclr_rt_fail copies at most 255 bytes of the message into its own stack buffer; the static arena returns 16-byte
+    // aligned blocks within its 256 KiB, or null; qclr_rt_modules reads the linker's __modules bounds. Write's loop
+    // advances by what write() reports, so it never passes the end.
     internal static unsafe class Native
     {
         #region Methods

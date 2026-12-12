@@ -4,6 +4,15 @@ using System.Runtime.InteropServices;
 // QNX's real-time primitives for Tier 0 programs (task 0017 step 2): scheduling, CPU pinning, time and periodic waits,
 // pulses and kernel trace events. Calls go straight to libc (or the native layer, for what libc only has inline);
 // failures come back as errno values, never as exceptions.
+//
+// SAFETY MODULE: QNX real-time primitives (scheduling, clocks, periodic waits, pulses, trace events) as a safe API:
+// no pointer crosses the public surface.
+// Preconditions: every pointer passed to the kernel is to a local (a timespec, a tolerance, a pulse's out values) or a
+// stackalloc'd name buffer checked against its size.
+// Tests: tools/qclr_tier0_test.py:loop, tools/qclr_tier0_test.py:qnx-errors, tools/qclr_tier0_test.py:pulse_receive,
+// tools/qclr_tier0_test.py:name_open_128
+// Mitigations: kernel errors come back as errno values; a refused periodic sleep fails fast (ReasonTimer) rather than
+// spin at real-time priority.
 namespace QClr.Rt.Qnx
 {
     /// <summary>A QNX scheduling policy (<c>sched.h</c>).</summary>
@@ -50,6 +59,7 @@ namespace QClr.Rt.Qnx
     }
 
     /// <summary>Time: the monotonic clock, the CPU cycle counter, and absolute sleeps.</summary>
+    // SAFETY: the only pointers are to locals (a TimeSpec, a tolerance and its previous value) that outlive the calls.
     public static unsafe class Clock
     {
         #region Properties
@@ -232,6 +242,9 @@ namespace QClr.Rt.Qnx
     /// Pulses: QNX's non-blocking message (a code and a value, with a priority). Tier 0 tells lower tiers about new
     /// data with them, never waiting on a reply. Handles are QNX channel and connection ids.
     /// </summary>
+    // SAFETY: Open checks the name's length against NameMax before writing it and its terminator into the NameMax + 1
+    // byte stackalloc; the receives pass pointers to locals, which the native helpers fill from a struct _pulse of their
+    // own; channel and connection ids are plain ints the kernel validates.
     public static unsafe class Pulses
     {
         #region Methods
@@ -407,6 +420,10 @@ namespace QClr.Rt.Qnx
         #endregion
     }
 
+    // SAFETY: libc kernel calls with QNX 8's prototypes (clock_gettime's struct timespec is two 64-bit fields;
+    // MsgSendPulse's value is a long; ConnectAttach's nd and index unsigned) and native/qclr_rt.c's helpers, which write
+    // only through the out pointers given (int or 64-bit locals) and read their own struct _pulse. None keeps a pointer
+    // after returning.
     internal static unsafe class Native
     {
         #region Methods

@@ -327,6 +327,8 @@ public static class Program
                                 a.Option("--qconn-port") is { } qconn
                                     ? (int.TryParse(qconn, out var q) ? q : throw new ToolException($"--qconn-port '{qconn}' is not a port number", "QCLR1043"))
                                 : (store.Find(name)?.QconnPort ?? QClr.Run.Target.DefaultQconnPort)).Validated();
+        // before connecting: a refused target must not touch known_hosts
+        store.CheckAccepts(target);
         var knownHosts = KnownHosts.Load(target.KnownHostsFile);
         foreach (var w in knownHosts.Warnings) log($"warning: {target.KnownHostsFile} {w}");
         var algorithms = knownHosts.AlgorithmsFor(target.Host, target.Port);
@@ -536,8 +538,10 @@ public static class Program
           qclr-run gdb-clean [--target NAME] REMOTE_PROGRAM: deletes that upload from the target over SSH, after the
                            debugging session (GDB can't)
 
-        The target is --target, else QCLR_TARGET, else the default in the targets file (QCLR_TARGETS_FILE or
-        --targets-file overrides its location). --interpreter and --mono-runtime may contain {arch}.
+        The target is --target, else QCLR_TARGET, else the default in the targets file: --targets-file, else
+        QCLR_TARGETS_FILE, else the nearest qclr.targets.json in the current folder or above it, else the per-user file.
+        Every target command reads and changes that file. A qclr.targets.json can't name a known_hosts file (QCLR1055).
+        --interpreter and --mono-runtime may contain {arch}.
 
         --runtime native runs a Tier 0 program (task 0017): a static QNX executable per architecture, given as
         --executable ARCH|FILE; the target architecture's goes into the app folder as NAME and runs with no runtime

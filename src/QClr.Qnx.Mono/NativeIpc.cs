@@ -1,3 +1,13 @@
+// SAFETY MODULE: QNX message passing for the Mono tier over libc P/Invokes: channels (with name_attach), connections,
+// MsgReceive into a native buffer, MsgReply/MsgError/MsgRead, MsgSend and pulses.
+// Preconditions: struct layouts (_msg_info, _pulse, sched_param, timespec) and constants match QNX 8, pinned by
+// _Static_assert in tools/qnx-ipc/qnx_ipc_client.c on each architecture the test runs on; lengths passed in are
+// validated by src/QClr.Qnx's Connection and ReceivedMessage before they get here.
+// Tests (with --server mono): tools/nf_qnx_ipc_test.py:msg_error, tools/nf_qnx_ipc_test.py:oversize, tools/nf_qnx_ipc_test.py:largest,
+// tools/nf_qnx_ipc_test.py:close_pending, tools/nf_qnx_ipc_test.py:unblock
+// Mitigations: a message over 64 KiB is refused with EMSGSIZE before it is read; the receive buffer is freed only by
+// the receiving thread, or when none is receiving (Receiving, under the channel's lock); the channel is destroyed
+// exactly once (dispatch_destroy or ChannelDestroy), so a reused chid is never hit.
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -11,11 +21,17 @@ namespace QClr.Qnx
     /// A channel's managed thread is its receive thread: <see cref="Receive"/> calls MsgReceive on it, so the kernel's
     /// priority inheritance applies to the handlers. Struct offsets are checked by tools/qnx-ipc/qnx_ipc_client.c.
     /// </summary>
+    // SAFETY: MsgReceive writes at most MaxMessage bytes into the channel's MaxMessage-byte buffer, and the buffer is read
+    // (as a _pulse, or a message's type) only by the receiving thread while Receiving keeps Teardown from freeing it;
+    // MsgSend, MsgReply and MsgRead get pinned managed arrays with lengths no larger than the arrays (checked by the
+    // callers in src/QClr.Qnx); MsgInfo, NativePulse and SchedParam are at least as large as the kernel's structs.
     internal static unsafe class NativeIpc
     {
         #region Methods
 
         /// <summary>Handle, or -errno. Fills ids with the process id and the channel id.</summary>
+        // SAFETY: the MaxMessage-byte receive buffer is allocated once here and freed exactly once: here if the channel
+        // can't be made, else by Teardown, after which no thread receives into it (ChannelState.Buffer is cleared).
         internal static int ChannelCreate(string name, int options, int[] ids)
         {
             uint flags = ChfUnblock | ChfDisconnect | ((options & OptionFixedPriority) != 0 ? ChfFixedPriority : 0u);
@@ -492,6 +508,8 @@ namespace QClr.Qnx
 
         // Under the channel's lock, once: fails the messages received but not replied to with EBADF, destroys the
         // channel and frees the handle. Senders not yet received get the kernel's error for a destroyed channel.
+        // SAFETY: runs once per channel (Closed and Closing gate every caller, under the lock), and only when no thread is
+        // in MsgReceive on the buffer, so FreeHGlobal frees it exactly once and nothing uses it afterwards.
         private static void Teardown(ChannelState state)
         {
             state.Closed = true;
@@ -747,6 +765,10 @@ namespace QClr.Qnx
         }
 
         // QNX 8 has the kernel calls and the name_* and dispatch_* functions in libc.so.6 (Mono maps "libc" to it).
+        // SAFETY: QNX 8's prototypes (rcvid_t and MsgSend's result 64-bit, sizes as nuint); each call reads or writes
+        // only the buffers and structs passed, for the lengths passed, and keeps no pointer, except name_attach's and
+        // dispatch_create_channel's own allocations, which Destroy frees exactly once. Strings are marshalled as
+        // NUL-terminated UTF-8 copies.
         private static class Libc
         {
             private const string Lib = "libc";

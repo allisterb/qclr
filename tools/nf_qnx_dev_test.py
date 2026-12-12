@@ -1,13 +1,14 @@
 """Build and run the I2C, GPIO and Robot HAT test (tests/qnxdev, task 0007) on a QNX target, on nanoCLR and Mono.
 
 Usage: python -I tools/nf_qnx_dev_test.py --host HOST --known-hosts FILE --nanoclr BUILD [--arch x86_64|aarch64]
-                                          [--sdp DIR] [--corelib DIR] [--mdp DLL] [--work DIR] [--identity KEY]
+                                          [--sdp DIR] [--mdp DLL] [--work DIR] [--identity KEY]
                                           [--timeout S] [--gpio] [--bus absent|nack|hat] [--drivers REMOTE_DIR]
                                           [--mono-pack DIR [--mono-libs-pack DIR [--mono-libs-rid RID]]
                                            [--mono-build NAME] [--mono-out DIR]]
 
-Builds QClr.Qnx (src/QClr.Qnx, checking its native contract hash against the fork's), QClr.RobotHat
-(src/QClr.RobotHat) and tests/qnxdev/DevTest.cs for nanoCLR as nf_qnx_ipc_test.py does, and the fake Robot HAT
+Builds QClr.Qnx (src/QClr.Qnx, with QClr.Sdk, checking its native contract hash against the --nanoclr build's and the
+fork's), then QClr.RobotHat (src/QClr.RobotHat) and tests/qnxdev/DevTest.cs for nanoCLR against the CoreLibrary
+package's mscorlib beside it, as nf_qnx_ipc_test.py does, and the fake Robot HAT
 (tools/qnx-i2c/fake_i2c.c) with the SDP's qcc. Copies them, the nanoCLR build and the SDP's libgpio.so.1 to
 /tmp/qclr-dev on the target, starts the fake at /dev/qclr-i2c-fake, and runs DevTest on nanoCLR; with --mono-pack
 also on Mono (src/QClr.Qnx.Mono, src/QClr.RobotHat.Mono, staged through mono_qnx_run.py --stage-only). Saves each
@@ -64,24 +65,13 @@ def expected(gpio, bus):
 
 
 def build(a, work):
-    mscorlib = a.corelib / "mscorlib.dll"
-    for f in (mscorlib, a.corelib / "mscorlib.pe", a.mdp, ipc.QNX_PROJ, ipc.NATIVE_TABLE, HAT_PROJ, TEST, FAKE):
+    for f in (HAT_PROJ, TEST, FAKE):
         if not f.is_file():
             fail(f"missing {f}")
 
-    lib = work / "qnx"
-    r = ipc.run_tool(["dotnet", "build", ipc.QNX_PROJ, "-nologo", "-v", "q", "-c", "Release",
-                      f"-p:NfMscorlib={mscorlib}", "-o", lib], REPO)
-    if r.returncode:
-        fail(f"QClr.Qnx did not compile: {r.stdout.strip()[-800:]}")
-    out = ipc.mdp(a, work, lib / "QClr.Qnx.dll", lib / "QClr.Qnx.pe", {"mscorlib": mscorlib},
-                  ["-generateskeleton", lib / "stubs", "QClr_Qnx", "QClr.Qnx", "true"])
-    hash_pe = re.search(r"Native contract hash: (0x[0-9A-Fa-f]{8})", out)
-    hash_fork = re.search(r'"QClr\.Qnx",\s*(0x[0-9A-Fa-f]{8})', ipc.NATIVE_TABLE.read_text(encoding="utf-8-sig"))
-    if not hash_pe or not hash_fork or hash_pe[1].upper() != hash_fork[1].upper():
-        fail(f"QClr.Qnx contract hash {hash_pe and hash_pe[1]} does not match the fork's "
-                 f"{hash_fork and hash_fork[1]}; regenerate the native stubs (-generateskeleton)")
-
+    # QClr.Qnx with QClr.Sdk, beside the CoreLibrary package's mscorlib, which QClr.RobotHat and DevTest compile against
+    lib = ipc.build_qnx(a, work, a.build_dir)
+    mscorlib = lib / "mscorlib.dll"
     hat = work / "robothat"
     r = ipc.run_tool(["dotnet", "build", HAT_PROJ, "-nologo", "-v", "q", "-c", "Release", f"-p:NfMscorlib={mscorlib}",
                       f"-p:QClrQnx={lib / 'QClr.Qnx.dll'}", "-o", hat], REPO)
@@ -93,7 +83,7 @@ def build(a, work):
     dll = ipc.build_program(work, "devtest", TEST, refs)
     pe = work / "devtest" / "devtest.pe"
     ipc.mdp(a, work, dll, pe, refs)
-    pes = [a.corelib / "mscorlib.pe", lib / "QClr.Qnx.pe", hat / "QClr.RobotHat.pe", pe]
+    pes = [lib / "mscorlib.pe", lib / "QClr.Qnx.pe", hat / "QClr.RobotHat.pe", pe]
 
     if a.mono_pack:
         mono_lib = work / "robothat-mono"
@@ -156,7 +146,6 @@ def main():
     ap.add_argument("--nanoclr", required=True)
     ap.add_argument("--arch", default="x86_64", choices=tuple(ipc.QCC_TARGET))
     ap.add_argument("--sdp", type=Path)
-    ap.add_argument("--corelib", type=Path, default=ipc.DEFAULT_CORELIB)
     ap.add_argument("--mdp", type=Path, default=ipc.DEFAULT_MDP)
     ap.add_argument("--work", type=Path, default=Path.home() / "AppData" / "Local" / "Temp" / "qclr-dev")
     ap.add_argument("--timeout", type=int, default=300)
@@ -187,6 +176,7 @@ def main():
         fail(f"{build_dir} has no bin/{ipc.RUNNER} and lib/nanoFramework.nanoCLR.so")
 
     a.mono_files = []
+    a.build_dir = build_dir
     pes, fake, libgpio = build(a, work)
     print("built: " + ", ".join(f"{p.name} ({p.stat().st_size} bytes)" for p in [*pes, fake, *a.mono_files]),
           flush=True)

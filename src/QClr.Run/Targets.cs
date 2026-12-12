@@ -45,9 +45,12 @@ public sealed record Target(string Name, string Host, int Port, string User, str
 }
 
 /// <summary>
-/// The per-user targets file, shared with the QCLR VS extension: <c>%APPDATA%\QClr\targets.json</c> on Windows,
-/// <c>~/.config/qclr/targets.json</c> elsewhere, or <c>QCLR_TARGETS_FILE</c>. Properties the tool doesn't know (the
-/// extension's <c>debug</c> object) survive a rewrite. Writes go to a temp file and are renamed into place.
+/// A targets file, shared with the QCLR extensions: <c>QCLR_TARGETS_FILE</c>, else the nearest
+/// <c>qclr.targets.json</c> in the current folder or above it (a project's), else the per-user one:
+/// <c>%APPDATA%\QClr\targets.json</c> on Windows, <c>~/.config/qclr/targets.json</c> elsewhere. A project's file can't
+/// name a known_hosts file (QCLR1055): a cloned repository mustn't vouch for its own hosts' keys. Properties the tool
+/// doesn't know (the extension's <c>debug</c> object) survive a rewrite. Writes go to a temp file and are renamed into
+/// place.
 /// </summary>
 public sealed class TargetStore
 {
@@ -62,9 +65,14 @@ public sealed class TargetStore
     #region Properties
     public string Path { get; }
 
-    public static string DefaultPath =>
-        Environment.GetEnvironmentVariable("QCLR_TARGETS_FILE") is { Length: > 0 } overridden ? overridden
-        : OperatingSystem.IsWindows() ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "QClr", "targets.json")
+    /// <summary>A project's targets file (<see cref="ProjectFileName"/>, whatever folder it is in).</summary>
+    public bool IsProjectFile => System.IO.Path.GetFileName(Path).Equals(ProjectFileName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The targets file for the current folder: see <see cref="PathFor"/>.</summary>
+    public static string DefaultPath => PathFor(Environment.CurrentDirectory);
+
+    public static string UserPath =>
+        OperatingSystem.IsWindows() ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "QClr", "targets.json")
         : ExpandHome("~/.config/qclr/targets.json");
 
     public IReadOnlyList<Target> Targets => TargetNodes.Select(ToTarget).ToList();
@@ -73,6 +81,20 @@ public sealed class TargetStore
     #endregion
 
     #region Methods
+    /// <summary><c>QCLR_TARGETS_FILE</c>, else the nearest <see cref="ProjectFileName"/> in <paramref name="start"/>
+    /// or a folder above it, else <see cref="UserPath"/>.</summary>
+    public static string PathFor(string start) =>
+        Environment.GetEnvironmentVariable("QCLR_TARGETS_FILE") is { Length: > 0 } overridden ? overridden
+        : FindProjectFile(start) ?? UserPath;
+
+    /// <summary>The nearest <see cref="ProjectFileName"/> in <paramref name="start"/> or above it, or null.</summary>
+    public static string? FindProjectFile(string start)
+    {
+        for (var dir = new DirectoryInfo(System.IO.Path.GetFullPath(start)); dir is not null; dir = dir.Parent)
+            if (System.IO.Path.Combine(dir.FullName, ProjectFileName) is var file && File.Exists(file)) return file;
+        return null;
+    }
+
     public static TargetStore Load(string? path = null)
     {
         path ??= DefaultPath;
@@ -105,7 +127,7 @@ public sealed class TargetStore
     /// <summary>Adds or replaces a target, keeping properties of an existing entry that the tool doesn't know.</summary>
     public void Put(Target target)
     {
-        target.Validated();
+        CheckAccepts(target.Validated());
         var node = NodeOf(target.Name) ?? new JsonObject();
         node["name"] = target.Name;
         node["host"] = target.Host;
@@ -119,6 +141,12 @@ public sealed class TargetStore
         if (NodeOf(target.Name) is null) TargetNodes.Add(node);
         if (target.IsDefault) SetDefault(target.Name);
         else node["default"] = false;
+    }
+
+    /// <summary>Throws QCLR1055 if this is a project's file and <paramref name="target"/> names a known_hosts file.</summary>
+    public void CheckAccepts(Target target)
+    {
+        if (IsProjectFile && target.KnownHosts is not null) throw KnownHostsRefused(target.Name);
     }
 
     public bool Remove(string name) => NodeOf(name) is { } node && TargetNodes.Remove(node);
@@ -173,6 +201,7 @@ public sealed class TargetStore
     {
         try
         {
+            if (IsProjectFile && node is JsonObject k && k["knownHosts"] is not null) throw KnownHostsRefused((string?)k["name"] ?? "");
             return node is JsonObject o
                 ? new((string?)o["name"] ?? "", (string?)o["host"] ?? "", (int?)o["port"] ?? 22, (string?)o["user"] ?? "root",
                       (string?)o["identity"] ?? "", (string?)o["knownHosts"], (string?)o["arch"] ?? "x86_64",
@@ -184,10 +213,16 @@ public sealed class TargetStore
             throw new ToolException($"{Path}: a target has a property of the wrong type ({e.Message})");
         }
     }
+
+    private ToolException KnownHostsRefused(string name) =>
+        new($"{Path}: target '{name}' names a known_hosts file, which a project's targets file can't: remove \"knownHosts\" (~/.ssh/known_hosts is used), or keep the target in {UserPath}", "QCLR1055");
     #endregion
 
     #region Fields
     public const string DefaultRoot = "/tmp/qclr";
+
+    /// <summary>A project's targets file, found in the project's folder or above it.</summary>
+    public const string ProjectFileName = "qclr.targets.json";
 
     // Save's renames: up to 5 tries, 50 ms more apart each time (half a second in all)
     private const int SaveAttempts = 5, SaveRetryMs = 50;

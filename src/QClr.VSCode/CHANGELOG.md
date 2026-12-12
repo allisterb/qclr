@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1 (preview)
+
+- A project's own targets: a `qclr.targets.json` in the project's folder or above it is used instead of your
+  per-user targets file, by F5, "QCLR: Add Target" and "QCLR: Set Default Target". `dotnet run` and F5's build use it
+  only with the QClr.Sdk release that has this change (QClr.Sdk 0.1.0-preview ignores it and reports QCLR1040 if you
+  have no per-user targets file). A project's `QClrTargetsFile` property is honoured too.
+- Tier 0 debugging offers your QCLR targets as the target to debug on, through their `qconn` port, and takes the CPU
+  from the one you pick.
+
 ## 0.1.0 (preview)
 
 The first Marketplace release, as **QCLR Toolkit**.

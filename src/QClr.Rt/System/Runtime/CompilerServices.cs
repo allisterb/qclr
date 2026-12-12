@@ -1,4 +1,11 @@
 // Attributes and intrinsics the C# compiler and ILCompiler look for by name in the core library.
+//
+// SAFETY MODULE: the compiler's unsafe intrinsics (Unsafe, RuntimeHelpers) and MemoryMarshal's span constructors: the
+// unchecked API the rest of QClr.Rt builds its checked one on.
+// Preconditions: ILCompiler supplies the intrinsics' bodies; MemoryMarshal's callers vouch for the reference and length,
+// as in the BCL (QCLR2011 makes every call outside this file carry a SAFETY comment).
+// Tests: tools/qclr_tier0_test.py:span, tools/qclr_tier0_test.py:readonly_span_int_data, tools/qclr_tier0_test.py:generic_sizeof
+// Mitigations: AsBytes multiplies the length checked, so an overflow fails fast instead of making an unbounded span.
 namespace System.Runtime.CompilerServices
 {
     [AttributeUsage(AttributeTargets.Struct)]
@@ -114,6 +121,8 @@ namespace System.Runtime.CompilerServices
     {
     }
 
+    // SAFETY: ILCompiler expands the intrinsics at compile time; OffsetToStringData is a constant written here, String's
+    // layout (8 bytes of MethodTable pointer and 4 of length); no body here touches memory.
     public static unsafe class RuntimeHelpers
     {
         // Roslyn: string fixed, and array initializers.
@@ -145,6 +154,8 @@ namespace System.Runtime.CompilerServices
     }
 
     /// <summary>The compiler's unsafe intrinsics: ILCompiler supplies each body.</summary>
+    // SAFETY: declarations only (ILCompiler's intrinsics); soundness rests with each caller, which QCLR2011 makes justify
+    // every call.
     public static unsafe class Unsafe
     {
         [Intrinsic]
@@ -338,6 +349,9 @@ namespace System.Runtime.InteropServices
         }
     }
 
+    // SAFETY: the BCL's unchecked span API: GetReference returns a span's own reference; CreateSpan and
+    // CreateReadOnlySpan trust the caller's reference and length (the constructor rejects a negative one); AsBytes views
+    // an unmanaged span's own bytes, with the byte count multiplied checked.
     public static class MemoryMarshal
     {
         public static ref T GetReference<T>(Span<T> span) => ref span.reference;
@@ -346,13 +360,17 @@ namespace System.Runtime.InteropServices
 
         public static Span<T> CreateSpan<T>(ref T reference, int length) => new Span<T>(ref reference, length);
 
+        // SAFETY: AsRef only drops readonly for the span's constructor; the span is read-only, and the caller vouches for
+        // reference and length, as in the BCL.
         public static ReadOnlySpan<T> CreateReadOnlySpan<T>(ref readonly T reference, int length) =>
             new ReadOnlySpan<T>(ref CompilerServices.Unsafe.AsRef(in reference), length);
 
         // checked: a wrapped length would be negative, and fail the constructor's check rather than unbound the span.
+        // SAFETY: T is unmanaged, so its bytes are plain data; the byte view covers exactly the span's elements.
         public static unsafe Span<byte> AsBytes<T>(Span<T> span) where T : unmanaged =>
             new Span<byte>(ref CompilerServices.Unsafe.As<T, byte>(ref span.reference), checked(span.Length * sizeof(T)));
 
+        // SAFETY: as the Span overload.
         public static unsafe ReadOnlySpan<byte> AsBytes<T>(ReadOnlySpan<T> span) where T : unmanaged =>
             new ReadOnlySpan<byte>(ref CompilerServices.Unsafe.As<T, byte>(ref span.reference), checked(span.Length * sizeof(T)));
     }

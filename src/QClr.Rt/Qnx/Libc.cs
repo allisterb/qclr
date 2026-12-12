@@ -3,9 +3,23 @@ using System.Runtime.InteropServices;
 // QNX libc for Tier 0 programs that talk to hardware or resource managers: files and devctl, device and typed memory,
 // signal masks, and a memory barrier for device I/O. Thin bindings: arguments and results are libc's own (C strings
 // as byte*, -1 plus errno, devctl's errno result), with the constants from QNX 8's headers.
+//
+// SAFETY MODULE: the raw libc API for drivers: pointers in, as in C. It is an unsafe API by design: a caller needs an
+// unsafe context to pass its pointers, so its own QCLR2011 comment carries the reasoning for each call.
+// Preconditions: callers pass pointers valid for the length they give (paths NUL-terminated, buffers at least length
+// bytes, registers mapped and 4-byte aligned); CopyCString's capacity is the destination's real size.
+// Tests: tests/uvc/UvcChecks:file_create, tests/uvc/UvcChecks:file_write, tests/vision/VisionChecks:shm_create
+// (devctl and device memory have no automated test: the Ov5647 example exercises them on hardware only)
+// Mitigations: the signatures match QNX 8's prototypes (64-bit off_t, size_t as nuint); open is variadic in C and is
+// called with its fixed arguments only, which both ABIs (x86_64 SysV, AAPCS64) pass the same way; errno is read through
+// qclr_rt_errno right after the call, with no runtime in between.
 namespace QClr.Rt.Qnx
 {
     /// <summary>Direct libc calls, as in C. Read <see cref="Errno"/> right after a call that failed.</summary>
+    // SAFETY: each import is the libc function of the same name with QNX 8's prototype; it reads or writes only through
+    // the pointers its caller passes, for the length passed (devctl: length bytes of data; mmap and friends: the
+    // caller's mapping), and keeps none of them after returning. CopyCString checks the text's length against capacity
+    // before writing capacity - 1 bytes at most plus the terminator.
     public static unsafe class Libc
     {
         #region Methods

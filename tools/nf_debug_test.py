@@ -1,10 +1,12 @@
 """Check nanoCLR's debugger over the wire protocol on a QNX target (task 0010, steps 1 to 4).
 
 Usage: python -I tools/nf_debug_test.py --host HOST --known-hosts FILE --nanoclr BUILD [--arch x86_64|aarch64]
-                                        [--corelib DIR] [--mdp DLL] [--work DIR] [--identity KEY] [--port N]
+                                        [--mdp DLL] [--work DIR] [--identity KEY] [--port N]
                                         [--timeout S] [--env NANOCLR_NAME=VALUE ...]
 
-Builds tests/nfdebug/DebugTarget.cs (Debug, portable PDB) against nanoFramework's mscorlib.dll with Roslyn and
+Builds QClr.Qnx (src/QClr.Qnx) with QClr.Sdk, checked against the --nanoclr build's native_assemblies.json, and
+tests/nfdebug/DebugTarget.cs (Debug, portable PDB) against the mscorlib.dll beside it (the nanoFramework.CoreLibrary
+package's) with Roslyn, and
 converts it with the .NET 10 MetadataProcessor, which also writes its JSON pdbx; again with QCLR_DEPLOYED for the deploy
 scenario. Builds tools/nf-pdb/PdbLines.cs
 (System.Reflection.Metadata from the BCL) to read the PDB's sequence points and local names, and maps the lines
@@ -57,7 +59,7 @@ wire protocol through an SSH tunnel (ssh -L, local port --port) that checks the 
 Prints a "[DBG] check name=... ok=0|1" line per check and saves every run's output under --work. Exits 1 unless every
 check passed (a check that did not run counts as failed).
 """
-import argparse, json, re, secrets, shlex, shutil, socket, struct, subprocess, sys, tempfile, threading, time
+import argparse, json, os, re, secrets, shlex, shutil, socket, struct, subprocess, sys, threading, time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -70,7 +72,6 @@ FORK = REPO / "ext" / "nf-interpreter"
 BUILDS = FORK / "build"
 TEST = REPO / "tests" / "nfdebug" / "DebugTarget.cs"
 QNX_PROJ = REPO / "src" / "QClr.Qnx" / "QClr.Qnx.csproj"
-DEFAULT_CORELIB = Path(tempfile.gettempdir()) / "qclr-corelib"  # tools/nf_corelib_build.py's output
 DEFAULT_MDP = (FORK.parent / "metadata-processor" / "MetadataProcessor.Console.Net" / "bin" / "Release" / "net10.0"
                / "nanoFramework.Tools.MetadataProcessor.dll")
 REMOTE = "/tmp/qclr-dbg"
@@ -302,18 +303,31 @@ def build(a, work):
     """The files to stage: mscorlib.pe, DebugTarget's nfdebug.pe, QClr.Qnx.pe, and nfdebug-ipc.pe (the target built
     with QCLR_IPC, assembly name nfdebug). Also work/deployed/nfdebug.pe, built with QCLR_IPC and QCLR_DEPLOYED, which
     the deploy scenario sends over the wire protocol."""
-    mscorlib = a.corelib / "mscorlib.dll"
-    for f in (mscorlib, a.corelib / "mscorlib.pe", a.mdp, TEST, QNX_PROJ):
+    manifest = a.build_dir / "native_assemblies.json"
+    for f in (a.mdp, TEST, QNX_PROJ, manifest):
         if not f.is_file():
-            fail(f"missing {f}")
+            fail(f"missing {f}" + (": use an interpreter build that has one (e.g. posix-qnx-<arch>-rtdbg)"
+                                   if f == manifest else ""))
+    if '"QClr.Qnx"' not in manifest.read_text(encoding="utf-8-sig"):
+        fail(f"{manifest} doesn't list QClr.Qnx: use an interpreter build with QClr.Qnx's natives")
 
+    # QClr.Qnx with QClr.Sdk, which writes its .pe, checks it against the --nanoclr build's native_assemblies.json and
+    # puts the CoreLibrary package's mscorlib.dll and .pe beside it: the mscorlib everything here uses (a.corelib)
     qnx = work / "qnx"
-    r = subprocess.run(["dotnet", "build", str(QNX_PROJ), "-nologo", "-v", "q", "-c", "Release",
-                        f"-p:NfMscorlib={mscorlib}", "-o", str(qnx)], cwd=REPO, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
+    # locked: the vetted CoreLibrary in src/QClr.Qnx/packages.lock.json, never a rewrite of it; no telemetry or
+    # first-run calls from the dotnet CLI
+    env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="1",
+               DOTNET_NOLOGO="1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1")
+    r = subprocess.run(["dotnet", "build", str(QNX_PROJ), "-nologo", "-v", "q", "-c", "Release", "-p:RestoreLockedMode=true",
+                        f"-p:QClrMetadataProcessor={a.mdp}", f"-p:QClrNativeManifest={manifest}",
+                        "-o", str(qnx)], cwd=REPO, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       env=env)
     if r.returncode:
-        fail(f"QClr.Qnx did not compile: {r.stdout.strip()[-600:]}")
-    mdp(a, work, qnx / "QClr.Qnx.dll", qnx / "QClr.Qnx.pe", {"mscorlib": mscorlib})
+        fail(f"QClr.Qnx did not build: {r.stdout.strip()[-600:]}")
+    for f in ("QClr.Qnx.dll", "QClr.Qnx.pe", "mscorlib.dll", "mscorlib.pe"):
+        if not (qnx / f).is_file():
+            fail(f"QClr.Qnx's build has no {f} in {qnx}")
+    a.corelib = qnx
 
     ipc = {"QClr.Qnx": qnx / "QClr.Qnx.dll"}
     compile_target(a, work, work / "deployed", "DEBUG;QCLR_IPC;QCLR_DEPLOYED", ipc)
@@ -1217,7 +1231,6 @@ def main():
     ap.add_argument("--identity", type=Path, default=Path.home() / ".ssh" / "qflat_qnx_vm")
     ap.add_argument("--nanoclr", required=True)
     ap.add_argument("--arch", default="x86_64", choices=("x86_64", "aarch64"))
-    ap.add_argument("--corelib", type=Path, default=DEFAULT_CORELIB)
     ap.add_argument("--mdp", type=Path, default=DEFAULT_MDP)
     ap.add_argument("--work", type=Path, default=Path.home() / "AppData" / "Local" / "Temp" / "qclr-nfdebug")
     ap.add_argument("--port", type=int, default=55570, help="local tunnel port; the TCP scenario's target port is +1")
@@ -1238,6 +1251,7 @@ def main():
     if not runner.is_file() or not lib.is_file():
         fail(f"{build_dir} has no bin/{RUNNER} and lib/nanoFramework.nanoCLR.so")
 
+    a.build_dir = build_dir
     pes = build(a, work)
     syms = symbols(work)
     print("built: " + ", ".join(f"{p.name} ({p.stat().st_size} bytes)" for p in pes) +

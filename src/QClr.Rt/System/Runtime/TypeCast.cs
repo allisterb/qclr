@@ -1,3 +1,13 @@
+// SAFETY MODULE: casts and reference-array element access that ILCompiler lowers to helpers, over NativeAOT's
+// MethodTable layout (flags at 0, negative for types with a component size; related type at 8: the base type of a
+// class, the element type of an array).
+// Preconditions: objects are ILCompiler's (frozen strings and arrays, static bases), so every MethodTable pointer is
+// valid; indexes are checked against the length; stores are checked against the element type.
+// Tests: tools/qclr_tier0_test.py:checks-array, tools/qclr_tier0_test.py:constrained_call
+// (StelemRef and LdelemaRef have no test: Tier 0 can't create a non-empty array of references, since ILCompiler
+// pre-initializes only empty ones and QCLR2002 reports the rest, so they never reach an element today)
+// Mitigations: what can't be verified fails fast (ReasonUnsupported, ReasonInvalidCast) instead of guessing; the
+// element-type checks are defence in depth for when reference arrays become possible.
 using System;
 using System.Runtime.CompilerServices;
 using Internal.Runtime.CompilerHelpers;
@@ -9,6 +19,8 @@ namespace System.Runtime
     /// exact type or a base-class match on the MethodTable chain (offset 8: the base type for classes), and anything
     /// needing interface or variance information fails fast.
     /// </summary>
+    // SAFETY: MethodTable reads stay within NativeAOT's fixed header (offsets 0 and 8) of types ILCompiler emitted, and
+    // the base-type walk ends at Object's null base; element access is index-checked (see each helper).
     internal static unsafe class TypeCast
     {
         #region Methods
@@ -51,7 +63,12 @@ namespace System.Runtime
             return false;
         }
 
-        // Arrays of references: Tier 0 cannot create them, but their element access still compiles to these.
+        // Arrays of references: Tier 0 cannot create them (only empty ones are pre-initialized), but their element access
+        // still compiles to these. Arrays are covariant (a string[] can be seen as object[]), so a store must check the
+        // object's type against the array's element type (offset 8 of an array's MethodTable), or safe code could put
+        // an array where a string belongs: unreachable today, checked anyway (task 0025).
+        // SAFETY: the index is checked against the array's length before the element's address is formed, and the
+        // stored object's type is checked against the element type (CheckElementType).
         public static void StelemRef(object[] array, nint index, object obj)
         {
             if ((nuint)index >= (uint)array.Length)
@@ -59,9 +76,17 @@ namespace System.Runtime
                 ThrowHelpers.ThrowIndexOutOfRangeException();
             }
 
+            if (obj != null)
+            {
+                CheckElementType(array, obj.GetMethodTable());
+            }
+
             Unsafe.Add(ref Unsafe.As<byte, object>(ref Unsafe.As<RawArrayData>(array).Data), index) = obj;
         }
 
+        // The address of an element, for a write through it: ILCompiler passes the element type the code expects, which
+        // must be the array's own, or a covariant view could store the wrong type through the reference.
+        // SAFETY: index checked against the length; elementType compared with the array's element type.
         public static ref object LdelemaRef(object[] array, nint index, void* elementType)
         {
             if ((nuint)index >= (uint)array.Length)
@@ -69,7 +94,43 @@ namespace System.Runtime
                 ThrowHelpers.ThrowIndexOutOfRangeException();
             }
 
+            if (ElementType(array) != elementType)
+            {
+                ThrowHelpers.ThrowArrayTypeMismatchException();
+            }
+
             return ref Unsafe.Add(ref Unsafe.As<byte, object>(ref Unsafe.As<RawArrayData>(array).Data), index);
+        }
+
+        // An array's MethodTable keeps its element type at offset 8.
+        private static void* ElementType(object[] array) => *(void**)((byte*)array.GetMethodTable() + 8);
+
+        // The object is of the element type, or of a class derived from it (a mismatch is ReasonInvalidCast). An array or
+        // a string (a type with a component size) of another type, such as one stored into an object[], isn't verifiable
+        // here (an array's offset 8 is its element type, not its base), nor is an interface element type: those fail
+        // fast as unsupported rather than guess.
+        private static void CheckElementType(object[] array, void* objectType)
+        {
+            void* element = ElementType(array);
+            if (objectType == element)
+            {
+                return;
+            }
+
+            if (*(int*)objectType < 0)
+            {
+                QClr.Rt.Runtime.Fail(QClr.Rt.Runtime.ReasonUnsupported, "array store Tier 0 can't verify (an array or string into a wider array)");
+            }
+
+            for (void* t = objectType; t != null; t = *(void**)((byte*)t + 8))
+            {
+                if (t == element)
+                {
+                    return;
+                }
+            }
+
+            QClr.Rt.Runtime.Fail(QClr.Rt.Runtime.ReasonInvalidCast, "array type mismatch (or an interface element type Tier 0 can't verify)");
         }
 
         // The base-class chain, for a type that isn't an exact match. For an array or a string (types with a component
@@ -103,6 +164,8 @@ namespace System.Runtime
     }
 
     /// <summary>Boxing helpers ILCompiler roots by name. Boxing allocates, so reaching them at run time fails fast.</summary>
+    // SAFETY: no pointer is dereferenced: each helper fails fast before using its arguments, and RhUnbox2's null
+    // reference is never returned (Fail doesn't return).
     internal static unsafe class RuntimeExports
     {
         #region Methods
@@ -113,6 +176,7 @@ namespace System.Runtime
             return null;
         }
 
+        // SAFETY: Fail doesn't return, so the null reference is never used.
         public static ref byte RhUnbox2(void* type, object obj)
         {
             QClr.Rt.Runtime.Fail(QClr.Rt.Runtime.ReasonUnsupported, "unboxing");

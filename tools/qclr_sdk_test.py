@@ -297,7 +297,8 @@ ILC_PACKAGE, ILC_VERSION = f"runtime.{HOST_RID}.microsoft.dotnet.ilcompiler", "1
 # checks of Visual Studio's Tier 0 debugging (qclr-gdb, MIEngine: task 0019), which is Windows only
 WINDOWS_ONLY_CHECKS = {"tier0-gdb-options", "tier0-gdb-options-release", "tier0-gdb-clean-refused"}  # checked below
 DEFAULT_SDP = Path("D:/qnx800")
-EXPECTED = 102  #3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, corelib-implicit, runtime-packages, 23 errors.*, deployfiles-mono-set,
+EXPECTED = 103  #3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, corelib-implicit, runtime-packages,
+#                project-targets-file, 23 errors.*, deployfiles-mono-set,
 #                deployfiles-mono-references, 4 run-arguments, deploy-unicode, clean-response-files, 5 native-*,
 #                3 debug-*, projectref, release, publish, deployfiles-outer-projectref, incremental, clean, 45 tier0-* (tier0-pack + the 44 in TIER0_CHECKS)
 
@@ -645,6 +646,8 @@ def prepare_work(work):
         for f in ("Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"):
             if (d / f).exists():
                 fail(f"{d / f} would be imported by the fixtures: use a --work elsewhere")
+        if (d / "qclr.targets.json").exists():  # QClr.Sdk would make it every fixture's QClrTargetsFile
+            fail(f"{d / 'qclr.targets.json'} would be every fixture's targets file: use a --work elsewhere")
     if work.exists():
         if not work.is_dir() or (any(work.iterdir()) and not (work / MARKER_FILE).is_file()):
             fail(f"{work} exists and was not made by this tool: remove it or choose another --work")
@@ -1163,6 +1166,42 @@ def check_runtime_packages(ctx):
             problems.append(f"missing package: errors {r.errors}, expected QCLR1042 asking for dotnet restore (log {r.log})")
     finally:
         moved.rename(package)
+    return problems
+
+
+def check_project_targets_file(ctx):
+    """QClrTargetsFile defaults to the nearest qclr.targets.json in the project's folder or above it, unless
+    QCLR_TARGETS_FILE is set (qclr-run reads that itself) or the project sets QClrTargetsFile."""
+    problems = []
+    env = {k: v for k, v in ctx.env.items() if k != "QCLR_TARGETS_FILE"}
+    top = ctx.plain / "TgtFile"
+    targets = '{ "version": 1, "targets": [] }\n'
+
+    def value(label, proj, *extra, env=env):
+        r = ctx.run(f"targets-file-{label}", ["dotnet", "msbuild", str(proj), "-nologo", "-nodeReuse:false",
+                                              "-getProperty:QClrTargetsFile", "-getProperty:QClrRuntime", *extra],
+                    proj.parent, env=env)
+        if r.rc:
+            problems.append(f"{label}: -getProperty failed (log {r.log})")
+            return None
+        return r.json()["Properties"].get("QClrTargetsFile") or ""
+
+    def expect(label, got, want):
+        norm = (lambda p: os.path.normcase(os.path.normpath(p)) if p else p)
+        if got is not None and norm(got) != norm(want):
+            problems.append(f"{label}: QClrTargetsFile is {got!r}, expected {want!r}")
+
+    near = write_project(top / "Near", "Near", {"OutputType": "Exe", "TargetFramework": NET}, [], {"Program.cs": MAIN_CS})
+    far = write_project(top / "Far" / "App", "Far", {"OutputType": "Exe", "TargetFramework": NET}, [], {"Program.cs": MAIN_CS})
+    none = write_project(ctx.plain / "TgtNone", "TgtNone", {"OutputType": "Exe", "TargetFramework": NET}, [], {"Program.cs": MAIN_CS})
+    (top / "qclr.targets.json").write_text(targets, encoding="utf-8")
+    (near.parent / "qclr.targets.json").write_text(targets, encoding="utf-8")
+    expect("none", value("none", none), "")
+    expect("above", value("above", far), str(top / "qclr.targets.json"))
+    expect("nearest", value("nearest", near), str(near.parent / "qclr.targets.json"))
+    expect("env", value("env", far, env={**env, "QCLR_TARGETS_FILE": str(ctx.plain / "elsewhere.json")}), "")
+    own = str(ctx.plain / "own.json")
+    expect("property", value("property", far, f"-p:QClrTargetsFile={own}"), own)
     return problems
 
 
@@ -3789,6 +3828,7 @@ def main():
     run("capability", check_capability, ctx)
     run("corelib-implicit", check_corelib_implicit, ctx)
     run("runtime-packages", check_runtime_packages, ctx)
+    run("project-targets-file", check_project_targets_file, ctx)
     for name, func in error_cases(ctx):
         run(name, func)
     multi = multi_project(ctx)

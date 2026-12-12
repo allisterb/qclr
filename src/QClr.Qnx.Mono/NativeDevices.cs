@@ -1,3 +1,10 @@
+// SAFETY MODULE: I2C (devctl DCMD_I2C_*) and GPIO (libgpio.so.1) for the Mono tier.
+// Preconditions: i2c_send_t/i2c_sendrecv_t layouts and DCMD values match QNX 8 (pinned by tools/qnx-i2c/fake_i2c.c's
+// static asserts); I2C lengths are checked against MaxI2cLength and the caller's arrays before the message is built.
+// Tests: tools/nf_qnx_dev_test.py:i2c_write_readback, tools/nf_qnx_dev_test.py:i2c_large,
+// tools/nf_qnx_dev_test.py:i2c_writeread_counts, tools/nf_qnx_dev_test.py:hat_servo
+// Mitigations: invalid arguments return EINVAL before any native call; devctl and libgpio calls retry EINTR a bounded
+// number of times.
 using System;
 using System.Runtime.InteropServices;
 
@@ -7,6 +14,9 @@ namespace QClr.Qnx
     /// Mono's device natives: the internal surface of src/QClr.Qnx/NativeDevices.cs over libc (open, devctl) and
     /// libgpio.so.1. Struct layouts and DCMD values are pinned by tools/qnx-i2c/fake_i2c.c's static asserts.
     /// </summary>
+    // SAFETY: the I2C message is header + max(write, read) bytes (stackalloc up to 256, else an array), pinned for the
+    // devctl, which reads and writes only that length; the header fields written (at most 20 bytes) fit, and the data is
+    // copied in and out with span bounds checks. The bus speed is a local uint passed with its size.
     internal static unsafe class NativeDevices
     {
         #region Fields
@@ -271,6 +281,8 @@ namespace QClr.Qnx
             public uint Pin { get; }
         }
 
+        // SAFETY: open and close take a NUL-terminated UTF-8 copy and a descriptor; devctl reads and writes only bytes
+        // bytes at data (info may be null), and keeps no pointer.
         private static class Libc
         {
             private const string Lib = "libc";
@@ -286,6 +298,8 @@ namespace QClr.Qnx
             internal static extern int devctl(int fd, int dcmd, void* data, nuint bytes, int* info);
         }
 
+        // SAFETY: libgpio takes a descriptor and a gpio_header_t (two uint32s) by value; no pointers but the path's
+        // marshalled copy.
         private static class Libgpio
         {
             private const string Lib = "libgpio.so.1";

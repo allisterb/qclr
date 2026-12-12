@@ -80,14 +80,28 @@ public static class Tier0
     private static readonly MetadataReference rt = MetadataReference.CreateFromFile(RtPath);
 
     /// <summary>
+    /// The running .NET's own core assemblies instead of QClr.Rt.dll: a compilation that doesn't reference an assembly named
+    /// QClr.Rt, as QCLR's trusted libraries (QClr.Qnx.Mono) are, where QClrAnalyzerRules=safety applies. Has the real
+    /// Marshal, CollectionsMarshal and NativeMemory.
+    /// </summary>
+    public static readonly ImmutableArray<MetadataReference> Bcl =
+    [
+        .. ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(System.IO.Path.PathSeparator)
+            .Where(f => System.IO.Path.GetFileNameWithoutExtension(f) is "System.Private.CoreLib" or "System.Runtime"
+                or "System.Runtime.InteropServices" or "System.Collections" or "System.Memory")
+            .Select(f => (MetadataReference)MetadataReference.CreateFromFile(f)),
+    ];
+
+    /// <summary>
     /// Checks that the analyzer reports exactly the markup's diagnostics (ID, span and severity), throws nothing, and, unless
     /// <paramref name="allowCompilerErrors"/>, that the snippet has no compiler errors.
     /// </summary>
     public static async Task<Tier0Result> VerifyAsync(string markup, OutputKind kind = OutputKind.DynamicallyLinkedLibrary,
-        bool allowCompilerErrors = false, string path = "Test.cs", IReadOnlyDictionary<string, string>? globalOptions = null)
+        bool allowCompilerErrors = false, string path = "Test.cs", IReadOnlyDictionary<string, string>? globalOptions = null,
+        ImmutableArray<MetadataReference>? references = null)
     {
         var (source, expected) = Markup.Parse(markup);
-        var result = await RunAsync(source, kind, allowCompilerErrors, path, globalOptions);
+        var result = await RunAsync(source, kind, allowCompilerErrors, path, globalOptions, references);
         var text = result.Tree.GetText();
         string Show(string id, TextSpan span, DiagnosticSeverity severity) => $"{id} {severity} {span} [{text.ToString(span)}]";
         Assert.Equal(
@@ -101,11 +115,12 @@ public static class Tier0
     /// <paramref name="globalOptions"/> are the global analyzer config options (e.g. <c>build_property.QClrNativeModules</c>).
     /// </summary>
     public static async Task<Tier0Result> RunAsync(string source, OutputKind kind = OutputKind.DynamicallyLinkedLibrary,
-        bool allowCompilerErrors = false, string path = "Test.cs", IReadOnlyDictionary<string, string>? globalOptions = null)
+        bool allowCompilerErrors = false, string path = "Test.cs", IReadOnlyDictionary<string, string>? globalOptions = null,
+        ImmutableArray<MetadataReference>? references = null)
     {
         var cancel = TestContext.Current.CancellationToken;
         var tree = CSharpSyntaxTree.ParseText(source, ParseOptions, path, cancellationToken: cancel);
-        var compilation = CSharpCompilation.Create("Tier0Snippet", [tree], [rt],
+        var compilation = CSharpCompilation.Create("Tier0Snippet", [tree], references ?? [rt],
             new CSharpCompilationOptions(kind, allowUnsafe: true, nullableContextOptions: NullableContextOptions.Disable));
         var compiler = compilation.GetDiagnostics(cancel);
         if (!allowCompilerErrors)

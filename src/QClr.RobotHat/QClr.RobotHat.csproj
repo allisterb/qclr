@@ -1,9 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!-- QClr.RobotHat: a SunFounder Robot HAT V4 driver (PWM servos and motors, ADC) over QClr.Qnx's I2cDevice and
-       GpioPin, for nanoCLR. A nanoFramework assembly, like src/QClr.Qnx: pass -p:NfMscorlib=<mscorlib.dll> and
-       -p:QClrQnx=<QClr.Qnx.dll built for nanoFramework>; the MetadataProcessor converts it to a .pe. It has no
-       natives. tools/nf_qnx_dev_test.py builds it; src/QClr.RobotHat.Mono is the Mono build. -->
+       GpioPin, for nanoCLR. A nanoFramework assembly built outside QClr.Sdk: pass -p:QClrQnx=<QClr.Qnx.dll> and
+       -p:NfMscorlib=<the mscorlib.dll that src/QClr.Qnx's QClr.Sdk build puts beside it>; the MetadataProcessor
+       converts it to a .pe. It has no natives. tools/nf_qnx_dev_test.py builds it; src/QClr.RobotHat.Mono is the
+       Mono build. -->
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <TargetFramework>net10.0</TargetFramework>

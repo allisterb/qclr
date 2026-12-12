@@ -1,3 +1,11 @@
+// SAFETY MODULE: a sealed POSIX shared-memory object this process creates, mapped once and never unmapped, as a
+// bounds-checked Span and checked 32-bit accessors (task 0023).
+// Preconditions: the mapping is exactly Size bytes of an object sealed against resizing (Create fails otherwise); the
+// name buffer is NameMax + 1 bytes and the name is checked against NameMax.
+// Tests: tests/vision/VisionChecks:shm_create, tests/vision/VisionChecks:shm_creator_resize_refused,
+// tests/vision/VisionChecks:shm_name_max, tests/vision/VisionChecks:shm_copy_agrees
+// Mitigations: sealing stops another process shrinking the object under the mapping (a SIGBUS otherwise); an offset
+// outside the mapping or misaligned fails fast (ReasonArgument).
 using System;
 using System.Runtime.InteropServices;
 using Internal.Runtime.CompilerHelpers;
@@ -10,8 +18,8 @@ namespace QClr.Rt.Qnx
     /// unmapped, so <see cref="Bytes"/> stays valid for the process's life and copies of the struct agree. Other
     /// processes open it read-only by name (<c>/dev/shmem/&lt;name&gt;</c>). Results are errno values, 0 on success.
     /// </summary>
-    // SAFETY: the pointer comes from a successful mmap of exactly Size bytes of an object sealed against resizing, so
-    // no process can shrink it under us, and it is never unmapped; Bytes spans exactly that range, and the 32-bit
+    // SAFETY: the pointer comes from a successful mmap of exactly Size bytes of an object sealed against resizing
+    // (checked to hold at least Size bytes once sealed), so no process can shrink it under us; it is never unmapped; Bytes spans exactly that range, and the 32-bit
     // accessors check offset and alignment against Size before touching it.
     public unsafe struct SharedMemory
     {
@@ -63,6 +71,17 @@ namespace QClr.Rt.Qnx
             if (FTruncate(fd, size) != 0 || ShmCtl(fd, ShmctlSeal, 0, 0) != 0)
             {
                 return Abandon(fd, text);
+            }
+
+            // Sealed now, but a process with our uid could have shrunk it between ftruncate and the seal: a mapping past
+            // the object's end would SIGBUS. Check what was sealed holds the mapping (only a smaller object is a danger,
+            // and the reported size may be rounded up).
+            long sealedSize = FdSize(fd);
+            if (sealedSize < size)
+            {
+                Libc.Close(fd);
+                ShmUnlink(text);
+                return sealedSize < 0 ? (int)-sealedSize : Libc.EIO;
             }
 
             void* mapped = Libc.Map(null, (nuint)size, Libc.ProtRead | Libc.ProtWrite, Libc.MapShared, fd, 0);
@@ -159,6 +178,10 @@ namespace QClr.Rt.Qnx
         [Allocates]
         [DllImport("libc", EntryPoint = "shm_ctl")]
         private static extern int ShmCtl(int fd, int flags, ulong physical, ulong size);
+
+        // fstat's st_size, or -errno (native/qclr_rt.c, which keeps struct stat's layout the SDP's)
+        [DllImport("libc", EntryPoint = "qclr_rt_fd_size")]
+        private static extern long FdSize(int fd);
 
         // on a shared-memory object, ftruncate is what allocates its memory
         [Allocates]

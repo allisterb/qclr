@@ -14,8 +14,6 @@ using Tier0Sample.Lib;
 
 using System;
 
-
-
 static class Program
 {
     static int Main()

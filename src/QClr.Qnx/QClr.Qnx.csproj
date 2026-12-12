@@ -1,38 +1,38 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project>
 
-  <!-- QClr.Qnx: QNX message passing (channels, pulses, messages, connections) for nanoCLR on QNX. A nanoFramework
-       assembly: compiled by Roslyn against nanoFramework's mscorlib.dll (pass -p:NfMscorlib=<path to mscorlib.dll>),
-       then converted to a .pe by the MetadataProcessor, which also generates the native stubs
-       (ext/nf-interpreter/src/QClr.Qnx). tools/nf_qnx_ipc_test.py builds it. -->
+  <!-- QClr.Qnx: QNX features for managed QCLR programs (ADR 0003):
+         - message passing: Channel, Connection, ReceivedMessage (send, receive, reply) and Pulse;
+         - devices: I2cDevice (devctl DCMD_I2C_*) and GpioPin (libgpio);
+         - diagnostics: IpcDiagnostics, and RealTimeDiagnostics (per-thread state, priority and CPU time from procfs).
+       The same sources serve both managed tiers. This project is the nanoCLR (netnano1.0) build over nanoCLR native
+       methods (Native*.cs); src/QClr.Qnx.Mono compiles them for Mono (net10.0) over P/Invokes. Tier 0 (netrt1.0)
+       doesn't use it: QClr.Rt has its own allocation-free pulses, channels and shared memory (src/QClr.Rt/Qnx).
+
+       Built with QClr.Sdk (imported by path, as in this repository's other QCLR projects): Roslyn compiles it against
+       the implicit nanoFramework.CoreLibrary, and the MetadataProcessor converts it to QClr.Qnx.pe. The native methods
+       are implemented in ext/nf-interpreter/src/QClr.Qnx. Changing one changes the assembly's native contract hash,
+       which the interpreter build and its native_assemblies.json must match: the SDK checks the .pe against
+       QClrNativeManifest (QCLR1035), and tools/nf_qnx_ipc_test.py against the fork's QClr_Qnx.cpp. In this
+       repository the manifest defaults to the interpreter build's (ext/nf-interpreter/build/posix-qnx-x86_64-ipc), so
+       that build must be up to date. tools/nf_qnx_ipc_test.py, nf_qnx_dev_test.py and nf_debug_test.py build it. -->
   <PropertyGroup>
-    <OutputType>Library</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
-    <AssemblyName>QClr.Qnx</AssemblyName>
-    <RootNamespace>QClr.Qnx</RootNamespace>
-    <NoStdLib>true</NoStdLib>
-    <NoConfig>true</NoConfig>
-    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
-    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
-    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
-    <RuntimeMetadataVersion>v4.0.30319</RuntimeMetadataVersion>
-    <ImplicitUsings>disable</ImplicitUsings>
-    <!-- nanoFramework's mscorlib has no NullableAttribute; the compiler would embed one. -->
-    <Nullable>disable</Nullable>
-    <LangVersion>12</LangVersion>
-    <Deterministic>true</Deterministic>
-    <Optimize>true</Optimize>
-    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <QClrSdkDir Condition="'$(QClrSdkDir)' == ''">$(MSBuildThisFileDirectory)..\QClr.Sdk\Sdk\</QClrSdkDir>
   </PropertyGroup>
 
-  <ItemGroup>
-    <Reference Include="mscorlib">
-      <HintPath>$(NfMscorlib)</HintPath>
-    </Reference>
-  </ItemGroup>
+  <Import Project="$(QClrSdkDir)Sdk.props" />
 
-  <Target Name="QClrRequireMscorlib" BeforeTargets="ResolveAssemblyReferences">
-    <Error Condition="'$(NfMscorlib)' == '' or !Exists('$(NfMscorlib)')"
-           Text="Pass -p:NfMscorlib=&lt;path to nanoFramework mscorlib.dll&gt;." />
-  </Target>
+  <PropertyGroup>
+    <TargetFramework>netnano1.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>QClr.Qnx</AssemblyName>
+    <RootNamespace>QClr.Qnx</RootNamespace>
+    <!-- as src/QClr.Qnx.Mono, which compiles these sources too -->
+    <QClrLangVersion>12</QClrLangVersion>
+    <!-- the default for netnano1.0, stated because the tools above rely on it: mscorlib.dll and .pe beside
+         QClr.Qnx's, which they build their test programs against -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+
+  <Import Project="$(QClrSdkDir)Sdk.targets" />
 
 </Project>

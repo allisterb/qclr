@@ -5,8 +5,18 @@ using System.Runtime.InteropServices;
 // primitive is a struct with a single field of its own kind, Object's single field is the MethodTable pointer,
 // String and Array put their length first. Written for QCLR; the contract follows dotnet/runtime's NativeAOT
 // (MIT, ext/runtime/src/coreclr/nativeaot).
+//
+// SAFETY MODULE: the core types' layouts ILCompiler depends on (Object's MethodTable pointer, String's length and first
+// char, arrays' length then data) and their raw accessors.
+// Preconditions: objects come from ILCompiler (frozen strings and arrays, static bases), so their layouts are these.
+// Tests: tools/qclr_tier0_test.py:string_literal, tools/qclr_tier0_test.py:preinit_array,
+// tools/qclr_tier0_test.py:checks-nullstring,
+// tools/qclr_tier0_test.py:hello-bounds
+// Mitigations: String's indexer is bounds-checked; layouts are pinned by the names and order ILCompiler finds them by.
 namespace System
 {
+    // SAFETY: methodTable is the object's first field, set by ILCompiler (or the static arena's start-up); GetRawData
+    // reinterprets the object as RawData only to take the address just past that field, where an object's data starts.
     public unsafe class Object
     {
         #region Constructors
@@ -29,6 +39,7 @@ namespace System
 
         internal void* GetMethodTable() => methodTable;
 
+        // SAFETY: RawData's one field sits where every object's data starts, just past the MethodTable pointer.
         internal ref byte GetRawData() => ref Unsafe.As<RawData>(this).Data;
 
         #endregion
@@ -160,6 +171,7 @@ namespace System
         private double value;
     }
 
+    // SAFETY: only stores and returns the pointer value; never dereferences it.
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct IntPtr
     {
@@ -182,6 +194,7 @@ namespace System
         public static explicit operator long(IntPtr value) => (long)value.value;
     }
 
+    // SAFETY: only stores and returns the pointer value; never dereferences it.
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct UIntPtr
     {
@@ -195,6 +208,8 @@ namespace System
     /// <summary>
     /// String literals only: Tier 0 cannot allocate, so a string is either a literal (frozen in the image) or absent.
     /// </summary>
+    // SAFETY: Unsafe.Add on _firstChar is preceded by an index check against _stringLength, which ILCompiler sets to the
+    // literal's length; the span conversion covers exactly those characters.
     [StructLayout(LayoutKind.Sequential)]
     public sealed class String
     {
@@ -211,6 +226,7 @@ namespace System
                     Internal.Runtime.CompilerHelpers.ThrowHelpers.ThrowIndexOutOfRangeException();
                 }
 
+                // SAFETY: 0 <= index < _stringLength, checked above.
                 return Unsafe.Add(ref _firstChar, index);
             }
         }
@@ -233,10 +249,12 @@ namespace System
         #endregion
     }
 
+    // SAFETY: Length reads the array's first field (numComponents), viewed as RawArrayData's Length at the same offset.
     public abstract class Array
     {
         #region Properties
 
+        // SAFETY: RawArrayData's Length is the array's first field, numComponents.
         public int Length => (int)Unsafe.As<RawArrayData>(this).Length;
 
         #endregion

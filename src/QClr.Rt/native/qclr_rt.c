@@ -2,6 +2,17 @@
  * QClr.Rt's native layer (QCLR task 0017): the process entry point, fail-fast, the static arena for GC static bases,
  * and the entry points ILCompiler-generated code calls that need no runtime in Tier 0 (no GC, no exception handling, no
  * thread suspension). Linked with the ILCompiler object and qclr_rt_<arch>.S by tools/qclr_native_build.py.
+ *
+ * SAFETY MODULE: the native layer under QClr.Rt: main(), fail-fast and fault handling, the static arena, and the QNX
+ * calls libc has only inline or behind structs (clocks, scheduling, pulse receives).
+ * Preconditions: callers (QClr.Rt's Native classes) pass pointers to their own locals or buffers with their sizes,
+ * except read32/write32, whose address must be mapped and 4-byte aligned (the caller's contract, SharedMemory checks
+ * it); the fault handler makes only async-signal-safe calls (write, _exit, memcpy, memset, sigaction, raise), and runs
+ * on its own signal stack on the main thread (threads a program creates need their own, sigaltstack).
+ * Tests: tools/qclr_tier0_test.py:hello-fail, tools/qclr_tier0_test.py:hello-bounds, tools/qclr_tier0_test.py:pulse_receive,
+ * tools/qclr_tier0_test.py:overrun_missed, tools/qclr_tier0_test.py:qnx-errors-nohrtimer
+ * Mitigations: every message buffer is bounded (fail-fast lines at 255 bytes, fault text at 127); the arena refuses a
+ * request past its end (start-up then fails fast); a fault's address separates null references from bad pointers.
  */
 #include <errno.h>
 #include <pthread.h>
@@ -98,7 +109,7 @@ static void fail_ascii(int reason, const char *message)
 {
     uint16_t wide[160];
     int length = 0;
-    while (message[length] != '\0' && length < 160)
+    while (length < 160 && message[length] != '\0')
     {
         wide[length] = (uint16_t)message[length];
         length++;
@@ -383,6 +394,15 @@ int qclr_rt_sender_pid(int scoid)
     return info.pid;
 }
 
+/* The size of the object behind fd (fstat's st_size), or -errno: SharedMemory checks its object after sealing. Here in
+   C so struct stat's layout stays the SDP's. (task 0025) */
+#include <sys/stat.h>
+int64_t qclr_rt_fd_size(int fd)
+{
+    struct stat st;
+    return fstat(fd, &st) == -1 ? -(int64_t)errno : (int64_t)st.st_size;
+}
+
 /* A channel with a private pool of `pulses` kernel pulses (ChannelCreatePulsePool). options = _NTO_CHO_CUSTOM_EVENT
    with a SIGEV_NONE event: when the pool is empty further sends fail with EAGAIN (measured on QNX 8); without it the
    kernel SIGKILLs the channel's owner. The chid, or -errno. (task 0023) */
@@ -402,7 +422,7 @@ int qclr_rt_channel_create_pool(unsigned flags, unsigned pulses)
  * Faults the program itself causes. The JIT relies on the hardware for implicit null checks (a load through null) and,
  * on x64, for integer division by zero, instead of calling the throw helpers. These handlers give such faults the same
  * fail-fast reasons and message, instead of a core dump. They only run on the faulting thread's own fault: the runtime
- * never signals a thread. Only async-signal-safe calls (write, _exit) are made.
+ * never signals a thread. Only async-signal-safe calls are made (write, _exit, memcpy, memset, sigaction, raise).
  */
 /* "<text> (si_code <n>, address 0x<hex>)": the address is the faulting memory (SIGSEGV, SIGBUS) or instruction (SIGFPE),
    to match against ILCompiler's map. Integer formatting only: signal-safe. */

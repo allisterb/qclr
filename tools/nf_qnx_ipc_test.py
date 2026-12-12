@@ -1,15 +1,16 @@
 """Build and run the QClr.Qnx message-passing test (tests/qnxipc) on a QNX target (tasks 0005 and 0006).
 
 Usage: python -I tools/nf_qnx_ipc_test.py --host HOST --known-hosts FILE --nanoclr BUILD [--arch x86_64|aarch64]
-                                          [--sdp DIR] [--corelib DIR] [--mdp DLL] [--work DIR] [--identity KEY]
+                                          [--sdp DIR] [--mdp DLL] [--work DIR] [--identity KEY]
                                           [--heap-mib N] [--timeout S] [--preempt 0|1|both]
                                           [--env NANOCLR_NAME=VALUE ...] [--server nanoclr|mono]
                                           [--mono-pack DIR [--mono-libs-pack DIR [--mono-libs-rid RID]]
                                            [--mono-build NAME] [--mono-out DIR]]
 
-Builds QClr.Qnx (src/QClr.Qnx) and the two test programs (tests/qnxipc/IpcTest.cs, the server; IpcPeer.cs, a C#
-client) against nanoFramework's mscorlib.dll with Roslyn, converts them with the .NET 10 MetadataProcessor, and checks
-that QClr.Qnx's native contract hash matches the fork's (ext/nf-interpreter/src/QClr.Qnx/QClr_Qnx.cpp). Builds the
+Builds QClr.Qnx (src/QClr.Qnx) with QClr.Sdk, which checks its .pe against the --nanoclr build's native_assemblies.json,
+and checks that its native contract hash matches the fork's (ext/nf-interpreter/src/QClr.Qnx/QClr_Qnx.cpp). Builds the
+two test programs (tests/qnxipc/IpcTest.cs, the server; IpcPeer.cs, a C# client) against the mscorlib.dll beside it
+(the nanoFramework.CoreLibrary package's) with Roslyn and converts them with the .NET 10 MetadataProcessor. Builds the
 C client and server (tools/qnx-ipc/qnx_ipc_client.c) with the SDP's qcc (--sdp, or QNX_HOST/QNX_TARGET). Copies a
 posix nanoCLR build (--nanoclr: a directory with bin/ and lib/, or a build name under ext/nf-interpreter/build), the
 .pe files and the client to /tmp/qclr-ipc on the target, and runs the scenario once per --preempt value (the
@@ -25,7 +26,7 @@ under --mono-out) to /tmp/qclr-mono through mono_qnx_run.py --stage-only, and ru
 which need nanoCLR's native queue and runtime-thread boost), with both peers against it (echo_cs-mono,
 echo_mono-mono); --preempt then only affects the nanoCLR peer.
 """
-import argparse, os, platform, re, shlex, subprocess, sys, tempfile, xml.etree.ElementTree as ET
+import argparse, os, platform, re, shlex, subprocess, sys, xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # no tools/__pycache__ from the import below
@@ -41,7 +42,6 @@ MONO_PROJ = REPO / "src" / "QClr.Qnx.Mono" / "QClr.Qnx.Mono.csproj"
 NATIVE_TABLE = FORK / "src" / "QClr.Qnx" / "QClr_Qnx.cpp"
 TESTS = REPO / "tests" / "qnxipc"
 CLIENT = REPO / "tools" / "qnx-ipc" / "qnx_ipc_client.c"
-DEFAULT_CORELIB = Path(tempfile.gettempdir()) / "qclr-corelib"  # tools/nf_corelib_build.py's output
 DEFAULT_MDP = (FORK.parent / "metadata-processor" / "MetadataProcessor.Console.Net" / "bin" / "Release" / "net10.0"
                / "nanoFramework.Tools.MetadataProcessor.dll")
 QCC_TARGET = {"x86_64": "gcc_ntox86_64", "aarch64": "gcc_ntoaarch64le"}
@@ -162,29 +162,55 @@ def qnx_env(sdp):
     return env, qcc
 
 
-def build(a, work):
-    mscorlib = a.corelib / "mscorlib.dll"
-    for f in (mscorlib, a.corelib / "mscorlib.pe", a.mdp, QNX_PROJ, NATIVE_TABLE, CLIENT,
-              TESTS / "IpcTest.cs", TESTS / "IpcPeer.cs"):
+def check_manifest(build_dir):
+    """The SDK checks QClr.Qnx.pe against build_dir's native_assemblies.json: it must exist and list QClr.Qnx."""
+    manifest = build_dir / "native_assemblies.json"
+    if not manifest.is_file():
+        fail(f"{build_dir} has no native_assemblies.json: use an interpreter build that has one (e.g. posix-qnx-<arch>-rt)")
+    if '"QClr.Qnx"' not in manifest.read_text(encoding="utf-8-sig"):
+        fail(f"{manifest} doesn't list QClr.Qnx: use an interpreter build with QClr.Qnx's natives")
+
+
+def build_qnx(a, work, build_dir):
+    """QClr.Qnx, built with QClr.Sdk into work/qnx: QClr.Qnx.dll and .pe, with the CoreLibrary package's mscorlib.dll
+    and .pe beside them (the test programs compile against that mscorlib and deploy its .pe). The SDK checks the .pe's
+    native contract hash against build_dir's native_assemblies.json; this checks it against the fork's QClr_Qnx.cpp."""
+    for f in (a.mdp, QNX_PROJ, NATIVE_TABLE):
         if not f.is_file():
             fail(f"missing {f}")
-
+    check_manifest(build_dir)
     lib = work / "qnx"
-    r = run_tool(["dotnet", "build", QNX_PROJ, "-nologo", "-v", "q", "-c", "Release", f"-p:NfMscorlib={mscorlib}",
-                  "-o", lib], REPO)
+    # locked: the vetted CoreLibrary in src/QClr.Qnx/packages.lock.json, never a rewrite of it
+    r = run_tool(["dotnet", "build", QNX_PROJ, "-nologo", "-v", "q", "-c", "Release", "-p:RestoreLockedMode=true",
+                  f"-p:QClrMetadataProcessor={a.mdp}",
+                  f"-p:QClrNativeManifest={build_dir / 'native_assemblies.json'}", "-o", lib], REPO)
     if r.returncode:
-        fail(f"QClr.Qnx did not compile: {r.stdout.strip()[-800:]}")
-    # The MetadataProcessor prints the native contract hash only when it writes the skeleton (core style here).
-    out = mdp(a, work, lib / "QClr.Qnx.dll", lib / "QClr.Qnx.pe", {"mscorlib": mscorlib},
-              ["-generateskeleton", lib / "stubs", "QClr_Qnx", "QClr.Qnx", "true"])
+        fail(f"QClr.Qnx did not build: {r.stdout.strip()[-800:]}")
+    for f in ("QClr.Qnx.dll", "QClr.Qnx.pe", "mscorlib.dll", "mscorlib.pe"):
+        if not (lib / f).is_file():
+            fail(f"QClr.Qnx's build has no {f} in {lib}")
+    # The MetadataProcessor prints the native contract hash only when it writes the skeleton (core style here): a
+    # second run, into a folder of its own, for that line.
+    skeleton = work / "qnx-skeleton"
+    skeleton.mkdir(parents=True, exist_ok=True)
+    out = mdp(a, work, lib / "QClr.Qnx.dll", skeleton / "QClr.Qnx.pe", {"mscorlib": lib / "mscorlib.dll"},
+              ["-generateskeleton", skeleton / "stubs", "QClr_Qnx", "QClr.Qnx", "true"])
     hash_pe = re.search(r"Native contract hash: (0x[0-9A-Fa-f]{8})", out)
     hash_fork = re.search(r'"QClr\.Qnx",\s*(0x[0-9A-Fa-f]{8})', NATIVE_TABLE.read_text(encoding="utf-8-sig"))
     if not hash_pe or not hash_fork or hash_pe[1].upper() != hash_fork[1].upper():
         fail(f"QClr.Qnx contract hash {hash_pe and hash_pe[1]} does not match the fork's {hash_fork and hash_fork[1]};"
              " regenerate the native stubs (-generateskeleton)")
+    return lib
 
-    refs = {"mscorlib": mscorlib, "QClr.Qnx": lib / "QClr.Qnx.dll"}
-    pes = [a.corelib / "mscorlib.pe", lib / "QClr.Qnx.pe"]
+
+def build(a, work):
+    for f in (CLIENT, TESTS / "IpcTest.cs", TESTS / "IpcPeer.cs"):
+        if not f.is_file():
+            fail(f"missing {f}")
+
+    lib = build_qnx(a, work, a.build_dir)
+    refs = {"mscorlib": lib / "mscorlib.dll", "QClr.Qnx": lib / "QClr.Qnx.dll"}
+    pes = [lib / "mscorlib.pe", lib / "QClr.Qnx.pe"]
     for name, source in (("ipctest", TESTS / "IpcTest.cs"), ("ipcpeer", TESTS / "IpcPeer.cs")):
         dll = build_program(work, name, source, refs)
         pe = work / name / f"{name}.pe"
@@ -296,7 +322,6 @@ def main():
     ap.add_argument("--nanoclr", required=True)
     ap.add_argument("--arch", default="x86_64", choices=tuple(QCC_TARGET))
     ap.add_argument("--sdp", type=Path)
-    ap.add_argument("--corelib", type=Path, default=DEFAULT_CORELIB)
     ap.add_argument("--mdp", type=Path, default=DEFAULT_MDP)
     ap.add_argument("--work", type=Path, default=Path.home() / "AppData" / "Local" / "Temp" / "qclr-ipc")
     ap.add_argument("--heap-mib", type=int, default=16)
@@ -333,6 +358,7 @@ def main():
         fail(f"{build_dir} has no bin/{RUNNER} and lib/nanoFramework.nanoCLR.so")
 
     a.mono_files = []
+    a.build_dir = build_dir
     pes, client = build(a, work)
     print("built: " + ", ".join(f"{p.name} ({p.stat().st_size} bytes)" for p in [*pes, client, *a.mono_files]),
           flush=True)

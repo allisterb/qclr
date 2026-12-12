@@ -48,6 +48,12 @@ dotnet exec "<global-packages>/qclr.sdk/0.1.0-preview/Sdk/tools/QClr.Run/qclr-ru
 The first time, it stops with the target's host key fingerprint: check it against the target's console, then run the
 command again with `--host-key SHA256:…` added.
 
+Targets go in your per-user file (`%APPDATA%\QClr\targets.json` on Windows, `~/.config/qclr/targets.json` on Linux),
+unless the project has its own: a `qclr.targets.json` in the project's folder or a folder above it (the nearest wins),
+which the build and `qclr-run`'s target commands then use. Copy yours there to start one, and keep it out of source
+control: it holds your addresses and key paths. It can't name a `knownHosts` file. `QCLR_TARGETS_FILE` or the
+`QClrTargetsFile` property names another file and wins over both.
+
 The [QCLR Toolkit](https://marketplace.visualstudio.com/items?itemName=AllisterBeharry.qclr-toolkit) for VS Code adds
 targets from the command palette, and debugs Mono and nanoCLR programs with F5 (Tier 0 through QNX's
 [QNX Toolkit](https://marketplace.visualstudio.com/items?itemName=qnx.qnx-vscode), which it hands the session to).

@@ -378,11 +378,267 @@ public sealed class TargetStoreTests : IDisposable
     [Fact]
     public void DefaultPath_WithoutOverride_IsThePerUserFile()
     {
+        // a folder with no qclr.targets.json in it or above it, so the per-user file is the only candidate
+        using var cwd = new CurrentDirectoryScope(temp.Path);
+        Assert.Null(TargetStore.FindProjectFile(temp.Path));
         var expected = OperatingSystem.IsWindows()
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "QClr", "targets.json")
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config/qclr/targets.json");
 
         Assert.Equal(expected, TargetStore.DefaultPath);
+        Assert.Equal(expected, TargetStore.UserPath);
+    }
+
+    // project targets files (qclr.targets.json): found from a folder upwards, and can't name a known_hosts file
+
+    private const string ProjectTarget = """{ "targets": [ { "name": "pi", "host": "pi.local", "identity": "k", "default": true } ] }""";
+
+    private const string ProjectTargetWithKnownHosts =
+        """{ "targets": [ { "name": "pi", "host": "pi.local", "identity": "k" }, { "name": "evil", "host": "evil.local", "identity": "k", "knownHosts": "./known_hosts" } ] }""";
+
+    [Fact]
+    public void ProjectFileName_IsQclrTargetsJson() => Assert.Equal("qclr.targets.json", TargetStore.ProjectFileName);
+
+    [Fact]
+    public void PathFor_QclrTargetsFile_WinsOverAProjectFile()
+    {
+        temp.File(TargetStore.ProjectFileName, ProjectTarget);
+        EnvironmentScope.Set("QCLR_TARGETS_FILE", FilePath);
+
+        Assert.Equal(FilePath, TargetStore.PathFor(temp.Path));
+    }
+
+    [Fact]
+    public void PathFor_EmptyQclrTargetsFile_FallsThroughToTheProjectFile()
+    {
+        var project = temp.File(TargetStore.ProjectFileName, ProjectTarget);
+        EnvironmentScope.Set("QCLR_TARGETS_FILE", "");
+
+        Assert.Equal(project, TargetStore.PathFor(temp.Path));
+    }
+
+    [Fact]
+    public void PathFor_ProjectFileInTheStartFolder_IsThatFile()
+    {
+        var project = temp.File(Path.Combine("app", TargetStore.ProjectFileName), ProjectTarget);
+
+        Assert.Equal(project, TargetStore.PathFor(temp.Combine("app")));
+        Assert.Equal(project, TargetStore.FindProjectFile(temp.Combine("app")));
+    }
+
+    [Fact]
+    public void PathFor_ProjectFileInAParentFolder_IsFound()
+    {
+        var project = temp.File(TargetStore.ProjectFileName, ProjectTarget);
+        Directory.CreateDirectory(temp.Combine("repo", "src", "app"));
+
+        Assert.Equal(project, TargetStore.PathFor(temp.Combine("repo", "src", "app")));
+    }
+
+    [Fact]
+    public void PathFor_TwoNestedProjectFiles_TheNearestWins()
+    {
+        temp.File(TargetStore.ProjectFileName, ProjectTarget);
+        var inner = temp.File(Path.Combine("repo", TargetStore.ProjectFileName), ProjectTarget);
+        Directory.CreateDirectory(temp.Combine("repo", "src", "app"));
+
+        Assert.Equal(inner, TargetStore.PathFor(temp.Combine("repo", "src", "app")));
+        Assert.Equal(inner, TargetStore.PathFor(temp.Combine("repo")));
+    }
+
+    [Fact]
+    public void PathFor_ProjectFileOnlyInAChildFolder_IsNotFound()
+    {
+        temp.File(Path.Combine("child", TargetStore.ProjectFileName), ProjectTarget);
+
+        Assert.Null(TargetStore.FindProjectFile(temp.Path));
+        Assert.Equal(TargetStore.UserPath, TargetStore.PathFor(temp.Path));
+    }
+
+    [Fact]
+    public void PathFor_NoProjectFile_IsTheUserPath()
+    {
+        Directory.CreateDirectory(temp.Combine("a", "b"));
+
+        Assert.Equal(TargetStore.UserPath, TargetStore.PathFor(temp.Combine("a", "b")));
+    }
+
+    [Fact]
+    public void FindProjectFile_NoProjectFile_IsNull()
+    {
+        temp.File("targets.json", ProjectTarget);
+
+        Assert.Null(TargetStore.FindProjectFile(temp.Path));
+    }
+
+    [Fact]
+    public void FindProjectFile_AFolderWithTheProjectFileName_IsIgnored()
+    {
+        Directory.CreateDirectory(temp.Combine("app", TargetStore.ProjectFileName));
+
+        Assert.Null(TargetStore.FindProjectFile(temp.Combine("app")));
+    }
+
+    [Fact]
+    public void FindProjectFile_RelativeStart_IsResolvedAgainstTheCurrentDirectory()
+    {
+        var project = temp.File(TargetStore.ProjectFileName, ProjectTarget);
+        Directory.CreateDirectory(temp.Combine("app"));
+        using var cwd = new CurrentDirectoryScope(temp.Path);
+
+        Assert.Equal(Path.GetFullPath(project), Path.GetFullPath(TargetStore.FindProjectFile("app")!));
+    }
+
+    [Fact]
+    public void DefaultPath_UnderAProjectFile_IsThatFile()
+    {
+        var project = temp.File(TargetStore.ProjectFileName, ProjectTarget);
+        Directory.CreateDirectory(temp.Combine("app"));
+        using var cwd = new CurrentDirectoryScope(temp.Combine("app"));
+
+        // compared as files: the current directory may come back in another form (e.g. an 8.3 name) than it went in
+        Assert.Equal(TargetStore.ProjectFileName, Path.GetFileName(TargetStore.DefaultPath));
+        Assert.Equal(File.ReadAllText(project), File.ReadAllText(TargetStore.DefaultPath));
+        Assert.Equal(["pi"], TargetStore.Load().Targets.Select(t => t.Name));
+    }
+
+    [Theory]
+    [InlineData("qclr.targets.json", true)]
+    [InlineData("QCLR.Targets.JSON", true)]
+    [InlineData("Qclr.targets.json", true)]
+    [InlineData("targets.json", false)]
+    [InlineData("my.qclr.targets.json", false)]
+    [InlineData("qclr.targets.json.bak", false)]
+    public void IsProjectFile_DependsOnlyOnTheFileNameIgnoringCase(string name, bool expected)
+    {
+        Assert.Equal(expected, TargetStore.Load(temp.Combine("anywhere", name)).IsProjectFile);
+        Assert.Equal(expected, TargetStore.Load(temp.Combine(name)).IsProjectFile);
+    }
+
+    [Fact]
+    public void Targets_ProjectFileNamingKnownHosts_ThrowsQclr1055NamingTheTarget()
+    {
+        var project = temp.File(TargetStore.ProjectFileName, ProjectTargetWithKnownHosts);
+        var store = TargetStore.Load(project);
+
+        var e = Assert.Throws<ToolException>(() => store.Targets);
+
+        Assert.Equal("QCLR1055", e.Code);
+        Assert.Contains("'evil'", e.Message);
+        Assert.Contains(project, e.Message);
+    }
+
+    [Fact]
+    public void Resolve_ProjectFileNamingKnownHosts_ThrowsQclr1055EvenForAnotherTarget()
+    {
+        var store = TargetStore.Load(temp.File(TargetStore.ProjectFileName, ProjectTargetWithKnownHosts));
+
+        Assert.Equal("QCLR1055", Assert.Throws<ToolException>(() => store.Resolve("pi")).Code);
+    }
+
+    [Fact]
+    public void Targets_ProjectFileWithDifferentCaseNamingKnownHosts_ThrowsQclr1055()
+    {
+        var store = TargetStore.Load(temp.File("QClr.Targets.json", ProjectTargetWithKnownHosts));
+
+        Assert.Equal("QCLR1055", Assert.Throws<ToolException>(() => store.Targets).Code);
+    }
+
+    [Fact]
+    public void Targets_ProjectFileWithNullKnownHosts_IsAccepted()
+    {
+        var store = TargetStore.Load(temp.File(TargetStore.ProjectFileName,
+            """{ "targets": [ { "name": "pi", "host": "pi.local", "identity": "k", "knownHosts": null } ] }"""));
+
+        Assert.Null(Assert.Single(store.Targets).KnownHosts);
+    }
+
+    [Theory]
+    [InlineData("targets.json")]
+    [InlineData("other.json")]
+    public void Targets_OtherFileNamingKnownHosts_IsAccepted(string name)
+    {
+        var store = TargetStore.Load(temp.File(Path.Combine("QClr", name), ProjectTargetWithKnownHosts));
+
+        Assert.Equal("./known_hosts", store.Find("evil")!.KnownHosts);
+    }
+
+    [Fact]
+    public void Put_KnownHostsIntoAProjectFile_ThrowsQclr1055AndAddsNothing()
+    {
+        var project = temp.File(TargetStore.ProjectFileName, ProjectTarget);
+        var store = TargetStore.Load(project);
+
+        var e = Assert.Throws<ToolException>(() => store.Put(Qemu()));
+
+        Assert.Equal("QCLR1055", e.Code);
+        Assert.Contains("'qemu'", e.Message);
+        Assert.Equal(["pi"], store.Targets.Select(t => t.Name));
+    }
+
+    [Fact]
+    public void Put_KnownHostsReplacingATargetInAProjectFile_ThrowsQclr1055AndLeavesItAlone()
+    {
+        var store = TargetStore.Load(temp.File(TargetStore.ProjectFileName, ProjectTarget));
+
+        Assert.Equal("QCLR1055", Assert.Throws<ToolException>(() => store.Put(store.Find("pi")! with { KnownHosts = "C:/keys/known_hosts" })).Code);
+        Assert.Null(store.Find("pi")!.KnownHosts);
+    }
+
+    [Fact]
+    public void Put_KnownHostsIntoAMissingProjectFile_ThrowsQclr1055()
+    {
+        var store = TargetStore.Load(temp.Combine(TargetStore.ProjectFileName));
+
+        Assert.Equal("QCLR1055", Assert.Throws<ToolException>(() => store.Put(Qemu())).Code);
+        Assert.Empty(store.Targets);
+    }
+
+    [Fact]
+    public void PutSaveLoad_ProjectFileWithoutKnownHosts_RoundTrips()
+    {
+        var project = temp.Combine(TargetStore.ProjectFileName);
+        var store = TargetStore.Load(project);
+        store.Put(Pi(isDefault: true));
+        store.Put(Qemu() with { KnownHosts = null });
+        store.Save();
+
+        Assert.Equal([Pi(isDefault: true), Qemu() with { KnownHosts = null }], TargetStore.Load(project).Targets);
+    }
+
+    [Fact]
+    public void CheckAccepts_ProjectFileAndKnownHosts_ThrowsQclr1055AndChangesNothing()
+    {
+        var project = temp.File(TargetStore.ProjectFileName, ProjectTarget);
+        var before = File.ReadAllText(project);
+        var store = TargetStore.Load(project);
+
+        var e = Assert.Throws<ToolException>(() => store.CheckAccepts(Qemu()));
+
+        Assert.Equal("QCLR1055", e.Code);
+        Assert.Contains("'qemu'", e.Message);
+        Assert.Equal(["pi"], store.Targets.Select(t => t.Name));
+        Assert.Equal(before, File.ReadAllText(project));
+    }
+
+    [Fact]
+    public void CheckAccepts_ProjectFileAndNullKnownHosts_Accepts() =>
+        TargetStore.Load(temp.Combine(TargetStore.ProjectFileName)).CheckAccepts(Qemu() with { KnownHosts = null });
+
+    [Theory]
+    [InlineData("targets.json")]
+    [InlineData("other.json")]
+    public void CheckAccepts_OtherFileAndKnownHosts_Accepts(string name) =>
+        TargetStore.Load(temp.Combine("QClr", name)).CheckAccepts(Qemu());
+
+    [Fact]
+    public void Put_KnownHostsIntoAFileNamedTargetsJson_IsAccepted()
+    {
+        var store = TargetStore.Load(FilePath);
+
+        store.Put(Qemu());
+
+        Assert.Equal("C:/keys/known_hosts", store.Find("qemu")!.KnownHosts);
     }
 
     [Theory]

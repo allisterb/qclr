@@ -25,6 +25,10 @@
                                   and suppressors don't silence them (nor does WarningsAsErrors raise QCLR2011), and a
                                   [SuppressMessage] of one is QCLR1078 (read from ErrorLog, which defaults to
                                   obj/.../qclr-analyzers.sarif; a project's own ErrorLog path shouldn't contain a comma).
+         QClrSafetyCommentsAsErrors
+                                  true: QCLR2011 (unchecked code without a // SAFETY: comment, Unsafe, MemoryMarshal and
+                                  Marshal calls included) is an error instead of a warning, and a type's comment no
+                                  longer covers the calls in it (task 0025).
          QClrAnalyzerPath         the analyzer DLL (default: the SDK's tools\QClr.Analyzers; in the QCLR repository,
                                   src/QClr.Analyzers' Release build, which the build makes first).
 
@@ -111,8 +115,10 @@
     <PackageDownload Include="runtime.$(_QClrHostRid).Microsoft.DotNet.ILCompiler" Version="[$(_QClrIlcVersion)]" />
   </ItemGroup>
   <!-- the analyzer's QCLR2009 accepts the declared modules (_QClrNativeModules sets the property) -->
+  <!-- QClrSafetyCommentsAsErrors=true makes QCLR2011 an error (task 0025: QCLR's own libraries set it; a project may) -->
   <ItemGroup Condition="'$(QClrTier0Analyzer)' != 'false'">
     <CompilerVisibleProperty Include="QClrNativeModules" />
+    <CompilerVisibleProperty Include="QClrSafetyCommentsAsErrors" />
   </ItemGroup>
   <!-- a program's executables; the native layer and ilc change no assembly, so VS's fast up-to-date check must see them
        itself. A Tier 0 library is only an assembly: the programs that use it compile it. -->
@@ -266,6 +272,10 @@
          lib/netrt10) still contributes nothing, since Tier 0 reads no package assets -->
     <Warning Condition="'$(QClrTier0Analyzer)' == 'false' or '$(RunAnalyzers)' == 'false' or '$(RunAnalyzersDuringBuild)' == 'false'" Code="QCLR1077"
              Text="The Tier 0 analyzer is off (QClrTier0Analyzer, RunAnalyzers or RunAnalyzersDuringBuild is false): QCLR2001-QCLR2011, including the allocation check, aren't checked, and only the link catches heap use." />
+    <!-- QClrAnalyzerRules=safety is for QCLR's own trusted libraries (src/QClr.Analyzers/QClr.Safety.targets, task 0025):
+         in a Tier 0 project it would switch QCLR2001-QCLR2010 off -->
+    <Warning Condition="'$(QClrAnalyzerRules)' != ''" Code="QCLR1077"
+             Text="QClrAnalyzerRules is set ('$(QClrAnalyzerRules)'): it is for QCLR's own libraries, and in a Tier 0 project it would switch off QCLR2001-QCLR2010, including the allocation check. Remove it." />
     <Warning Condition="'@(PackageReference)' != ''" Code="QCLR1066"
              Text="Tier 0 (netrt1.0) uses no package assets, so @(PackageReference->'%(Identity)', ', ') add nothing to the build (analyzers included). Reference Tier 0 libraries as projects." />
   </Target>

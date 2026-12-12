@@ -1,0 +1,55 @@
+<Project>
+  <!-- QCLR2011 on QCLR's own trusted libraries (task 0025, ADR 0006): QClr.Rt and QClr.Qnx.Mono import this file. They
+       aren't Tier 0 programs, so only the safety rule runs (QClrAnalyzerRules=safety), and it is an error
+       (QClrSafetyCommentsAsErrors): every unsafe modifier and block, native import and Unsafe/MemoryMarshal call needs its
+       // SAFETY: comment. The analyzer is built (Release) into folders of its own (bin\Safety, obj\Safety), so it never
+       races the instance a solution build or QClr.Sdk's QClr.Native.targets makes in bin\Release: those carry other
+       global properties (Platform), and two instances writing one folder collide under /m.
+       QCLR1071 here is an error (the rule is an error in these projects); QClr.Sdk's QCLR1071 is a warning. -->
+  <PropertyGroup>
+    <QClrAnalyzerRules>safety</QClrAnalyzerRules>
+    <QClrSafetyCommentsAsErrors>true</QClrSafetyCommentsAsErrors>
+    <_QClrSafetyAnalyzerProject>$(MSBuildThisFileDirectory)</_QClrSafetyAnalyzerProject>
+    <_QClrSafetyOut>$(MSBuildThisFileDirectory)bin\Safety\</_QClrSafetyOut>
+    <_QClrSafetyObj>$(MSBuildThisFileDirectory)obj\Safety\</_QClrSafetyObj>
+    <_QClrSafetyAnalyzer>$(_QClrSafetyOut)QClr.Analyzers.dll</_QClrSafetyAnalyzer>
+  </PropertyGroup>
+  <ItemGroup>
+    <CompilerVisibleProperty Include="QClrAnalyzerRules;QClrSafetyCommentsAsErrors" />
+    <UpToDateCheckInput Include="$(_QClrSafetyAnalyzer)" />
+  </ItemGroup>
+
+  <Target Name="_QClrBuildSafetyAnalyzer" BeforeTargets="_QClrAddSafetyAnalyzer"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(NoBuild)' != 'true'">
+    <PropertyGroup>
+      <_QClrSafetyNotInherited>Platform;TargetFramework;RuntimeIdentifier;SelfContained;QClrArch;OutputPath;OutDir;IntermediateOutputPath;NoBuild;BuildProjectReferences;DesignTimeBuild</_QClrSafetyNotInherited>
+      <_QClrSafetyAssets>$(_QClrSafetyAnalyzerProject)obj\project.assets.json</_QClrSafetyAssets>
+      <_QClrSafetyLock>$(_QClrSafetyAnalyzerProject)packages.lock.json</_QClrSafetyLock>
+      <_QClrSafetyRestore Condition="!Exists('$(_QClrSafetyAssets)')">true</_QClrSafetyRestore>
+      <_QClrSafetyRestore Condition="Exists('$(_QClrSafetyAssets)') and $([System.IO.File]::GetLastWriteTime('$(_QClrSafetyLock)').Ticks) &gt; $([System.IO.File]::GetLastWriteTime('$(_QClrSafetyAssets)').Ticks)">true</_QClrSafetyRestore>
+    </PropertyGroup>
+    <MSBuild Projects="$(_QClrSafetyAnalyzerProject)QClr.Analyzers.csproj" Targets="Restore" RemoveProperties="$(_QClrSafetyNotInherited)"
+             Properties="Configuration=Release;RestoreLockedMode=true;_QClrRestoreSession=analyzer"
+             Condition="'$(_QClrSafetyRestore)' == 'true'" />
+    <!-- OutDir and IntermediateOutputPath are set here (not removed: the task removes after setting) -->
+    <MSBuild Projects="$(_QClrSafetyAnalyzerProject)QClr.Analyzers.csproj" Targets="Build"
+             RemoveProperties="Platform;TargetFramework;RuntimeIdentifier;SelfContained;QClrArch;OutputPath;NoBuild;BuildProjectReferences;DesignTimeBuild"
+             Properties="Configuration=Release;OutDir=$(_QClrSafetyOut);IntermediateOutputPath=$(_QClrSafetyObj)" />
+  </Target>
+
+  <!-- the error rule doesn't run with analyzers off: say so, as QClr.Sdk's QCLR1077 does for Tier 0 -->
+  <Target Name="_QClrSafetyAnalyzersOff" BeforeTargets="CoreCompile"
+          Condition="'$(RunAnalyzers)' == 'false' or '$(RunAnalyzersDuringBuild)' == 'false'">
+    <Warning Code="QCLR1077" Text="Analyzers are off (RunAnalyzers or RunAnalyzersDuringBuild is false), so this library's unchecked code isn't checked for // SAFETY: comments (QCLR2011)." />
+  </Target>
+
+  <!-- added by a target, as QClr.Sdk does, so it reaches the compiler and the IDE once the DLL exists -->
+  <Target Name="_QClrAddSafetyAnalyzer" BeforeTargets="ResolveReferences;CollectAnalyzersDesignTime">
+    <Error Condition="'$(DesignTimeBuild)' != 'true' and !Exists('$(_QClrSafetyAnalyzer)')" Code="QCLR1071"
+           Text="The QCLR analyzer isn't at '$(_QClrSafetyAnalyzer)', so this library's unchecked code isn't checked for // SAFETY: comments (QCLR2011)." />
+    <ItemGroup Condition="Exists('$(_QClrSafetyAnalyzer)')">
+      <Analyzer Remove="$(_QClrSafetyAnalyzer)" />
+      <Analyzer Include="$(_QClrSafetyAnalyzer)" />
+    </ItemGroup>
+  </Target>
+</Project>

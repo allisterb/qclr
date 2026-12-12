@@ -59,6 +59,19 @@ public sealed class EnvironmentScope : IDisposable
     private readonly List<(string, string?)> saved = names.Select(n => (n, Environment.GetEnvironmentVariable(n))).ToList();
 }
 
+/// <summary>
+/// Makes <paramref name="path"/> the current directory and restores the old one afterwards. The current directory is
+/// process-wide, so only classes in <see cref="EnvironmentCollection"/> (which runs after the parallel ones, alone) use this.
+/// </summary>
+public sealed class CurrentDirectoryScope : IDisposable
+{
+    public CurrentDirectoryScope(string path) => Environment.CurrentDirectory = path;
+
+    public void Dispose() => Environment.CurrentDirectory = saved;
+
+    private readonly string saved = Environment.CurrentDirectory;
+}
+
 [CollectionDefinition(Name, DisableParallelization = true)]
 public sealed class EnvironmentCollection
 {

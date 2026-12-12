@@ -1,3 +1,13 @@
+// SAFETY MODULE: process and thread diagnostics for the Mono tier: procfs devctls on /proc/self/ctl, ClockPeriod and
+// pthread names.
+// Preconditions: procfs_info and procfs_status field offsets and DCMD values match QNX 8 (printed by
+// tools/qnx-diag/qnx_diag_layout.c on x86_64 and aarch64 for manual comparison: not asserted); the DCMDs encode the
+// structs' sizes (272, 280), which the kernel won't write past and which equal the stackallocs, so a drifted offset
+// reads a wrong value, never outside the buffer; the name buffer meets pthread_getname_np's minimum.
+// Tests: tools/nf_qnx_ipc_test.py:rtdiag_snapshot, tools/nf_qnx_ipc_test.py:rtdiag_cpu,
+// tools/nf_qnx_ipc_test.py:rtdiag_calling_state
+// Mitigations: every read is within a stackalloc of the struct's full size; values past the caller's array are
+// skipped, not written.
 using System;
 using System.Runtime.InteropServices;
 
@@ -5,8 +15,11 @@ namespace QClr.Qnx
 {
     /// <summary>
     /// The Mono tier's diagnostics natives: the nanoCLR natives' surface (src/QClr.Qnx/NativeDiagnostics.cs) over libc.
-    /// Offsets and commands are QNX 8's for x86_64 and aarch64, checked by tools/qnx-diag/qnx_diag_layout.c.
+    /// Offsets and commands are QNX 8's for x86_64 and aarch64, printed by tools/qnx-diag/qnx_diag_layout.c.
     /// </summary>
+    // SAFETY: devctl fills ProcessInfoSize or ThreadStatusSize bytes of a stackalloc of exactly that size, and every
+    // field read is at a constant offset inside it; pthread_getname_np writes at most NameMax bytes, NUL-terminated,
+    // into a NameMax-byte buffer; the ClockPeriod and clock_gettime structs are locals.
     internal static unsafe class NativeDiagnostics
     {
         #region Methods
@@ -69,6 +82,8 @@ namespace QClr.Qnx
             return errno != 0 ? -errno : found;
         }
 
+        // SAFETY: pthread_getname_np NUL-terminates within NameMax bytes on success, so PtrToStringUTF8 stops inside the
+        // buffer; on failure the buffer isn't read.
         internal static string ThreadName(int tid)
         {
             byte* name = stackalloc byte[NameMax];
@@ -162,6 +177,9 @@ namespace QClr.Qnx
         }
 
         // devctl returns the error number itself (EOK on success), not -1 and errno.
+        // SAFETY: QNX 8's prototypes; each writes only through the pointer and size it is given (devctl: bytes at data;
+        // ClockPeriod: one struct _clockperiod; clock_gettime: one timespec; pthread_getname_np: length bytes) and keeps
+        // none.
         private static class Libc
         {
             private const string Lib = "libc";

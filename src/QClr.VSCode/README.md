@@ -57,7 +57,16 @@ The first time, it shows the target's host key fingerprint. Compare it with the 
 launch configuration's `target` picks another one.
 
 QCLR keeps its targets in a file of its own (`%APPDATA%\QClr\targets.json` on Windows, `~/.config/qclr/targets.json`
-on Linux). From a terminal, the same tool is `qclr-run` in the `QClr.Sdk` package
+on Linux). A project can have its own instead: a `qclr.targets.json` in the project's folder, or in a folder above it
+(the nearest one wins, so one at a repository's root serves all its projects). When there is one, the build, F5 and the
+target commands use it rather than yours. The `QCLR_TARGETS_FILE` environment variable names another file and wins
+over both; so does a project's `QClrTargetsFile` property, for that project's builds and F5 (the commands in the
+command palette don't read project properties). A `qclr.targets.json` holds each developer's
+addresses and key paths, so it usually belongs in `.gitignore`. It can't name a `knownHosts` file (`~/.ssh/known_hosts`
+is used), so a repository can't vouch for its own hosts' keys through it. That isn't a sandbox: building a repository
+runs its code, so build only repositories you trust.
+
+From a terminal, the same tool is `qclr-run` in the `QClr.Sdk` package
 (`dotnet nuget locals global-packages -l` prints the cache's folder):
 
 ```powershell
@@ -136,9 +145,11 @@ You need:
   NuGet cache.
 
 The first F5 asks for two things, saved for that project in this workspace:
-1. **The target:** a name from the QNX Toolkit's QNX Targets view, or `host:8000`.
-2. **Its CPU:** `x86_64` or `aarch64`. The QNX Toolkit doesn't check it, and a program built for the other CPU fails
-   with "Exec format error".
+1. **The target:** one of your QCLR targets (the extension passes its host and `qconn` port, 8000 unless the target
+   was added with `--qconn-port`, and its CPU), the QNX Toolkit's default target, or another name from its QNX Targets
+   view, or `host:8000`.
+2. **Its CPU,** unless a QCLR target was picked: `x86_64` or `aarch64`. The QNX Toolkit doesn't check it, and a
+   program built for the other CPU fails with "Exec format error".
 
 "QCLR: Forget the Tier 0 Debug Target" asks again on the next F5. A `launch.json` configuration can set `qnxTarget`
 and `arch` instead. The extension builds the project first (the Debug configuration, which has the debug information
