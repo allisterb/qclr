@@ -31,10 +31,12 @@
   </ItemGroup>
 
   <!-- TEMPORARY (task 0023): tests/vision/QClr.Vision.Tests has no test packages yet (the user adds them); until then
-       its tests, and the FrameRing.cs they cover, compile here. Remove this group once QClr.Vision.Tests restores. -->
+       its tests, and the FrameRing.cs, RedFinder.cs and Classify.cs they cover, compile here. Remove this group once QClr.Vision.Tests restores. -->
   <ItemGroup Label="QClrVisionTestsLinked">
     <Compile Include="..\vision\QClr.Vision.Tests\**\*.cs" Exclude="..\vision\QClr.Vision.Tests\bin\**;..\vision\QClr.Vision.Tests\obj\**" LinkBase="QClr.Vision.Tests" />
     <Compile Include="..\..\ext\qclr-examples\vision\Shared\FrameRing.cs" Link="QClr.Vision.Tests\Shared\FrameRing.cs" />
+    <Compile Include="..\..\ext\qclr-examples\vision\CameraFeed\RedFinder.cs" Link="QClr.Vision.Tests\CameraFeed\RedFinder.cs" />
+    <Compile Include="..\..\ext\qclr-examples\vision\Classifier\Classify.cs" Link="QClr.Vision.Tests\Classifier\Classify.cs" />
   </ItemGroup>
 
   <!-- Microsoft.Testing.Platform's telemetry extension registers itself through this build hook (see QClr.Run.Tests) -->

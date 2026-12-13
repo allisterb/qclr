@@ -2,7 +2,9 @@
 
   <!-- Unit tests for ext/qclr-examples/vision/Shared/FrameRing.cs (task 0023 step 2): the shared memory layout, pulse
        codes, result packing, frameSeq reconstruction and validation, and the YUY2 crop-scale. The file is pure code
-       linked into CameraFeed (Tier 0) and Classifier (Tier 2), so it is compiled here too. The tests on a QNX target
+       linked into CameraFeed (Tier 0) and Classifier (Tier 2), so it is compiled here too. Also
+       vision/CameraFeed/RedFinder.cs, CameraFeed's colour-only red tracker (pure code), and vision/Classifier/Classify.cs, the
+       Classifier's label names, input normalization and top-1 (pure code). The tests on a QNX target
        are tests/vision/VisionChecks. xunit v3 test projects are executables.
        The test packages are the user's to add (CLAUDE.md): the same three as QClr.Debug.Tests, then restore to write
        packages.lock.json. Until then QClr.Debug.Tests compiles these files (its QClrVisionTestsLinked item group). -->
@@ -18,6 +20,8 @@
 
   <ItemGroup>
     <Compile Include="..\..\..\ext\qclr-examples\vision\Shared\FrameRing.cs" Link="Shared\FrameRing.cs" />
+    <Compile Include="..\..\..\ext\qclr-examples\vision\CameraFeed\RedFinder.cs" Link="CameraFeed\RedFinder.cs" />
+    <Compile Include="..\..\..\ext\qclr-examples\vision\Classifier\Classify.cs" Link="Classifier\Classify.cs" />
   </ItemGroup>
 
   <!-- Microsoft.Testing.Platform's telemetry extension registers itself through this build hook (see QClr.Run.Tests) -->
