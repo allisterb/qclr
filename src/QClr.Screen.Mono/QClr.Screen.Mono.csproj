@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- QClr.Screen for the Mono tier (net10.0), task 0026: draw on the Raspberry Pi's HDMI display through the VideoCore
+       firmware's framebuffer. Compiles the shared sources in src/QClr.Screen (Display, Canvas, the font: safe code,
+       written so a later nanoCLR build can share them) with QCLR_MONO defined; NativeFramebuffer.cs here is the one
+       unsafe module (libc P/Invokes and the mailbox exchange). A plain .NET 10 library, referenced by path as
+       QClr.Qnx.Mono is. -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>QClr.Screen</AssemblyName>
+    <RootNamespace>QClr.Screen</RootNamespace>
+    <DefineConstants>$(DefineConstants);QCLR_MONO</DefineConstants>
+    <!-- As src/QClr.Qnx.Mono: the shared sources are written for nanoFramework's mscorlib too. -->
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>12</LangVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\QClr.Screen\*.cs" />
+    <Compile Include="NativeFramebuffer.cs" />
+    <InternalsVisibleTo Include="QClr.Debug.Tests" />
+  </ItemGroup>
+
+  <!-- ADR 0006: every unsafe site, import and Marshal call needs a // SAFETY: comment (QCLR2011, an error here) -->
+  <Import Project="..\QClr.Analyzers\QClr.Safety.targets" />
+
+</Project>

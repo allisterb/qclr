@@ -39,6 +39,12 @@
     <Compile Include="..\..\ext\qclr-examples\vision\Classifier\Classify.cs" Link="QClr.Vision.Tests\Classifier\Classify.cs" />
   </ItemGroup>
 
+  <!-- Task 0026: QClr.Screen's pure drawing code (Canvas, Font8x8, Display.Open's argument checks), through the
+       InternalsVisibleTo that QClr.Screen.Mono grants this assembly; the tests are ScreenCanvasTests.cs. -->
+  <ItemGroup Label="QClrScreen">
+    <ProjectReference Include="..\..\src\QClr.Screen.Mono\QClr.Screen.Mono.csproj" />
+  </ItemGroup>
+
   <!-- Microsoft.Testing.Platform's telemetry extension registers itself through this build hook (see QClr.Run.Tests) -->
   <ItemGroup>
     <TestingPlatformBuilderHook Remove="98058041-B5B6-4A75-9834-58E6DF796A22" />

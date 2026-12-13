@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-DEFAULT_ROOTS = ["src/QClr.Rt", "src/QClr.Usb", "src/QClr.Qnx.Mono", "ext/qclr-examples"]
+DEFAULT_ROOTS = ["src/QClr.Rt", "src/QClr.Usb", "src/QClr.Qnx.Mono", "src/QClr.Screen.Mono", "ext/qclr-examples"]
 # QCLR2011's unchecked calls (Tier0Analyzer.Safety.cs): no unsafe context needed; Marshal's error-code members exempt
 UNCHECKED_API = re.compile(r"\b(Unsafe|MemoryMarshal|Marshal|CollectionsMarshal|NativeMemory)\s*\.\s*([A-Z]\w*)")
 ERROR_CODE_MEMBERS = {"GetLastPInvokeError", "SetLastPInvokeError", "GetLastWin32Error", "GetLastSystemError",
@@ -322,11 +322,12 @@ def header_tests(header):
 
 def test_exists(path, name):
     """The check named in the file at path, or in a .cs or .py file under that folder: in C# the first argument of a
-    call (Check("name", ...)), in Python a quoted string."""
+    call (Check("name", ...)) or an xUnit [Fact]/[Theory] method of that name, in Python a quoted string."""
     target = REPO / path
     files = [target] if target.is_file() else ([p for p in target.rglob("*") if p.suffix in (".cs", ".py")
                                                  and not SKIP_DIRS & set(p.parts)] if target.is_dir() else [])
-    cs = re.compile(r'\(\s*"' + re.escape(name) + r'"')
+    cs = re.compile(r'\(\s*"' + re.escape(name) + r'"|\[(?:Fact|Theory)\b[^\]]*\]\s*(?:\[[^\]]*\]\s*|//[^\n]*\n\s*)*public\s+'
+                    r'(?:async\s+\w+|void)\s+' + re.escape(name) + r'\s*\(')
     py = re.compile(r'(?<![\w-])"' + re.escape(name) + r'"')
     return any((cs if f.suffix == ".cs" else py).search(f.read_text(encoding="utf-8-sig", errors="replace")) for f in files)
 

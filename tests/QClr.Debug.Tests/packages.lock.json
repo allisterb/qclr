@@ -223,6 +223,9 @@
           "Mono.Debugging.Soft": "[1.0.0, )"
         }
       },
+      "QClr.Screen": {
+        "type": "Project"
+      },
       "qclr.usb": {
         "type": "Project"
       }
