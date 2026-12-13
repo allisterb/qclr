@@ -41,7 +41,7 @@ Run them from the command palette (Ctrl+Shift+P):
 A QCLR project is an ordinary SDK-style `.csproj` that uses the `QClr.Sdk` package from nuget.org e.g. for .NET 10 projects (Tier 2):
 
 ```xml
-<Project Sdk="QClr.Sdk/0.2.0-preview">
+<Project Sdk="QClr.Sdk/0.2.1-preview">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -120,7 +120,7 @@ From a terminal, the same tool is `qclr-run` in the `QClr.Sdk` package
 (`dotnet nuget locals global-packages -l` prints the cache's folder):
 
 ```powershell
-dotnet exec "<global-packages>/qclr.sdk/0.2.0-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --identity ~/.ssh/id_ed25519
+dotnet exec "<global-packages>/qclr.sdk/0.2.1-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --identity ~/.ssh/id_ed25519
 ```
 
 Without `--identity`, the target logs in with `QCLR_SSH_PASSWORD`, else, as `qnxuser` or `root`, with QNX's default

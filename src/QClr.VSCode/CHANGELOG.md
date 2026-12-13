@@ -2,6 +2,8 @@
 
 ## 0.2.1 (preview)
 
+Goes with QClr.Sdk 0.2.1-preview.
+
 - F5 and Ctrl+F5 in a folder with a `QClr.Sdk` project run "QCLR: Debug on QNX" (with or without the debugger), so the
   C# extension's desktop `launch.json` ("required assets to build and debug") can't take over. The new `qclr.handleF5`
   setting turns it off; other folders of a multi-root workspace keep VS Code's F5.
