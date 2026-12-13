@@ -7,7 +7,7 @@
 // Fill in a target below, then press F5. Hover over a property for its description.
 // When a target's host or its SSH host key changes, run "QCLR: Add Target" with the same name instead of editing the
 // host here: it connects, shows the new host key's fingerprint for you to check, and adds it to ~/.ssh/known_hosts
-// (a target here can't name its own known_hosts file). It asks for the user and key again, detects the CPU, and keeps
+// (a target here can't name its own known_hosts file). It asks for the user and login again, detects the CPU, and keeps
 // "root" and "qconnPort". Commands like that one rewrite this file without these comments.
 {
   "version": 1,
@@ -19,14 +19,17 @@
       "host": "192.0.2.10",
       // Its SSH port.
       "port": 22,
-      // The user to log in as (it needs write access to "root" below).
-      "user": "root",
+      // The user to log in as (it needs write access to "root" below). qnxuser is the user of QNX's quick start images.
+      "user": "qnxuser",
       // Your SSH private key (no passphrase) that logs in to the target. "~" is your home folder.
+      // Without "identity", qclr-run logs in with a password: QCLR_SSH_PASSWORD ("QCLR: Add Target" keeps one for F5),
+      // else, for qnxuser or root, QNX's default password (the user name), with a warning.
       "identity": "~/.ssh/id_ed25519",
       // The target's CPU: "x86_64" or "aarch64" (a Raspberry Pi 4 is aarch64).
       "arch": "aarch64",
-      // The folder on the target that QCLR deploys apps and runtimes into.
-      "root": "/tmp/qclr",
+      // The folder on the target that QCLR deploys apps and runtimes into, private to "user" (the default is
+      // /tmp/qclr-<user>, and /tmp/qclr for root).
+      "root": "/tmp/qclr-qnxuser",
       // qconn's port, for debugging Tier 0 (netrt1.0) programs through the QNX Toolkit extension.
       "qconnPort": 8000,
       // The target used when none is named. Exactly one target should be the default.

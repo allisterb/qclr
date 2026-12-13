@@ -356,9 +356,10 @@ public sealed class Deployer
 /// A run recorded in an app folder's <c>run.pid</c>: the PID, the program's path (the runner, mono-sgen, or a Tier 0
 /// app's own executable in the app folder) and the app folder. It is live only while that PID runs that program, with
 /// an argument inside the app folder for a runtime's program, so a recycled PID is never mistaken for it (task 0011,
-/// "Leftover runs").
+/// "Leftover runs"). <paramref name="Boot"/> is <see cref="TargetSession.BootId"/>, recorded for a user without
+/// /proc access, whose runs are live only in the boot that started them.
 /// </summary>
-public sealed record AppRun(string Pid, string Exe, string App)
+public sealed record AppRun(string Pid, string Exe, string App, string Boot = "")
 {
     #region Methods
     public static string PathIn(string app) => RemoteShell.Join(app, "run.pid");
@@ -381,10 +382,14 @@ public sealed record AppRun(string Pid, string Exe, string App)
         return lines.Length >= 3 && lines[0].Length > 0 && lines[0].All(char.IsAsciiDigit) && lines[2] == app
                && (lines[1].StartsWith(runtimesFolder + "/", StringComparison.Ordinal) || IsOwnExecutable(lines[1], app))
                && RemoteShell.IsAbsolutePath(lines[1])
-            ? new(lines[0], lines[1], lines[2]) : null;
+            ? new(lines[0], lines[1], lines[2], lines.Length > 3 && lines[3].StartsWith(BootPrefix, StringComparison.Ordinal) ? lines[3][BootPrefix.Length..] : "")
+            : null;
     }
 
-    public void Write(TargetSession session) => session.WriteText(PathIn(App), $"{Pid}\n{Exe}\n{App}\n");
+    public void Write(TargetSession session) => session.WriteText(PathIn(App), Format());
+
+    /// <summary>The <c>run.pid</c> text <see cref="Parse"/> reads back.</summary>
+    public string Format() => $"{Pid}\n{Exe}\n{App}\n{(Boot.Length > 0 ? $"{BootPrefix}{Boot}\n" : "")}";
 
     /// <summary>Deletes <c>run.pid</c> if it still records this run.</summary>
     public void Forget(TargetSession session)
@@ -393,7 +398,11 @@ public sealed record AppRun(string Pid, string Exe, string App)
         session.Run($"[ \"$(head -1 {p} 2>/dev/null)\" = {RemoteShell.Quote(Pid)} ] && rm -f {p}");
     }
 
-    public bool IsLive(TargetSession session) => session.Process(Pid) is { } p && Matches(p.Exe, p.Args);
+    /// <summary>Whether this run is live: its PID runs its program, or, for a user without /proc access
+    /// (<see cref="TargetSession.CanReadProcesses"/>), the PID exists in the boot that started it.</summary>
+    public bool IsLive(TargetSession session) =>
+        session.CanReadProcesses ? session.Process(Pid) is { } p && Matches(p.Exe, p.Args)
+        : Boot.Length > 0 && Boot == session.BootId && session.Alive(Pid);
 
     /// <summary>
     /// Whether a process with this executable and arguments is this run: a runtime's program with an argument in the app
@@ -435,5 +444,10 @@ public sealed record AppRun(string Pid, string Exe, string App)
         }
         return !session.Alive(Pid);
     }
+    #endregion
+
+    #region Fields
+    // run.pid's optional fourth line: "boot=" and Boot
+    private const string BootPrefix = "boot=";
     #endregion
 }

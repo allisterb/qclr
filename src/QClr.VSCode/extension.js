@@ -19,6 +19,18 @@ const ARCHES = ['x86_64', 'aarch64'];
 const QCONN_PORT = 8000;  // qclr-run's default qconnPort (Target.DefaultQconnPort)
 const MSBUILD_TIMEOUT_MS = 120000;
 let state;  // the extension context's workspaceState: the Tier 0 target per project
+// passwords of targets without an SSH key ("QCLR: Add Target"), in VS Code's secret storage (the OS keychain), never in
+// a targets file; a launch passes its target's to the adapter as QCLR_SSH_PASSWORD, which qclr-run reads
+let secrets;
+const PASSWORD_VARIABLE = 'QCLR_SSH_PASSWORD';  // qclr-run's TargetSession.PasswordVariable
+// qclr-run's PasswordTargetVariable: the user@host:port (LoginName) the password is for; qclr-run sends it to no other
+const PASSWORD_FOR_VARIABLE = 'QCLR_SSH_PASSWORD_FOR';
+const PASSWORD_KEY_PREFIX = 'password:';
+const DEFAULT_USER = 'qnxuser';  // qclr-run's Target.DefaultUser: QNX's quick start images log in as qnxuser/qnxuser
+// qclr-run's TargetSession.HasDefaultPassword: users whose password, by QNX's default, is their name
+const DEFAULT_PASSWORD_USERS = [DEFAULT_USER, 'root'];
+const loginName = (user, host, port) => `${user}@${host}:${port}`;
+const passwordKey = (user, host, port) => PASSWORD_KEY_PREFIX + loginName(user, host, port);
 // build output and vendored trees (a checkout's ext/ can hold thousands of projects)
 const EXCLUDE = '**/{bin,obj,node_modules,.git,ext,reference}/**';
 const MAX_PROJECTS = 2000;
@@ -164,11 +176,16 @@ const provider = {
             if (!resolved.target && !process.env.QCLR_TARGET && !isFile(file)) {
                 // qclr-run would stop with QCLR1040; offer the way out instead
                 const add = await vscode.window.showWarningMessage(
-                    'QCLR: no QNX target yet. Add the target to run on (its address, user and SSH key)?', { modal: true }, 'Add Target');
+                    'QCLR: no QNX target yet. Add the target to run on (its address, user and login)?', { modal: true }, 'Add Target');
                 if (add) await addTarget(projectDir, file);
                 if (!isFile(file)) return undefined;
             }
-            return resolved;
+            // which kept password the adapter gets (createDebugAdapterDescriptor): the named target's, else the default's;
+            // a project's QClrTarget isn't seen here
+            const name = resolved.target || process.env.QCLR_TARGET;
+            const entries = qconnTargets(file);
+            const t = name ? entries.find(e => e.name.toLowerCase() === String(name).toLowerCase()) : entries.find(e => e.isDefault);
+            return t?.usesPassword ? { ...resolved, qclrPasswordKey: passwordKey(t.user, t.host, t.port) } : resolved;
         }
         if (!folder) return config;
         return {
@@ -440,9 +457,10 @@ const TARGET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const OFFERED = /offered (\S+) (SHA256:[A-Za-z0-9+/=]+), which .* doesn't list/;
 let output;  // the "QCLR" output channel
 
-/** Runs dotnet with the arguments (no shell) and returns { code, stdout, stderr }; the run is logged to the QCLR channel. */
-function dotnet(args, cwd) {
-    const env = { ...process.env, DOTNET_CLI_UI_LANGUAGE: 'en', DOTNET_NOLOGO: '1', DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1' };
+/** Runs dotnet with the arguments (no shell) and returns { code, stdout, stderr }; the run is logged to the QCLR channel
+ * (the arguments and output, never <extraEnv>, which can hold a password). */
+function dotnet(args, cwd, extraEnv = {}) {
+    const env = { ...process.env, DOTNET_CLI_UI_LANGUAGE: 'en', DOTNET_NOLOGO: '1', DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1', ...extraEnv };
     return new Promise(resolve => execFile('dotnet', args, { cwd, timeout: MSBUILD_TIMEOUT_MS, windowsHide: true, env },
         (error, stdout, stderr) => {
             const code = error ? (typeof error.code === 'number' ? error.code : -1) : 0;
@@ -594,6 +612,10 @@ function readQconnTargets(file) {
             .filter(t => t && typeof t.name === 'string' && typeof t.host === 'string' && /^[A-Za-z0-9._-]+$/.test(t.host))
             .map(t => ({
                 name: t.name, host: t.host, isDefault: t.default === true,
+                // as qclr-run reads them: for the password a launch passes (passwordKey)
+                user: typeof t.user === 'string' ? t.user : DEFAULT_USER,
+                port: Number.isInteger(t.port) ? t.port : 22,
+                usesPassword: typeof t.identity !== 'string' || !t.identity.trim(),
                 qconnPort: Number.isInteger(t.qconnPort) && t.qconnPort >= 1 && t.qconnPort <= 65535 ? t.qconnPort : QCONN_PORT,
                 arch: ARCHES.includes(t.arch) ? t.arch : 'x86_64'
             }));
@@ -618,14 +640,30 @@ async function addTarget(start = commandFolder(), file = targetsFile(start)) {
         { validateInput: v => /^[A-Za-z0-9._-]+(:\d{1,5})?$/.test(v.trim()) ? undefined : 'host or host:port' });
     if (!address) return;
     const [host, port] = address.trim().split(':');
-    const user = await ask('user', 'The user qclr-run logs in as (it needs write access to the target\'s root folder, /tmp/qclr unless changed)',
-        { value: 'root', validateInput: v => /^[A-Za-z0-9._-]+$/.test(v) ? undefined : 'A user name' });
+    const user = await ask('user', 'The user qclr-run logs in as (its apps go in /tmp/qclr-<user> on the target, /tmp/qclr for root, unless the targets file says otherwise)',
+        // as qclr-run's RemoteShell.Name allows
+        { value: DEFAULT_USER, validateInput: v => /^(?!-)(?!\.\.?$)[A-Za-z0-9._+-]+$/.test(v) ? undefined : 'A user name' });
     if (!user) return;
-    const key = (await vscode.window.showOpenDialog({
-        title: 'QCLR: Add Target — the SSH private key (no passphrase) that logs in to the target',
-        defaultUri: vscode.Uri.file(path.join(os.homedir(), '.ssh')), canSelectMany: false, openLabel: 'Use this key'
-    }))?.[0]?.fsPath;
-    if (!key) return;
+    const hasDefault = DEFAULT_PASSWORD_USERS.includes(user);
+    const login = await vscode.window.showQuickPick([
+        { label: '$(lock) Password', description: hasDefault ? `QNX's quick start images: ${user}` : '', password: true },
+        { label: '$(key) SSH key', description: 'a private key file without a passphrase' }
+    ], { title: 'QCLR: Add Target — how qclr-run logs in', ignoreFocusOut: true });
+    if (!login) return;
+    let key, password;
+    if (login.password) {
+        const where = 'Kept in VS Code\'s secret storage, not in the targets file.';
+        password = await ask('password', hasDefault
+            ? `${user}'s password on the target; leave it empty for QNX's default (${user}). ${where}` : `${user}'s password on the target. ${where}`,
+            { password: true, validateInput: v => v || hasDefault ? undefined : 'A password' });
+        if (password === undefined) return;
+    } else {
+        key = (await vscode.window.showOpenDialog({
+            title: 'QCLR: Add Target — the SSH private key (no passphrase) that logs in to the target',
+            defaultUri: vscode.Uri.file(path.join(os.homedir(), '.ssh')), canSelectMany: false, openLabel: 'Use this key'
+        }))?.[0]?.fsPath;
+        if (!key) return;
+    }
     output.appendLine(`qclr-run: ${tool}`);
     const existing = await dotnet(['exec', tool, 'target', 'list', '--targets-file', file]);
     if (existing.code === 0 && existing.stdout.split(/\r?\n/).some(l => l.slice(2).split(/\s+/)[0] === name)) {
@@ -633,10 +671,12 @@ async function addTarget(start = commandFolder(), file = targetsFile(start)) {
         if (!replace) return;
     }
 
-    const args = ['exec', tool, 'target', 'add', name, '--host', host, '--user', user, '--identity', key, ...(port ? ['--port', port] : []),
-        '--targets-file', file];
+    const args = ['exec', tool, 'target', 'add', name, '--host', host, '--user', user, ...(key ? ['--identity', key] : []),
+        ...(port ? ['--port', port] : []), '--targets-file', file];
+    // an empty password is qclr-run's default one, even if this process has QCLR_SSH_PASSWORD
+    const env = key ? {} : { [PASSWORD_VARIABLE]: password, [PASSWORD_FOR_VARIABLE]: loginName(user, host, port ? Number(port) : 22) };
     const run = extra => vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: `QCLR: connecting to ${address}` }, () => dotnet([...args, ...extra]));
+        { location: vscode.ProgressLocation.Notification, title: `QCLR: connecting to ${address}` }, () => dotnet([...args, ...extra], undefined, env));
     let r = await run([]);
     const offered = r.code !== 0 ? OFFERED.exec(r.stderr + r.stdout) : null;
     if (offered) {
@@ -656,8 +696,11 @@ async function addTarget(start = commandFolder(), file = targetsFile(start)) {
         void vscode.window.showErrorMessage(`QCLR: adding ${name} failed: ${errorText(r)}`, 'Show Output').then(c => c && output.show());
         return;
     }
+    // a key or the default password leaves nothing to keep (and drops a password kept before)
+    const secret = passwordKey(user, host, port ? Number(port) : 22);
+    await (password ? secrets.store(secret, password) : secrets.delete(secret));
     const line = r.stdout.split(/\r?\n/).find(l => l.startsWith('target ')) ?? `target ${name} added`;
-    void vscode.window.showInformationMessage(`QCLR: ${line}`);
+    void vscode.window.showInformationMessage(`QCLR: ${line}${login.password && !password ? ' (QNX\'s default password: set up an SSH key for anything but a dev board)' : ''}`);
 }
 
 /** The folder of the project the active editor's file belongs to: the nearest folder with a .csproj, from the file's
@@ -751,8 +794,25 @@ async function setDefaultTarget() {
     else void vscode.window.showInformationMessage(`QCLR: ${pick.label} is the default target.`);
 }
 
+/** The adapter, as package.json declares it, with the launch's kept target password as QCLR_SSH_PASSWORD (inherited by
+ * dotnet run and qclr-run). A QCLR_SSH_PASSWORD VS Code itself has wins. */
+const adapterFactory = {
+    async createDebugAdapterDescriptor(session, executable) {
+        const key = session.configuration.qclrPasswordKey;
+        const password = typeof key === 'string' && key.startsWith(PASSWORD_KEY_PREFIX) && !process.env[PASSWORD_VARIABLE]
+            ? await secrets.get(key) : undefined;
+        // bound to the target it was kept for: a project's QClrTarget may pick another, which then doesn't get it
+        const env = { [PASSWORD_VARIABLE]: password, [PASSWORD_FOR_VARIABLE]: password && key.slice(PASSWORD_KEY_PREFIX.length) };
+        return password && executable
+            ? new vscode.DebugAdapterExecutable(executable.command, executable.args,
+                { ...executable.options, env: { ...executable.options?.env, ...env } })
+            : executable;
+    }
+};
+
 function activate(context) {
     state = context.workspaceState;
+    secrets = context.secrets;
     output = vscode.window.createOutputChannel('QCLR');
     context.subscriptions.push(
         output,
@@ -792,6 +852,7 @@ function activate(context) {
                 ? 'QCLR: the next Tier 0 debug session asks for its target again.' : 'QCLR: no Tier 0 debug target was saved.');
         }),
         vscode.debug.registerDebugConfigurationProvider(TYPE, provider, vscode.DebugConfigurationProviderTriggerKind.Initial),
+        vscode.debug.registerDebugAdapterDescriptorFactory(TYPE, adapterFactory),
         // the F5 context key: now, and whenever a project file or the workspace's folders change
         (() => {
             const watcher = vscode.workspace.createFileSystemWatcher('**/*.csproj');

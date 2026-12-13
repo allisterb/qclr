@@ -1639,8 +1639,8 @@ public sealed class ProgramTests : IDisposable
         Assert.Contains("* pi ", output);
         Assert.Contains("  qemu ", output);
         Assert.DoesNotContain("evil", output);
-        Assert.Equal([new Target("pi", "192.0.2.1", 22, "root", "k", null, "x86_64", TargetStore.DefaultRoot, true),
-                      new Target("qemu", "192.0.2.2", 2222, "root", "k", null, "x86_64", TargetStore.DefaultRoot, false)],
+        Assert.Equal([new Target("pi", "192.0.2.1", 22, "qnxuser", "k", null, "x86_64", "/tmp/qclr-qnxuser", true),
+                      new Target("qemu", "192.0.2.2", 2222, "qnxuser", "k", null, "x86_64", "/tmp/qclr-qnxuser", false)],
                      TargetStore.Load(project).Targets);
         Assert.Contains("\"x\": 1", TargetStore.Load(project).Describe("pi"));
     }
@@ -1685,6 +1685,25 @@ public sealed class ProgramTests : IDisposable
 
         Assert.Equal(125, code);
         Assert.Equal($"qclr-run : error: target 'qemu': {expected}", error.Trim());
+        Assert.Equal("", output);
+        Assert.Equal(before, File.ReadAllBytes(targetsFile));
+    }
+
+    // target add without --identity: a user other than qnxuser or root needs QCLR_SSH_PASSWORD, refused before connecting
+
+    [Fact]
+    public async Task TargetAdd_NoIdentityOtherUserNoPassword_IsRefusedBeforeConnectingAndTheFileIsUnchanged()
+    {
+        AddTarget("pi", isDefault: true);
+        var before = File.ReadAllBytes(targetsFile);
+
+        var (code, output, error) = await RunTool("target", "add", "qemu", "--host", "192.0.2.2", "--user", "claude",
+                                                  "--known-hosts", temp.Combine("known_hosts"));
+
+        Assert.Equal(125, code);
+        Assert.StartsWith("qclr-run : error: target 'qemu' has no identity file", error);
+        Assert.Contains(TargetSession.PasswordVariable, error);
+        Assert.Contains("claude", error);
         Assert.Equal("", output);
         Assert.Equal(before, File.ReadAllBytes(targetsFile));
     }

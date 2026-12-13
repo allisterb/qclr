@@ -15,7 +15,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": [ "name", "host", "identity" ],
+        "required": [ "name", "host" ],
         "properties": {
           "name": {
             "description": "A name for the target: QClrTarget, QCLR_TARGET or launch.json's \"target\" picks it. Letters, digits, '.', '_', '+' and '-', not starting with '-', and not '.' or '..'.",
@@ -35,13 +35,13 @@
             "default": 22
           },
           "user": {
-            "description": "The user qclr-run logs in as (default root). It needs write access to root.",
+            "description": "The user qclr-run logs in as (default qnxuser, the user of QNX's quick start images). It needs write access to root.",
             "type": "string",
             "pattern": "^(?!-)(?!\\.\\.?$)[A-Za-z0-9._+-]+$",
-            "default": "root"
+            "default": "qnxuser"
           },
           "identity": {
-            "description": "The SSH private key (no passphrase) that logs in to the target. \"~\" is your home folder.",
+            "description": "The SSH private key (no passphrase) that logs in to the target. \"~\" is your home folder. Without one, qclr-run logs in with a password: QCLR_SSH_PASSWORD (\"QCLR: Add Target\" keeps one for F5), else, for qnxuser or root, QNX's default password (the user name), with a warning.",
             "type": "string",
             "minLength": 1
           },
@@ -55,10 +55,10 @@
             "default": "x86_64"
           },
           "root": {
-            "description": "The absolute folder on the target that QCLR deploys apps and runtimes into (default /tmp/qclr).",
+            "description": "The absolute folder on the target that QCLR deploys apps and runtimes into (default /tmp/qclr for root, /tmp/qclr-<user> for anyone else: each user's folder is private to them).",
             "type": "string",
             "pattern": "^(/|(/(?!-)(?!\\.\\.?(/|$))[A-Za-z0-9._+-]+)+)$",
-            "default": "/tmp/qclr"
+            "default": "/tmp/qclr-qnxuser"
           },
           "qconnPort": {
             "description": "qconn's port on the target, for debugging Tier 0 (netrt1.0) programs through QNX's QNX Toolkit (default 8000).",

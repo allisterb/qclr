@@ -38,6 +38,20 @@ public sealed class TargetSession : IDisposable
     public string SessionPid => _sessionPid ??= Checked("echo $PPID").Trim();
 
     public string Uid => _uid ??= Checked("id -u").Trim();
+
+    /// <summary>
+    /// Whether /proc describes this user's processes: QNX 8 refuses a non-root user even its own (EPERM). Without it, a
+    /// run is identified by its PID (<see cref="Alive"/>) and <see cref="BootId"/>: QNX PIDs carry a generation count,
+    /// so one isn't reused within a boot, and such a user can signal only its own processes.
+    /// </summary>
+    public bool CanReadProcesses => _canReadProcesses ??= Run("cat /proc/$$/exefile >/dev/null 2>&1").Status == 0;
+
+    /// <summary>
+    /// This boot of the target, for this user: a marker in /dev/shmem (RAM, so gone after a reboot), created once and
+    /// owned by the user; "" if there is none. A run.pid from an earlier boot names a PID that may now be another
+    /// process (<see cref="AppRun.IsLive"/>).
+    /// </summary>
+    public string BootId => _bootId ??= Run(BootScript) is { Status: 0 } r ? r.Output.Trim() : "";
     #endregion
 
     #region Methods
@@ -49,7 +63,7 @@ public sealed class TargetSession : IDisposable
         var algorithms = knownHosts.AlgorithmsFor(target.Host, target.Port);
         if (algorithms.Count == 0)
             throw new ToolException($"{KnownHosts.HostName(target.Host, target.Port)} has no key in {target.KnownHostsFile}: add it with 'qclr-run target add {target.Name} --host-key SHA256:…'");
-        var info = ConnectionInfoFor(target, algorithms);
+        var info = ConnectionInfoFor(target, algorithms, log);
         var ssh = new SshClient(info) { KeepAliveInterval = keepAlive };
         var sftp = new SftpClient(info) { KeepAliveInterval = keepAlive };
         string? refused = null;
@@ -74,17 +88,37 @@ public sealed class TargetSession : IDisposable
         {
             ssh.Dispose();
             sftp.Dispose();
-            throw new ToolException(refused ?? $"cannot connect to {target.User}@{target.Host}:{target.Port}: {e.Message}", inner: e);
+            throw new ToolException(refused ?? $"cannot connect to {target.User}@{target.Host}:{target.Port}: {e.Message}{LoginHint(target, e)}", inner: e);
         }
         log($"connected to {target.Name} ({info.ServerVersion}, {info.CurrentKeyExchangeAlgorithm}, {info.CurrentHostKeyAlgorithm})");
-        return new(target, ssh, sftp, log);
+        var session = new TargetSession(target, ssh, sftp, log);
+        // without both, a live run would look gone, and clean could delete its folder
+        bool identifiable;
+        try { identifiable = session.CanReadProcesses || session.BootId.Length > 0; }
+        catch
+        {
+            session.Dispose();
+            throw;
+        }
+        if (!identifiable)
+        {
+            session.Dispose();
+            throw new ToolException($"{target.User} on {target.Name} can't read /proc, and /dev/shmem/qclr-boot-<uid> isn't a file of its own: qclr-run can't tell its runs apart. Remove that file (another user made it), or use root");
+        }
+        return session;
     }
 
-    /// <summary>Connection settings for <paramref name="target"/>, offering only <paramref name="hostKeyAlgorithms"/> (all if null).</summary>
-    public static ConnectionInfo ConnectionInfoFor(Target target, IReadOnlySet<string>? hostKeyAlgorithms)
+    /// <summary>
+    /// Connection settings for <paramref name="target"/>, offering only <paramref name="hostKeyAlgorithms"/> (all if
+    /// null). <paramref name="log"/> gets <see cref="LoginFor(Target, string?)"/>'s warning.
+    /// </summary>
+    public static ConnectionInfo ConnectionInfoFor(Target target, IReadOnlySet<string>? hostKeyAlgorithms, Action<string> log)
     {
-        var info = new ConnectionInfo(target.Host, target.Port, target.User,
-                                      new PrivateKeyAuthenticationMethod(target.User, LoadKey(target.IdentityFile)))
+        if (target.UsesPassword && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(PasswordVariable)) && EnvironmentPassword(target) is null)
+            log($"warning: {PasswordVariable} is for {Environment.GetEnvironmentVariable(PasswordTargetVariable)} ({PasswordTargetVariable}), not {LoginName(target)}: not sent");
+        var (methods, warning) = LoginFor(target, EnvironmentPassword(target));
+        if (warning is not null) log(warning);
+        var info = new ConnectionInfo(target.Host, target.Port, target.User, methods)
         {
             Timeout = TimeSpan.FromSeconds(10)
         };
@@ -92,6 +126,34 @@ public sealed class TargetSession : IDisposable
             foreach (var name in info.HostKeyAlgorithms.Keys.Where(k => !hostKeyAlgorithms.Contains(k)).ToList())
                 info.HostKeyAlgorithms.Remove(name);
         return info;
+    }
+
+    /// <summary>
+    /// <see cref="PasswordVariable"/>'s value for <paramref name="target"/>, or null: also when
+    /// <see cref="PasswordTargetVariable"/> names another target's <see cref="LoginName"/>, so a password the QCLR
+    /// extension passes for one target never goes to another.
+    /// </summary>
+    public static string? EnvironmentPassword(Target target) =>
+        Environment.GetEnvironmentVariable(PasswordTargetVariable) is { Length: > 0 } boundTo && boundTo != LoginName(target) ? null
+        : Environment.GetEnvironmentVariable(PasswordVariable) is { Length: > 0 } password ? password : null;
+
+    /// <summary><c>user@host:port</c>: what <see cref="PasswordTargetVariable"/> names.</summary>
+    public static string LoginName(Target target) => $"{target.User}@{target.Host}:{target.Port}";
+
+    /// <summary>
+    /// How to log in to <paramref name="target"/>: with its identity file; without one, with <paramref name="password"/>
+    /// (<see cref="PasswordVariable"/>'s value), else, for qnxuser and root only, with QNX's default password
+    /// (<see cref="HasDefaultPassword"/>), which returns a warning to show. Passwords go by both "password" and
+    /// "keyboard-interactive" logins, as QNX's sshd may offer either. The host key is checked before any is sent.
+    /// </summary>
+    public static (AuthenticationMethod[] Methods, string? Warning) LoginFor(Target target, string? password)
+    {
+        if (!target.UsesPassword) return ([new PrivateKeyAuthenticationMethod(target.User, LoadKey(target.IdentityFile))], null);
+        if (!string.IsNullOrEmpty(password)) return (PasswordLogins(target.User, password), null);
+        return HasDefaultPassword(target.User)
+            ? (PasswordLogins(target.User, target.User),
+               $"warning: logging in to {target.Name} as {target.User} with QNX's default password; set {PasswordVariable}, or give the target an SSH key (\"identity\")")
+            : throw new ToolException($"target '{target.Name}' has no identity file and {PasswordVariable} isn't set: give the target an SSH key (\"identity\"), or set {PasswordVariable} to {target.User}'s password");
     }
 
     /// <summary>Runs a command and returns its status and output.</summary>
@@ -133,7 +195,10 @@ public sealed class TargetSession : IDisposable
             while :; do ls -ldn "$d" | head -1; [ "$d" = / ] && break; d=$(dirname "$d"); done
             """);
         if (r.Status == 4) throw new ToolException($"{root} on {Target.Name} is {(r.Output.Trim() == "symlink" ? "a symlink" : "not a folder")}; refusing to use it");
-        if (r.Status != 0) throw new ToolException($"cannot create or enter {root} on {Target.Name}: {(r.Error + r.Output).Trim()}");
+        if (r.Status != 0)
+            throw new ToolException($"cannot create or enter {root} on {Target.Name}: {(r.Error + r.Output).Trim()}" +
+                                    ((r.Error + r.Output).Contains("Permission denied", StringComparison.OrdinalIgnoreCase)
+                                        ? $". It may be another user's: give this target its own {setting} ({TargetStore.DefaultRootFor(Target.User)} is {Target.User}'s default)" : ""));
         var lines = r.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         var physical = lines[0]["physical ".Length..].Trim();
         if (FolderChecks.PhysicalPathProblem(physical, lines.Length - 1) is { } pathProblem)
@@ -185,6 +250,32 @@ public sealed class TargetSession : IDisposable
         Ssh.Dispose();
     }
 
+    /// <summary>After a failed login: which password was tried, and what to do (empty for other failures).</summary>
+    public static string LoginHint(Target target, Exception e) =>
+        e is not SshAuthenticationException ? ""
+        : !target.UsesPassword ? $" Tried the key {target.IdentityFile}."
+        : EnvironmentPassword(target) is not null ? $" Tried the password in {PasswordVariable}."
+        : $" Tried QNX's default password for {target.User}: if the target's is different, set {PasswordVariable}, or give the target an SSH key." +
+          (target.User == Target.RootUser ? " QNX's sshd refuses root unless the target's sshd_config has PermitRootLogin yes." : "");
+
+    /// <summary>Whether QNX's quick start images give <paramref name="user"/> a default password, the user name itself:
+    /// qnxuser and root (QNX's "Interacting with the system", Quick Start Target Image guide).</summary>
+    public static bool HasDefaultPassword(string user) => user is Target.DefaultUser or Target.RootUser;
+
+    /// <summary>Answers keyboard-interactive prompts: each hidden one with <paramref name="password"/>, an echoed one
+    /// (not a password) with nothing.</summary>
+    public static void Answer(IEnumerable<AuthenticationPrompt> prompts, string password)
+    {
+        foreach (var p in prompts) p.Response = p.IsEchoed ? "" : password;
+    }
+
+    private static AuthenticationMethod[] PasswordLogins(string user, string password)
+    {
+        var interactive = new KeyboardInteractiveAuthenticationMethod(user);
+        interactive.AuthenticationPrompt += (_, e) => Answer(e.Prompts, password);
+        return [new PasswordAuthenticationMethod(user, password), interactive];
+    }
+
     private static PrivateKeyFile LoadKey(string path)
     {
         if (!File.Exists(path)) throw new ToolException($"identity file {path} doesn't exist");
@@ -209,6 +300,24 @@ public sealed class TargetSession : IDisposable
     /// <summary>The marker file that makes a folder a QCLR root.</summary>
     public const string RootMarker = ".qclr-root";
 
+    /// <summary>The environment variable with the password for a target without an identity file.</summary>
+    public const string PasswordVariable = "QCLR_SSH_PASSWORD";
+
+    /// <summary>
+    /// One shell line printing <see cref="BootId"/>: the marker is created once (set -C: O_EXCL, so never through a
+    /// symlink) with the time, the shell's PID and random bytes, as a Pi has no clock across power-off; a reader that
+    /// finds it existing but empty (its creator is writing) waits up to 3 s. /dev/shmem can't hard-link, so no temp-and-link.
+    /// Shared by <c>run.sh</c> (<see cref="Runner.StartScript"/>).
+    /// </summary>
+    public const string BootScript =
+        "f=/dev/shmem/qclr-boot-$(id -u); " +
+        "(set -C; echo \"$(date +%s).$$.$(od -An -N8 -tx1 /dev/urandom | tr -d ' \\n')\" > \"$f\") 2>/dev/null; " +
+        "i=0; while [ -e \"$f\" ] && [ ! -s \"$f\" ] && [ $i -lt 3 ]; do sleep 1; i=$((i + 1)); done; " +
+        "[ -f \"$f\" ] && [ -O \"$f\" ] && [ ! -L \"$f\" ] && cat \"$f\"";
+
+    /// <summary>The environment variable binding <see cref="PasswordVariable"/> to one target (<see cref="LoginName"/>).</summary>
+    public const string PasswordTargetVariable = "QCLR_SSH_PASSWORD_FOR";
+
     private static readonly TimeSpan keepAlive = TimeSpan.FromSeconds(15);
 
     private readonly Action<string> log;
@@ -216,6 +325,10 @@ public sealed class TargetSession : IDisposable
     private string? _sessionPid;
 
     private string? _uid;
+
+    private bool? _canReadProcesses;
+
+    private string? _bootId;
     #endregion
 }
 

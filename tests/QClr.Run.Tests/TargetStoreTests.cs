@@ -126,6 +126,80 @@ public sealed class TargetStoreTests : IDisposable
         Assert.Contains("\"localPort\": 27000", TargetStore.Load(FilePath).Describe("pi"));
     }
 
+    // password targets (no identity file)
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void Validated_EmptyIdentity_IsValidAndUsesAPassword(string identity)
+    {
+        var target = Pi() with { Identity = identity };
+
+        Assert.Same(target, target.Validated());
+        Assert.True(target.UsesPassword);
+    }
+
+    [Fact]
+    public void UsesPassword_WithAnIdentity_IsFalse() => Assert.False(Pi().UsesPassword);
+
+    [Fact]
+    public void DefaultUser_IsQnxuser() => Assert.Equal("qnxuser", Target.DefaultUser);
+
+    [Fact]
+    public void Load_NoIdentityAndNoUser_IsAPasswordTargetForQnxuser()
+    {
+        temp.File(FilePath, """{ "targets": [ { "name": "pi", "host": "pi.local" } ] }""");
+
+        var target = Assert.Single(TargetStore.Load(FilePath).Targets);
+
+        Assert.Equal(Target.DefaultUser, target.User);
+        Assert.Equal("", target.Identity);
+        Assert.True(target.UsesPassword);
+    }
+
+    [Fact]
+    public void Save_PasswordTarget_WritesNoIdentityAndRoundTrips()
+    {
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi() with { Identity = "" });
+        store.Save();
+
+        var json = JsonNode.Parse(File.ReadAllText(FilePath))!;
+        Assert.False(json["targets"]![0]!.AsObject().ContainsKey("identity"));
+        Assert.Equal([Pi() with { Identity = "" }], TargetStore.Load(FilePath).Targets);
+    }
+
+    [Fact]
+    public void Put_PasswordTargetReplacingAKeyTarget_RemovesTheIdentity()
+    {
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi());
+        store.Save();
+        store = TargetStore.Load(FilePath);
+
+        store.Put(Pi() with { Identity = "  " });
+        store.Save();
+
+        var json = JsonNode.Parse(File.ReadAllText(FilePath))!;
+        Assert.False(json["targets"]![0]!.AsObject().ContainsKey("identity"));
+        Assert.True(Assert.Single(TargetStore.Load(FilePath).Targets).UsesPassword);
+    }
+
+    [Fact]
+    public void Put_KeyTargetReplacingAPasswordTarget_WritesTheIdentity()
+    {
+        var store = TargetStore.Load(FilePath);
+        store.Put(Pi() with { Identity = "" });
+        store.Save();
+        store = TargetStore.Load(FilePath);
+
+        store.Put(Pi());
+        store.Save();
+
+        Assert.Equal("~/.ssh/qflat_qnx_vm", (string?)JsonNode.Parse(File.ReadAllText(FilePath))!["targets"]![0]!["identity"]);
+        Assert.Equal([Pi()], TargetStore.Load(FilePath).Targets);
+    }
+
     [Fact]
     public void Load_MissingOptionalFields_TakeTheDefaults()
     {
@@ -133,8 +207,101 @@ public sealed class TargetStoreTests : IDisposable
 
         var target = Assert.Single(TargetStore.Load(FilePath).Targets);
 
-        Assert.Equal(new Target("pi", "pi.local", 22, "root", "k", null, "x86_64", TargetStore.DefaultRoot, false), target);
+        Assert.Equal(new Target("pi", "pi.local", 22, "qnxuser", "k", null, "x86_64", "/tmp/qclr-qnxuser", false), target);
         Assert.Equal(8000, target.QconnPort);
+    }
+
+    // a target's default root is per user: the tool's folder is 0700, private to whoever made it
+
+    [Theory]
+    [InlineData("root", "/tmp/qclr")]
+    [InlineData("qnxuser", "/tmp/qclr-qnxuser")]
+    [InlineData("claude", "/tmp/qclr-claude")]
+    [InlineData("Root", "/tmp/qclr-Root")]   // user names are case-sensitive: only "root" is root
+    [InlineData("ROOT", "/tmp/qclr-ROOT")]
+    public void DefaultRootFor_IsTmpQclrForRootAndPerUserOtherwise(string user, string expected) =>
+        Assert.Equal(expected, TargetStore.DefaultRootFor(user));
+
+    [Fact]
+    public void DefaultRootFor_Root_IsDefaultRoot() => Assert.Equal(TargetStore.DefaultRoot, TargetStore.DefaultRootFor(Target.RootUser));
+
+    [Theory]
+    [InlineData("root", "/tmp/qclr")]
+    [InlineData("claude", "/tmp/qclr-claude")]
+    [InlineData("qnxuser", "/tmp/qclr-qnxuser")]
+    public void Load_NoRoot_TakesTheUsersDefaultRoot(string user, string expected)
+    {
+        temp.File(FilePath, $$"""{ "targets": [ { "name": "pi", "host": "pi.local", "identity": "k", "user": "{{user}}" } ] }""");
+
+        var target = Assert.Single(TargetStore.Load(FilePath).Targets);
+
+        Assert.Equal(user, target.User);
+        Assert.Equal(expected, target.Root);
+    }
+
+    [Fact]
+    public void Load_NoRootAndNoUser_TakesQnxusersDefaultRoot()
+    {
+        temp.File(FilePath, """{ "targets": [ { "name": "pi", "host": "pi.local", "identity": "k" } ] }""");
+
+        var target = Assert.Single(TargetStore.Load(FilePath).Targets);
+
+        Assert.Equal(Target.DefaultUser, target.User);
+        Assert.Equal("/tmp/qclr-qnxuser", target.Root);
+    }
+
+    [Theory]
+    [InlineData("root", "/data/qclr")]
+    [InlineData("root", "/tmp/qclr-qnxuser")]
+    [InlineData("claude", "/tmp/qclr")]
+    [InlineData("qnxuser", "/data/var/tmp/qclr")]
+    public void Load_ExplicitRoot_IsKeptWhateverTheUser(string user, string root)
+    {
+        temp.File(FilePath, $$"""{ "targets": [ { "name": "pi", "host": "pi.local", "identity": "k", "user": "{{user}}", "root": "{{root}}" } ] }""");
+
+        Assert.Equal(root, Assert.Single(TargetStore.Load(FilePath).Targets).Root);
+    }
+
+    // target add without --root: keep the old root while the user is the same, but never root's shared /tmp/qclr for another user
+
+    private static Target WithUserAndRoot(string user, string root) => Pi() with { User = user, Root = root };
+
+    [Theory]
+    [InlineData("qnxuser", "/tmp/qclr-qnxuser")]
+    [InlineData("root", "/tmp/qclr")]
+    public void RootForReplacement_NewTarget_IsTheUsersDefaultRoot(string user, string expected) =>
+        Assert.Equal(expected, TargetStore.RootForReplacement(null, user));
+
+    [Theory]
+    [InlineData("qnxuser", "/data/qclr")]
+    [InlineData("qnxuser", "/tmp/qclr-qnxuser")]
+    [InlineData("root", "/tmp/qclr")]
+    [InlineData("root", "/data/qclr")]
+    public void RootForReplacement_SameUser_KeepsTheOldRoot(string user, string root) =>
+        Assert.Equal(root, TargetStore.RootForReplacement(WithUserAndRoot(user, root), user));
+
+    [Fact]
+    public void RootForReplacement_SameNonRootUserOnRootsSharedRoot_MovesToTheUsersDefaultRoot() =>
+        Assert.Equal("/tmp/qclr-qnxuser", TargetStore.RootForReplacement(WithUserAndRoot("qnxuser", TargetStore.DefaultRoot), "qnxuser"));
+
+    [Theory]
+    [InlineData("qnxuser", "/tmp/qclr-qnxuser", "root", "/tmp/qclr")]
+    [InlineData("root", "/tmp/qclr", "qnxuser", "/tmp/qclr-qnxuser")]
+    [InlineData("qnxuser", "/data/qclr", "claude", "/tmp/qclr-claude")]
+    [InlineData("root", "/data/qclr", "Root", "/tmp/qclr-Root")]   // user names are case-sensitive: a change, not the same user
+    [InlineData("Root", "/data/qclr", "root", "/tmp/qclr")]
+    public void RootForReplacement_UserChanged_IsTheNewUsersDefaultRoot(string oldUser, string oldRoot, string user, string expected) =>
+        Assert.Equal(expected, TargetStore.RootForReplacement(WithUserAndRoot(oldUser, oldRoot), user));
+
+    [Fact]
+    public void Load_ExplicitRootAndNoUser_IsKept()
+    {
+        temp.File(FilePath, """{ "targets": [ { "name": "pi", "host": "pi.local", "identity": "k", "root": "/tmp/qclr" } ] }""");
+
+        var target = Assert.Single(TargetStore.Load(FilePath).Targets);
+
+        Assert.Equal(Target.DefaultUser, target.User);
+        Assert.Equal("/tmp/qclr", target.Root);
     }
 
     [Fact]
@@ -646,7 +813,7 @@ public sealed class TargetStoreTests : IDisposable
 
         var target = Assert.Single(TargetStore.Load(file).Targets);
 
-        Assert.Equal(new Target("mypi", "192.0.2.10", 22, "root", "~/.ssh/id_ed25519", null, "aarch64", "/tmp/qclr", true, 8000), target);
+        Assert.Equal(new Target("mypi", "192.0.2.10", 22, "qnxuser", "~/.ssh/id_ed25519", null, "aarch64", "/tmp/qclr-qnxuser", true, 8000), target);
         Assert.Same(target.Validated(), target);
     }
 
@@ -831,8 +998,6 @@ public sealed class TargetStoreTests : IDisposable
     [InlineData("root", "tmp/qclr", "root")]
     [InlineData("root", "/tmp/../etc", "root")]
     [InlineData("root", "/tmp/qclr/", "root")]
-    [InlineData("identity", "", "no identity file")]
-    [InlineData("identity", "  ", "no identity file")]
     public void Validated_BadField_ThrowsNamingIt(string field, string value, string expected)
     {
         var pi = Pi();
@@ -844,8 +1009,7 @@ public sealed class TargetStoreTests : IDisposable
             "qconn" => pi with { QconnPort = int.Parse(value) },
             "user" => pi with { User = value },
             "arch" => pi with { Arch = value },
-            "root" => pi with { Root = value },
-            _ => pi with { Identity = value }
+            _ => pi with { Root = value }
         };
 
         var e = Assert.Throws<ToolException>(() => bad.Validated());

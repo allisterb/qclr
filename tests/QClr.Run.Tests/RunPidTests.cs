@@ -85,6 +85,60 @@ public sealed class RunPidTests
         Assert.Equal(run, AppRun.Parse($"{run.Pid}\n{run.Exe}\n{run.App}\n", run.App, Runtimes));
     }
 
+    // The optional fourth line, "boot=<BootId>", for a user without /proc access
+
+    // the run.pid format, written out independently of AppRun.Format
+    private static string Written(AppRun run) =>
+        $"{run.Pid}\n{run.Exe}\n{run.App}\n{(run.Boot.Length > 0 ? $"boot={run.Boot}\n" : "")}";
+
+    [Fact]
+    public void Boot_IsEmptyByDefault() => Assert.Equal("", new AppRun("4242", Exe, App).Boot);
+
+    [Fact]
+    public void Parse_BootLine_IsTheBoot() =>
+        Assert.Equal(new AppRun("4242", Exe, App, "1765600000.123"), AppRun.Parse(RunPid(App) + "boot=1765600000.123\n", App, Runtimes));
+
+    [Fact]
+    public void Parse_BootLineWithoutTrailingNewline_IsTheBoot() =>
+        Assert.Equal("1765600000.123", AppRun.Parse(RunPid(App) + "boot=1765600000.123", App, Runtimes)?.Boot);
+
+    [Fact]
+    public void Parse_BootLineWithCrLfAndSpaces_IsTrimmed() =>
+        Assert.Equal("1765600000.123", AppRun.Parse($"4242\r\n{Exe}\r\n{App}\r\n boot=1765600000.123 \r\n", App, Runtimes)?.Boot);
+
+    [Theory]
+    [InlineData("extra\n")]
+    [InlineData("Boot=1765600000.123\n")]
+    [InlineData("boot 1765600000.123\n")]
+    [InlineData("\nboot=1765600000.123\n")]
+    [InlineData("x\nboot=1765600000.123\n")]
+    [InlineData("boot=\n")]
+    public void Parse_NoBootOnTheFourthLine_IsTheRunWithoutABoot(string rest) =>
+        Assert.Equal(new AppRun("4242", Exe, App), AppRun.Parse(RunPid(App) + rest, App, Runtimes));
+
+    [Fact]
+    public void Parse_BootLineButNotTheRun_IsNull() =>
+        Assert.Null(AppRun.Parse(RunPid("/tmp/qclr/apps/Other-nanoclr") + "boot=1765600000.123\n", App, Runtimes));
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("1765600000.123")]
+    public void Parse_TheFormatAppRunWrites_RoundTripsTheBoot(string boot)
+    {
+        var run = new AppRun("17", Exe, App, boot);
+
+        Assert.Equal(Written(run), run.Format());
+        Assert.Equal(run, AppRun.Parse(run.Format(), run.App, Runtimes));
+    }
+
+    [Fact]
+    public void ParseRuns_BootLine_IsKept()
+    {
+        var output = $"@@ /data/a\n{RunPid("/data/a", "1")}boot=1765600000.123\n\n@@ /data/b\n{RunPid("/data/b", "2")}\n";
+
+        Assert.Equal([new AppRun("1", Exe, "/data/a", "1765600000.123"), new AppRun("2", Exe, "/data/b")], Deployer.ParseRuns(output, Runtimes));
+    }
+
     // A Tier 0 program (task 0017) runs its own executable, directly in the app folder
 
     private const string NativeApp = "/tmp/qclr/apps/Loop-native";

@@ -23,7 +23,7 @@ This tiered support allows .NET developers to write and port code that takes opt
 The QCLR development tools allow developers to easily target QNX from their existing IDEs like Visual Studio and Visual Studio Code and JetBrains Rider, while re-using their existing .NET IDE knowledge and projects and code and package dependencies. Developers work with standard .csproj projects using a [custom QCLR MSBuild SDK](https://www.nuget.org/packages/QClr.Sdk/0.1.0-preview) with all usual IDE features and conveniences, and can build for QNX targets and deploy over a network right from their IDE without installing any custom extensions. 
 
 The dedicated [QCLR extension](https://marketplace.visualstudio.com/items?itemName=AllisterBeharry.qclr-toolkit) also allow developers to debug .NET applications on a QNX device from Visual Studio Code on its supported platforms. 
-![](https://imgur.com/9F4ceBE.png)
+![](https://imgur.com/1JauLFT.png)
 
 For Tier 0 code the SDK also includes a dedicated Roslyn Analyzer that only allows the subset of C# supported for native compilation and shows IDE errors when a developer writes C# that dynamically allocates memory or is otherwise not supported for native compilation, so detected memory-safety errors surface at design time rather than at compile time
 
@@ -64,20 +64,21 @@ Framework moniker: `net10.0`
 ### .NET Development Environment
 
 #### .NET Project SDK
-[QClr.Sdk](https://www.nuget.org/packages/QClr.Sdk/0.1.0-preview) is a custom [MSBuild project SDK](https://learn.microsoft.com/en-us/visualstudio/msbuild/how-to-use-project-sdk?view=visualstudio) that allows .NET developers to develop for QNX and deploy their projects to remote targets without having to install any additional libraries or tools. When a .NET developer sets their project's SDK to `QClr.Sdk` e.g.
+[QClr.Sdk](https://www.nuget.org/packages/QClr.Sdk/0.1.0-preview) is a custom [MSBuild project SDK](https://learn.microsoft.com/en-us/visualstudio/msbuild/how-to-use-project-sdk?view=visualstudio) that allows .NET developers to develop for QNX and deploy their projects to remote targets without having to install any additional libraries or tools and from any IDE. When a .NET developer sets their project's SDK to `QClr.Sdk` e.g.
 ```xml
-<Project Sdk="QClr.Sdk/0.1.0-preview">
+<Project Sdk="QClr.Sdk">
 ```
-MSBuild automatically downloads all the required packages and tools without any further steps required by the developer. Building the project will automatically use the [QCLR runtime](https://www.nuget.org/packages/QClr.Runtime.NanoClr.Qnx/) library packages, and for Tier 0 projects the [AOT compiler](https://www.nuget.org/packages/Microsoft.DotNet.ILCompiler) library packages and the QNX SDP tools from the `QNX_HOST` env var location. If the developer add a `qclr.targets.json` file to their project directory then they can also invoke the MSBuild deploy and run tasks from their IDE or command-line to deploy their code over SSH, run it and view the console output from their IDE or command-line.
-
+MSBuild automatically downloads all the required packages and tools without any further steps required by the developer. Building the project will automatically use the [QCLR runtime](https://www.nuget.org/packages/QClr.Runtime.NanoClr.Qnx/) library packages, and for Tier 0 `netrt1.0` projects the [AOT compiler](https://www.nuget.org/packages/Microsoft.DotNet.ILCompiler) library packages and the QNX SDP tools from the `QNX_HOST` env var location. If the developer add a `qclr.targets.json` file to their project directory then they can also invoke the MSBuild deploy and run tasks from their IDE or command-line to deploy their code over SSH, run it and view the console output from their IDE or command-line without requiring an extension to be installed.
+![](https://imgur.com/kzYBXop.png)
 
 #### .NET Debugging
-.NET code for all QCLR tiers can be debugged by the QCLR [Visual Studio Code extension](https://marketplace.visualstudio.com/items?itemName=AllisterBeharry.qclr-toolkit). 
+.NET code for all QCLR tiers can be [debugged](https://github.com/allisterb/qclr/tree/master/src/QClr.Debug) by the QCLR [Visual Studio Code extension](https://marketplace.visualstudio.com/items?itemName=AllisterBeharry.qclr-toolkit). 
 ![](https://imgur.com/mkyidqU.png)
-Each tier uses a different library:
-* Tier 0 debugging on Visual Studio Code relies on the QNX Toolkit's own CDT and GDB remote native code debugging tools to debug C# code compiled to native code
-* Tier 1 relies on a DAP adapter connecting to the nanoCLR runtime
 
-* Tier 2 relies on a DAP adapter
+Tier 0 debugging on Visual Studio Code relies on the QNX Toolkit's own CDT and GDB remote native code debugging tools to debug C# code compiled to native code on a QNX target. 
+![](https://imgur.com/9F4ceBE.png)
+Tiers 1 and 2 rely on a DAP adapter connecting to the nanoCLR and Mono runtimes on QNX targets.
+![](https://imgur.com/6HmOhbO.png)
+
 
 

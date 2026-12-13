@@ -36,7 +36,7 @@ public sealed class TempFolder : IDisposable
 }
 
 /// <summary>
-/// Clears QCLR_TARGET and QCLR_TARGETS_FILE for a test and restores them afterwards. Environment variables are
+/// Clears QCLR_TARGET, QCLR_TARGETS_FILE, QCLR_SSH_PASSWORD and QCLR_SSH_PASSWORD_FOR for a test and restores them afterwards. Environment variables are
 /// process-wide, so every class using this belongs to <see cref="EnvironmentCollection"/>, which doesn't run in parallel.
 /// </summary>
 public sealed class EnvironmentScope : IDisposable
@@ -54,7 +54,7 @@ public sealed class EnvironmentScope : IDisposable
         foreach (var (name, value) in saved) Environment.SetEnvironmentVariable(name, value);
     }
 
-    private static readonly string[] names = ["QCLR_TARGET", "QCLR_TARGETS_FILE"];
+    private static readonly string[] names = ["QCLR_TARGET", "QCLR_TARGETS_FILE", "QCLR_SSH_PASSWORD", "QCLR_SSH_PASSWORD_FOR"];
 
     private readonly List<(string, string?)> saved = names.Select(n => (n, Environment.GetEnvironmentVariable(n))).ToList();
 }

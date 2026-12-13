@@ -184,7 +184,9 @@ public sealed partial class Runner
     public static string StartScript(RunRequest request, string app, string runtime) =>
         $"#!/bin/sh\n# Starts {request.AppName} {request.Runtime switch { "mono" => "on Mono", "native" => "(Tier 0)", _ => "on nanoCLR" }}. Written by qclr-run deploy; a redeploy rewrites it.\n" +
         $"cd {RemoteShell.Quote(app)} || exit 1\n" +
-        $"{{ printf '%s\\n' \"$$\" {RemoteShell.Quote(ExePath(request, app, runtime))} {RemoteShell.Quote(app)} > .run.pid.$$ && mv -f .run.pid.$$ run.pid; }} 2>/dev/null || rm -f .run.pid.$$\n" +
+        // the boot (TargetSession.BootId), for a user without /proc access; root ignores it
+        $"b=$({TargetSession.BootScript})\n" +
+        $"{{ printf '%s\\n' \"$$\" {RemoteShell.Quote(ExePath(request, app, runtime))} {RemoteShell.Quote(app)} \"boot=$b\" > .run.pid.$$ && mv -f .run.pid.$$ run.pid; }} 2>/dev/null || rm -f .run.pid.$$\n" +
         $"{Exec(request with { ProgramArguments = [] }, app, runtime)}{(request.Runtime == "nanoclr" ? "" : " \"$@\"")}\n";
 
     // A Tier 0 program has no runtime folder: its executable is the app's own file, made executable after an upload
@@ -430,7 +432,7 @@ public sealed partial class Runner
                 throw new ToolException($"the program didn't start on {session.Target.Name} (exit {c.ExitStatus?.ToString() ?? "-"}): {error.Trim()}");
             }
             if (!first.StartsWith("QCLRPID=")) throw new ToolException($"unexpected first line from {session.Target.Name}: {first}");
-            run = new AppRun(first[8..].Trim(), exe, app);
+            run = new AppRun(first[8..].Trim(), exe, app, session.CanReadProcesses ? "" : session.BootId);
             pumps = Pump(c, stdout, filter, onListening);
             run.Write(session);
             log($"started pid {run.Pid}");

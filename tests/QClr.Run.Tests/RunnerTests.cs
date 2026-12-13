@@ -194,6 +194,7 @@ public sealed class RunnerTests
             "#!/bin/sh\n" +
             "# Starts App on Mono. Written by qclr-run deploy; a redeploy rewrites it.\n" +
             $"cd '{MonoApp}' || exit 1\n" +
+            BootLine +
             RecordLine(MonoApp, MonoRt + "/mono-sgen") +
             $"exec env MONO_PATH='{MonoApp}:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoApp}/native:/opt/x:{MonoRt}/lib' DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1' " +
             $"DOTNET_SYSTEM_TIMEZONE_INVARIANT='1' '{MonoRt}/mono-sgen' '{MonoApp}/App.dll' \"$@\"\n",
@@ -626,6 +627,7 @@ public sealed class RunnerTests
             "#!/bin/sh\n" +
             "# Starts App on nanoCLR. Written by qclr-run deploy; a redeploy rewrites it.\n" +
             $"cd '{App}' || exit 1\n" +
+            BootLine +
             RecordLine(App, Rt + "/nanoFramework.nanoCLR.test") +
             $"exec env LD_LIBRARY_PATH='{Rt}/lib' NANOCLR_GC_PROFILE='lowlatency' '{Rt}/nanoFramework.nanoCLR.test' " +
             $"'{App}/mscorlib.pe' '{App}/App.pe' '{App}/Lib.pe' '{App}/Other.PE'\n",
@@ -642,15 +644,19 @@ public sealed class RunnerTests
             "#!/bin/sh\n" +
             "# Starts App on Mono. Written by qclr-run deploy; a redeploy rewrites it.\n" +
             $"cd '{MonoApp}' || exit 1\n" +
+            BootLine +
             RecordLine(MonoApp, MonoRt + "/mono-sgen") +
             $"exec env MONO_PATH='{MonoApp}:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoRt}/lib' DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1' " +
             $"DOTNET_SYSTEM_TIMEZONE_INVARIANT='1' '{MonoRt}/mono-sgen' '{MonoApp}/App.dll' \"$@\"\n",
             script);
     }
 
+    // run.sh records the boot marker (TargetSession.BootId's script) for a user without /proc access
+    private static readonly string BootLine = $"b=$({TargetSession.BootScript})\n";
+
     // run.sh records the run before exec (a temp file, then a rename), so tools see a boot-started app
     private static string RecordLine(string app, string exe) =>
-        "{ printf '%s\\n' \"$$\" '" + exe + "' '" + app + "' > .run.pid.$$ && mv -f .run.pid.$$ run.pid; } 2>/dev/null || rm -f .run.pid.$$\n";
+        "{ printf '%s\\n' \"$$\" '" + exe + "' '" + app + "' \"boot=$b\" > .run.pid.$$ && mv -f .run.pid.$$ run.pid; } 2>/dev/null || rm -f .run.pid.$$\n";
 
     [Fact]
     public void StartScript_RecordsTheRunOnItsOwnLine_BeforeExec()
@@ -658,8 +664,31 @@ public sealed class RunnerTests
         var lines = Runner.StartScript(NanoRequest(), App, Rt).Split('\n');
 
         Assert.Equal($"cd '{App}' || exit 1", lines[2]);
-        Assert.Equal(RecordLine(App, Rt + "/nanoFramework.nanoCLR.test").TrimEnd('\n'), lines[3]);
-        Assert.StartsWith("exec env ", lines[4]);
+        Assert.Equal(BootLine.TrimEnd('\n'), lines[3]);
+        Assert.Equal(RecordLine(App, Rt + "/nanoFramework.nanoCLR.test").TrimEnd('\n'), lines[4]);
+        Assert.StartsWith("exec env ", lines[5]);
+    }
+
+    [Theory]
+    [InlineData("nanoclr")]
+    [InlineData("mono")]
+    [InlineData("native")]
+    public void StartScript_SetsTheBootMarkerBeforeTheRecordLine_WhichWritesIt(string runtime)
+    {
+        var script = runtime switch
+        {
+            "mono" => Runner.StartScript(MonoRequest(), MonoApp, MonoRt),
+            "native" => Runner.StartScript(NativeRequest(), NativeApp, ""),
+            _ => Runner.StartScript(NanoRequest(), App, Rt)
+        };
+        var lines = script.Split('\n');
+
+        var boot = System.Array.IndexOf(lines, $"b=$({TargetSession.BootScript})");
+        var record = System.Array.FindIndex(lines, l => l.Contains("> .run.pid.$$"));
+        Assert.True(boot >= 0, "no boot line");
+        Assert.Equal(boot + 1, record);
+        Assert.Contains("\"boot=$b\" > .run.pid.$$", lines[record]);
+        Assert.Single(lines, l => l.StartsWith("b=", System.StringComparison.Ordinal));
     }
 
     [Fact]
@@ -667,14 +696,15 @@ public sealed class RunnerTests
     {
         var script = Runner.StartScript(NanoRequest(), "/tmp/it's", "/tmp/rt");
 
-        Assert.Contains("printf '%s\\n' \"$$\" '/tmp/rt/nanoFramework.nanoCLR.test' '/tmp/it'\\''s' > .run.pid.$$", script);
+        Assert.Contains("printf '%s\\n' \"$$\" '/tmp/rt/nanoFramework.nanoCLR.test' '/tmp/it'\\''s' \"boot=$b\" > .run.pid.$$", script);
     }
 
-    // Runs only run.sh's record line in a temp folder and checks run.pid as AppRun.Read would
+    // Runs only run.sh's boot and record lines in a temp folder and checks run.pid as AppRun.Read would. Without
+    // /dev/shmem (this host) the boot script waits 3 s and gives "", so run.pid ends "boot=".
     private static (string Text, string[] Leftovers) RunRecordLine(TempFolder temp, RunRequest request, string app, string runtime)
     {
-        var line = Runner.StartScript(request, app, runtime).Split('\n')[3];
-        var (code, _, error) = LocalShell.Run($"cd {RemoteShell.Quote(LocalShell.ShellPath(temp.Path))} && {line}");
+        var lines = Runner.StartScript(request, app, runtime).Split('\n');
+        var (code, _, error) = LocalShell.Run($"cd {RemoteShell.Quote(LocalShell.ShellPath(temp.Path))} || exit 1\n{lines[3]}\n{lines[4]}");
         Assert.True(code == 0, error);
         return (System.IO.File.ReadAllText(temp.Combine("run.pid")), System.IO.Directory.GetFiles(temp.Path, ".run.pid.*"));
     }
@@ -694,13 +724,16 @@ public sealed class RunnerTests
         Assert.Empty(leftovers);
         Assert.EndsWith("\n", text);
         var lines = text.TrimEnd('\n').Split('\n');
-        Assert.Equal(3, lines.Length);
+        Assert.Equal(4, lines.Length);
         // AppRun.Read's checks: a PID of digits, the program under the runtimes folder (an absolute path), the app
         Assert.Matches("^[0-9]+$", lines[0]);
         Assert.Equal(RemoteShell.Join(rt, Runner.ProgramOf(runtime)), lines[1]);
         Assert.StartsWith("/data/var/tmp/qclr/runtimes/", lines[1]);
         Assert.True(RemoteShell.IsAbsolutePath(lines[1]));
         Assert.Equal(app, lines[2]);
+        // no /dev/shmem here, so no marker: Parse reads it as no boot
+        Assert.Equal("boot=", lines[3]);
+        Assert.Equal(new AppRun(lines[0], lines[1], app), AppRun.Parse(text, app, "/data/var/tmp/qclr/runtimes"));
     }
 
     [Fact]
@@ -714,7 +747,7 @@ public sealed class RunnerTests
 
         Assert.Empty(leftovers);
         Assert.DoesNotContain("/old/", text);
-        Assert.EndsWith($"\n{Rt}/nanoFramework.nanoCLR.test\n{App}\n", text);
+        Assert.EndsWith($"\n{Rt}/nanoFramework.nanoCLR.test\n{App}\nboot=\n", text);
     }
 
     [Fact]
@@ -734,7 +767,7 @@ public sealed class RunnerTests
         Assert.True(code == 0, error);
         var pid = System.IO.File.ReadAllText(temp.Combine("app", "run.pid")).Split('\n');
         Assert.Equal($"pid={pid[0]}", output.Trim());
-        Assert.Equal([$"{rt}/{Runner.NanoClrRunner}", app, ""], pid[1..]);
+        Assert.Equal([$"{rt}/{Runner.NanoClrRunner}", app, "boot=", ""], pid[1..]);
         Assert.Empty(System.IO.Directory.GetFiles(temp.Combine("app"), ".run.pid.*"));
     }
 
@@ -849,6 +882,7 @@ public sealed class RunnerTests
             "#!/bin/sh\n" +
             "# Starts Loop (Tier 0). Written by qclr-run deploy; a redeploy rewrites it.\n" +
             $"cd '{NativeApp}' || exit 1\n" +
+            BootLine +
             RecordLine(NativeApp, NativeApp + "/Loop") +
             $"exec env MODE='fast' '{NativeApp}/Loop' \"$@\"\n",
             script);
@@ -869,9 +903,9 @@ public sealed class RunnerTests
 
         Assert.Empty(leftovers);
         var lines = text.TrimEnd('\n').Split('\n');
-        Assert.Equal(3, lines.Length);
+        Assert.Equal(4, lines.Length);
         Assert.Matches("^[0-9]+$", lines[0]);
-        Assert.Equal([NativeApp + "/Loop", NativeApp], lines[1..]);
+        Assert.Equal([NativeApp + "/Loop", NativeApp, "boot="], lines[1..]);
         // no runtime folder: AppRun takes it as the app folder's own executable
         Assert.Equal(new AppRun(lines[0], NativeApp + "/Loop", NativeApp), AppRun.Parse(text, NativeApp, "/data/var/tmp/qclr/runtimes"));
     }
@@ -891,7 +925,7 @@ public sealed class RunnerTests
         Assert.True(code == 0, error);
         var pid = System.IO.File.ReadAllText(temp.Combine("run.pid")).Split('\n');
         Assert.Equal($"pid={pid[0]}\n[it's][$HOME][a b][]", output.ReplaceLineEndings("\n"));
-        Assert.Equal([$"{app}/Loop", app, ""], pid[1..]);
+        Assert.Equal([$"{app}/Loop", app, "boot=", ""], pid[1..]);
     }
 
     [Theory]

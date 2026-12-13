@@ -9,6 +9,14 @@
 - Fixed: F5 without a `launch.json` in a folder with no `QClr.Sdk` project no longer runs a project on QNX; it offers
   VS Code's debugger list instead.
 - The README shows the per-project `.vscode/settings.json` that turns the C# extension's assets offer off.
+- Password logins: "QCLR: Add Target" offers a password or an SSH key, and its user is `qnxuser` (the user of QNX's
+  quick start images) by default. A password is kept in VS Code's secret storage, never in the targets file, and F5
+  passes it to `qclr-run`; left empty for `qnxuser` or `root`, QNX's default password is used, with a warning on each
+  run. A
+  target without `identity` needs a QClr.Sdk whose `qclr-run` has password logins (0.2.1-preview).
+- A new target's folder on the QNX machine is `/tmp/qclr-<user>`, or `/tmp/qclr` for root, since each user's folder
+  is private to them. "QCLR: Add Target" moves an existing non-root target off `/tmp/qclr`; the next run uploads its
+  runtime again, and the old folder goes at the target's next reboot (or with `qclr-run clean --all` as its owner).
 
 ## 0.2.0 (preview)
 

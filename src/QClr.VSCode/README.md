@@ -70,8 +70,23 @@ Build your project once (`dotnet build`), so `QClr.Sdk` is in your NuGet cache. 
 the command palette (Ctrl+Shift+P). It asks for:
 - a name for the target (letters, digits, `.`, `_` and `-`);
 - its host name or IP address, with `:port` if its SSH server isn't on port 22 (`192.0.2.10:2222`);
-- the user to log in as (`root` by default; it needs write access to the target's root folder, `/tmp/qclr`);
-- the SSH private key that logs in, without a passphrase (the private key, not its `.pub` file).
+- the user to log in as (`qnxuser` by default, the user of QNX's quick start images; it needs write access to the
+  target's root folder: `/tmp/qclr` for root, `/tmp/qclr-<user>` for anyone else, since each user's folder is
+  private to them);
+- how to log in: with a password, or with an SSH private key without a passphrase (the private key, not its `.pub`
+  file).
+
+A password is kept in VS Code's secret storage (your OS keychain), never in the targets file, and F5 and Ctrl+F5 pass it
+to `qclr-run` as `QCLR_SSH_PASSWORD`. For `qnxuser` or `root` you can leave it empty: QNX's default password (the user
+name) is used, and each run prints a warning. Use a key for anything but a development board. A kept password goes
+only to the target it was kept for (`QCLR_SSH_PASSWORD_FOR` names it), but the build that F5 runs sees it in its
+environment, as `dotnet run` does: build only projects you trust.
+
+`qnxuser` can deploy, run and debug Mono and nanoCLR apps. Realtime code (Tier 0's timers, raised priorities) and
+hardware access need root, as for C and C++ on QNX. QNX's sshd refuses root unless the target's `sshd_config` says
+`PermitRootLogin yes` (with a key, `prohibit-password` is enough). `dotnet run` and builds in a terminal
+don't see a kept password: set `QCLR_SSH_PASSWORD` there, or use a key. Either way the target's host key is checked
+before any password is sent.
 
 It then connects and detects the target's CPU (`x86_64` or `aarch64`). If a target with that name exists, it asks
 before replacing it: that's also how you update a target whose address changed.
@@ -98,15 +113,18 @@ runs its code, so build only repositories you trust.
 project, from a template whose comments explain each setting, or to open your per-user file (created as plain JSON if
 you have none). Hovering over a property in the editor describes it, too. When a target's address changes, run "QCLR:
 Add Target" with the same name rather than editing `host`: it checks the new host key and adds it to
-`~/.ssh/known_hosts`. It asks for the user and key again and detects the CPU; it keeps `root` and `qconnPort`. That
+`~/.ssh/known_hosts`. It asks for the user and login again and detects the CPU; it keeps `root` and `qconnPort`. That
 command, and "Set Default Target", rewrite the file without its comments.
 
 From a terminal, the same tool is `qclr-run` in the `QClr.Sdk` package
 (`dotnet nuget locals global-packages -l` prints the cache's folder):
 
 ```powershell
-dotnet exec "<global-packages>/qclr.sdk/0.2.0-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --user root --identity ~/.ssh/id_ed25519
+dotnet exec "<global-packages>/qclr.sdk/0.2.0-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --identity ~/.ssh/id_ed25519
 ```
+
+Without `--identity`, the target logs in with `QCLR_SSH_PASSWORD`, else, as `qnxuser` or `root`, with QNX's default
+password.
 
 There, an unknown host key stops the command with its fingerprint: check it, then run the command again with
 `--host-key SHA256:…` added. `target list` and `target default NAME` manage the list.
@@ -252,7 +270,8 @@ Disconnect leaves the program running.
 | `QCLR1040: no QNX target` | No targets file, or no default target in it. Run "QCLR: Add Target", or "Set Default Target" |
 | `<host> has no key in …known_hosts` | The target's address changed, or it was never added. Run "QCLR: Add Target" with the target's name and its current address: it shows the host key's fingerprint to check, then records it |
 | `<host> offered …, which differs from its key in <file>` | The target was reinstalled, so its host key changed. Remove the old key (`ssh-keygen -R <host> -f <file>`), then run "QCLR: Add Target" again and check the new fingerprint on the target's console |
-| `cannot connect to root@<host>:22` | The target is off, at another address, or its SSH server isn't running. Check the address (on the target: `ifconfig`) and update it with "QCLR: Add Target" |
+| `cannot connect to <user>@<host>:22: Permission denied …` | The login failed: the message says which key or password was tried. Run "QCLR: Add Target" again with the right password or key |
+| `cannot connect to <user>@<host>:22` | The target is off, at another address, or its SSH server isn't running. Check the address (on the target: `ifconfig`) and update it with "QCLR: Add Target" |
 | `getaddrinfo ENOTFOUND <name>` (Tier 0) | The Tier 0 target was given as a name the QNX Toolkit doesn't know, such as a QCLR target's name. Run "QCLR: Forget the Tier 0 Debug Target", then press F5 and enter `host:8000` |
 | "Exec format error" (Tier 0) | The program was built for the other CPU. Set `arch` (or forget the Tier 0 target and pick again) |
 

@@ -42,8 +42,16 @@ Targets are added with `qclr-run`, which this package carries (`dotnet nuget loc
 cache's folder):
 
 ```
-dotnet exec "<global-packages>/qclr.sdk/0.2.0-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --user root --identity ~/.ssh/id_ed25519
+dotnet exec "<global-packages>/qclr.sdk/0.2.0-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --identity ~/.ssh/id_ed25519
 ```
+
+The user is `qnxuser` unless `--user` names another. Without `--identity`, the target logs in with a password: the
+`QCLR_SSH_PASSWORD` environment variable, else, for `qnxuser` or `root`, QNX's default password (the user name), with
+a warning on each run. No password is ever written to a targets file. Use a key for anything but a development board.
+
+`qnxuser` can deploy, run and debug Mono and nanoCLR apps. Realtime code (Tier 0's timers, raised priorities) and
+hardware access need root, as for C and C++ on QNX: QNX's sshd refuses root unless the target's `sshd_config` says
+`PermitRootLogin yes` (with a key, `prohibit-password` is enough).
 
 The first time, it stops with the target's host key fingerprint: check it against the target's console, then run the
 command again with `--host-key SHA256:…` added.

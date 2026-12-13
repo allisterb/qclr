@@ -291,7 +291,7 @@ public static class Program
         {
             case "add":
                 return AddTarget(a.Only("--host", "--port", "--user", "--identity", "--known-hosts", "--arch", "--root", "--host-key", "--targets-file", "--qconn-port"),
-                                 store, name ?? throw new ToolException("target add NAME --host HOST --identity KEY …"));
+                                 store, name ?? throw new ToolException("target add NAME --host HOST [--identity KEY] …"));
             case "list":
                 foreach (var t in store.Targets)
                     Console.WriteLine($"{(t.IsDefault ? "*" : " ")} {t.Name,-16} {t.User}@{t.Host}:{t.Port}  {t.Arch,-8} {t.Root}  qconn {t.QconnPort}");
@@ -319,10 +319,10 @@ public static class Program
     private static int AddTarget(Arguments a, TargetStore store, string name)
     {
         var log = Logger(a.Flag("-v"));
+        var user = a.Option("--user") ?? QClr.Run.Target.DefaultUser;
         var target = new Target(name, a.Required("--host"), int.TryParse(a.Option("--port") ?? "22", out var port) ? port : 0,
-                                a.Option("--user") ?? "root", a.Required("--identity"), a.Option("--known-hosts"),
-                                // a replaced target keeps its root unless one is given (as its qconn port, below)
-                                a.Option("--arch") ?? "x86_64", a.Option("--root") ?? store.Find(name)?.Root ?? TargetStore.DefaultRoot,
+                                user, a.Option("--identity") ?? "", a.Option("--known-hosts"),
+                                a.Option("--arch") ?? "x86_64", a.Option("--root") ?? TargetStore.RootForReplacement(store.Find(name), user),
                                 a.Flag("--default") || store.Targets.Count == 0 || store.Find(name)?.IsDefault == true,
                                 // a replaced target keeps its qconn port unless one is given
                                 a.Option("--qconn-port") is { } qconn
@@ -337,7 +337,7 @@ public static class Program
         var verdict = HostKeyVerdict.UnknownHost;
         var trusted = false;
         var pinned = a.Option("--host-key");
-        using var ssh = new SshClient(TargetSession.ConnectionInfoFor(target, algorithms.Count > 0 ? algorithms : null));
+        using var ssh = new SshClient(TargetSession.ConnectionInfoFor(target, algorithms.Count > 0 ? algorithms : null, log));
         ssh.HostKeyReceived += (_, e) =>
         {
             offered = e.HostKey;
@@ -359,7 +359,7 @@ public static class Program
         }
         catch (Exception e) when (e is SshException or System.Net.Sockets.SocketException)
         {
-            throw new ToolException($"cannot connect to {target.User}@{target.Host}:{target.Port}: {e.Message}");
+            throw new ToolException($"cannot connect to {target.User}@{target.Host}:{target.Port}: {e.Message}{TargetSession.LoginHint(target, e)}");
         }
         Console.WriteLine($"host key {KnownHosts.KeyTypeOf(offered!)} {KnownHosts.Fingerprint(offered!)}");
         if (pinned is not null && verdict == HostKeyVerdict.Trusted && pinned != KnownHosts.Fingerprint(offered!))
@@ -518,9 +518,10 @@ public static class Program
                            [-v] FILE[|PATH]... [-- ARGS (Mono and native)]
           qclr-run deploy  [@rsp] (the run options but --debug*, --stop-on-stdin) [--deploy-dir /abs/folder]: uploads
                            and writes run.sh, doesn't run
-          qclr-run target  add NAME --host HOST --identity KEY [--port 22] [--user root] [--known-hosts FILE]
-                               [--arch x86_64|aarch64] [--root /tmp/qclr] [--qconn-port 8000] [--default]
-                               [--host-key SHA256:...]   (replacing NAME keeps its root and qconn port unless given)
+          qclr-run target  add NAME --host HOST [--identity KEY] [--port 22] [--user qnxuser] [--known-hosts FILE]
+                               [--arch x86_64|aarch64] [--root /tmp/qclr, /tmp/qclr-USER unless root] [--qconn-port 8000]
+                               [--default] [--host-key SHA256:...]   (replacing NAME keeps its root, for the same user,
+                               and qconn port unless given)
           qclr-run target  list | remove NAME | default NAME | resolve [NAME]
           qclr-run unlock  TARGET
           qclr-run clean   TARGET --apps|--runtimes|--all
@@ -543,6 +544,11 @@ public static class Program
         QCLR_TARGETS_FILE, else the nearest qclr.targets.json in the current folder or above it, else the per-user file.
         Every target command reads and changes that file. A qclr.targets.json can't name a known_hosts file (QCLR1055).
         --interpreter and --mono-runtime may contain {arch}.
+
+        A target logs in with its identity file (an SSH private key). Without one it uses a password: QCLR_SSH_PASSWORD,
+        (only for the target QCLR_SSH_PASSWORD_FOR names as user@host:port, if it is set), else, for qnxuser (the default
+        user) or root, QNX's default password (the user name), with a warning. The host key is checked
+        against known_hosts first either way.
 
         --runtime native runs a Tier 0 program (task 0017): a static QNX executable per architecture, given as
         --executable ARCH|FILE; the target architecture's goes into the app folder as NAME and runs with no runtime

@@ -22,6 +22,9 @@ public sealed record Target(string Name, string Host, int Port, string User, str
     public string KnownHostsFile => TargetStore.ExpandHome(KnownHosts ?? "~/.ssh/known_hosts");
 
     public string IdentityFile => TargetStore.ExpandHome(Identity);
+
+    /// <summary>No identity file: the target logs in with a password (<see cref="TargetSession.LoginFor(Target, string?)"/>).</summary>
+    public bool UsesPassword => string.IsNullOrWhiteSpace(Identity);
     #endregion
 
     #region Methods
@@ -35,12 +38,17 @@ public sealed record Target(string Name, string Host, int Port, string User, str
         RemoteShell.Name(User, $"target '{Name}': user");
         if (!Architectures.Contains(Arch)) throw new ToolException($"target '{Name}': architecture '{Arch}' is not one of {string.Join(", ", Architectures)}");
         RemoteShell.AbsolutePath(Root, $"target '{Name}': root");
-        return string.IsNullOrWhiteSpace(Identity) ? throw new ToolException($"target '{Name}' has no identity file") : this;
+        return this;
     }
     #endregion
 
     #region Fields
     public const int DefaultQconnPort = 8000;
+
+    /// <summary>The user of QNX's quick start images, whose password is the same word: a target without one logs in as it.</summary>
+    public const string DefaultUser = "qnxuser";
+
+    public const string RootUser = "root";
     #endregion
 }
 
@@ -138,7 +146,8 @@ public sealed class TargetStore
         node["host"] = target.Host;
         node["port"] = target.Port;
         node["user"] = target.User;
-        node["identity"] = target.Identity;
+        if (target.UsesPassword) node.Remove("identity");
+        else node["identity"] = target.Identity;
         node["knownHosts"] = target.KnownHosts;
         node["arch"] = target.Arch;
         node["root"] = target.Root;
@@ -207,11 +216,11 @@ public sealed class TargetStore
         try
         {
             if (IsProjectFile && node is JsonObject k && k["knownHosts"] is not null) throw KnownHostsRefused((string?)k["name"] ?? "");
-            return node is JsonObject o
-                ? new((string?)o["name"] ?? "", (string?)o["host"] ?? "", (int?)o["port"] ?? 22, (string?)o["user"] ?? "root",
-                      (string?)o["identity"] ?? "", (string?)o["knownHosts"], (string?)o["arch"] ?? "x86_64",
-                      (string?)o["root"] ?? DefaultRoot, (bool?)o["default"] ?? false, (int?)o["qconnPort"] ?? Target.DefaultQconnPort)
-                : throw new ToolException($"{Path}: a target is not an object");
+            if (node is not JsonObject o) throw new ToolException($"{Path}: a target is not an object");
+            var user = (string?)o["user"] ?? Target.DefaultUser;
+            return new((string?)o["name"] ?? "", (string?)o["host"] ?? "", (int?)o["port"] ?? 22, user,
+                       (string?)o["identity"] ?? "", (string?)o["knownHosts"], (string?)o["arch"] ?? "x86_64",
+                       (string?)o["root"] ?? DefaultRootFor(user), (bool?)o["default"] ?? false, (int?)o["qconnPort"] ?? Target.DefaultQconnPort);
         }
         catch (Exception e) when (e is InvalidOperationException or FormatException)
         {
@@ -219,11 +228,27 @@ public sealed class TargetStore
         }
     }
 
+    /// <summary>
+    /// A target's root when none is given: <see cref="DefaultRoot"/> for root, <c>/tmp/qclr-&lt;user&gt;</c> for anyone
+    /// else, as the tool's folder is private (0700) to the user who made it.
+    /// </summary>
+    public static string DefaultRootFor(string user) => user == Target.RootUser ? DefaultRoot : $"{DefaultRoot}-{user}";
+
+    /// <summary>
+    /// The root of a target added without one, replacing <paramref name="old"/> (null for a new target) as
+    /// <paramref name="user"/>: the old root while the user is the same (as the qconn port), else
+    /// <see cref="DefaultRootFor"/>. Another user's folder can't be entered (0700), and nor can root's shared
+    /// <see cref="DefaultRoot"/>, which earlier versions gave every user.
+    /// </summary>
+    public static string RootForReplacement(Target? old, string user) =>
+        old is not null && old.User == user && !(user != Target.RootUser && old.Root == DefaultRoot) ? old.Root : DefaultRootFor(user);
+
     private ToolException KnownHostsRefused(string name) =>
         new($"{Path}: target '{name}' names a known_hosts file, which a project's targets file can't: remove \"knownHosts\" (~/.ssh/known_hosts is used), or keep the target in {UserPath}", "QCLR1055");
     #endregion
 
     #region Fields
+    /// <summary>root's default root (<see cref="DefaultRootFor"/>).</summary>
     public const string DefaultRoot = "/tmp/qclr";
 
     /// <summary>A project's targets file, found in the project's folder or above it.</summary>
