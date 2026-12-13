@@ -117,7 +117,16 @@ const provider = {
     // F5: a launch without a project gets the workspace's, or one the user picks
     async resolveDebugConfiguration(folder, config) {
         if (!config.type && !config.request && !config.name) {
-            // no launch.json (Ctrl+F5's noDebug is kept)
+            // no launch.json: VS Code picked this debugger for a C# file. Only a folder with a QClr.Sdk project is ours;
+            // anything else gets VS Code's debugger list instead of a run on QNX
+            if (!folder || (await scan(folder, false)).qclr.length === 0) {
+                const pick = await vscode.window.showInformationMessage(
+                    `QCLR: ${folder ? folder.name : 'this workspace'} has no QClr.Sdk project, so it isn't debugged on QNX.`,
+                    'Choose Debugger');
+                if (pick) await vscode.commands.executeCommand('workbench.action.debug.selectandstart');
+                return undefined;
+            }
+            // Ctrl+F5's noDebug is kept
             config = { ...config, type: TYPE, request: 'launch', name: 'QCLR: debug on QNX' };
         }
         if (config.request !== 'launch' || config.project) return config;

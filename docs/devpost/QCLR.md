@@ -72,9 +72,12 @@ MSBuild automatically downloads all the required packages and tools without any 
 
 
 #### .NET Debugging
-.NET code for all QCLR tiers can be debugged by the QCLR Visual Studio and Visual Studio Code extensions. Each tier uses a different library:
+.NET code for all QCLR tiers can be debugged by the QCLR [Visual Studio Code extension](https://marketplace.visualstudio.com/items?itemName=AllisterBeharry.qclr-toolkit). 
+![](https://imgur.com/mkyidqU.png)
+Each tier uses a different library:
+* Tier 0 debugging on Visual Studio Code relies on the QNX Toolkit's own CDT and GDB remote native code debugging tools to debug C# code compiled to native code
+* Tier 1 relies on a DAP adapter connecting to the nanoCLR runtime
 
-Tier 0 debugging on Visual Studio Code relies on the QNX Toolkit's own CDT and GDB remote native code debugging tools to debug C# code compiled to native code
-Tier 0 debugging on Visual Studio uses the  [Visual Studio MI Debug Engine](https://github.com/microsoft/MIEngine) to debug Tier 0 native code remotely us
+* Tier 2 relies on a DAP adapter
 
 

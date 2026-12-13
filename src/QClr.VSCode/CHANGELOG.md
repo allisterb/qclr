@@ -6,6 +6,8 @@
   C# extension's desktop `launch.json` ("required assets to build and debug") can't take over. The new `qclr.handleF5`
   setting turns it off; other folders of a multi-root workspace keep VS Code's F5.
 - The extension now activates in any workspace with a `.csproj`, to find out whether it holds a `QClr.Sdk` project.
+- Fixed: F5 without a `launch.json` in a folder with no `QClr.Sdk` project no longer runs a project on QNX; it offers
+  VS Code's debugger list instead.
 - The README shows the per-project `.vscode/settings.json` that turns the C# extension's assets offer off.
 
 ## 0.2.0 (preview)
