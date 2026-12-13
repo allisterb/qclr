@@ -2,7 +2,7 @@
   "name": "qclr-toolkit",
   "displayName": "QCLR Toolkit",
   "description": "Build, run and debug C# programs on QNX targets with QCLR",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "preview": true,
   "publisher": "AllisterBeharry",
   "license": "MIT",
@@ -49,7 +49,8 @@
     "onDebugResolve:qclr",
     "onDebugInitialConfigurations",
     "onDebugDynamicConfigurations:qclr",
-    "onCommand:workbench.action.tasks.runTask"
+    "onCommand:workbench.action.tasks.runTask",
+    "workspaceContains:**/*.csproj"
   ],
   "contributes": {
     "languages": [
@@ -74,6 +75,17 @@
         "url": "./schemas/qclr-targets.schema.json"
       }
     ],
+    "configuration": {
+      "title": "QCLR",
+      "properties": {
+        "qclr.handleF5": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "In a workspace with a `QClr.Sdk` project, F5 and Ctrl+F5 run **QCLR: Debug on QNX** (the folder's `qclr` launch configurations, or its project) instead of VS Code's selected launch configuration. A workspace-wide switch: turn it off to use VS Code's own Start Debugging.",
+          "scope": "window"
+        }
+      }
+    },
     "commands": [
       {
         "command": "qclr.debugOnQnx",
@@ -99,6 +111,25 @@
         "command": "qclr.forgetTier0Target",
         "title": "Forget the Tier 0 Debug Target",
         "category": "QCLR"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "qclr.debugOnQnx",
+        "key": "f5",
+        "when": "qclr.hasProject && config.qclr.handleF5 && !inDebugMode",
+        "args": {
+          "keybinding": true
+        }
+      },
+      {
+        "command": "qclr.debugOnQnx",
+        "key": "ctrl+f5",
+        "when": "qclr.hasProject && config.qclr.handleF5 && debugState != 'initializing'",
+        "args": {
+          "keybinding": true,
+          "noDebug": true
+        }
       }
     ],
     "taskDefinitions": [

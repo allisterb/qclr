@@ -25,11 +25,11 @@ const MAX_PROJECTS = 2000;
 // a project that uses QClr.Sdk: <Project Sdk="QClr.Sdk[/version]"> or <Sdk Name="QClr.Sdk" .../>
 const USES_SDK = /\bSdk\s*=\s*"QClr\.Sdk[/"]|<Sdk\s+Name\s*=\s*"QClr\.Sdk"/;
 
-/** The workspace folder's (or every folder's) .csproj files that use QClr.Sdk; all of them if none does. */
-async function projects(folder) {
+/** The workspace folder's (or every folder's) .csproj files, and those of them that use QClr.Sdk. */
+async function scan(folder, warn = true) {
     const pattern = folder ? new vscode.RelativePattern(folder, '**/*.csproj') : '**/*.csproj';
     const found = await vscode.workspace.findFiles(pattern, EXCLUDE, MAX_PROJECTS);
-    if (found.length === MAX_PROJECTS) {
+    if (warn && found.length === MAX_PROJECTS) {
         void vscode.window.showWarningMessage(`QCLR: more than ${MAX_PROJECTS} projects in the workspace; set "project" in launch.json if yours isn't offered.`);
     }
     const all = found.map(u => u.fsPath).sort();
@@ -42,7 +42,37 @@ async function projects(folder) {
             // unreadable: not offered
         }
     }
+    return { all, qclr };
+}
+
+/** The workspace folder's (or every folder's) .csproj files that use QClr.Sdk; all of them if none does. */
+async function projects(folder) {
+    const { all, qclr } = await scan(folder);
     return qclr.length > 0 ? qclr : all;
+}
+
+// F5 and Ctrl+F5 run "QCLR: Debug on QNX" (package.json's keybindings) while this context key is true: some open folder
+// has a QClr.Sdk project, so a C# extension launch.json (its "required assets") can't send a QCLR app to the desktop
+const HAS_PROJECT = 'qclr.hasProject';
+let refreshTimer;
+let refreshRun = 0;
+let qclrFolders = new Set();  // the workspace folders (uri strings) with a QClr.Sdk project, as of the last refresh
+
+async function refreshHasProject() {
+    const run = ++refreshRun;
+    const found = new Set();
+    for (const f of vscode.workspace.workspaceFolders ?? []) {
+        if ((await scan(f, false)).qclr.length > 0) found.add(f.uri.toString());
+    }
+    if (run !== refreshRun) return;  // a newer refresh started meanwhile: it decides
+    qclrFolders = found;
+    await vscode.commands.executeCommand('setContext', HAS_PROJECT, found.size > 0);
+}
+
+/** Recomputes the context key once project files settle (a restore or a git checkout touches many at once). */
+function scheduleRefresh() {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => void refreshHasProject(), 1000);
 }
 
 // a program, not a library: what F5 can run (an SDK project without OutputType is a library)
@@ -719,9 +749,20 @@ function activate(context) {
         output,
         // F5 without VS Code's debugger picker (which lists the C# extension's debugger first): the folder's qclr launch
         // configurations if it has any, else one the provider above fills in (or hands to the QNX Toolkit for netrt1.0)
-        vscode.commands.registerCommand('qclr.debugOnQnx', async () => {
+        // args from F5 and Ctrl+F5 ({ keybinding: true, noDebug }): a folder without a QClr.Sdk project (another folder of
+        // a multi-root workspace) gets VS Code's own Start Debugging or Run Without Debugging instead
+        vscode.commands.registerCommand('qclr.debugOnQnx', async args => {
+            const noDebug = args?.noDebug === true;
             const editor = vscode.window.activeTextEditor;
-            const folder = (editor && vscode.workspace.getWorkspaceFolder(editor.document.uri)) ?? vscode.workspace.workspaceFolders?.[0];
+            const editorFolder = editor && vscode.workspace.getWorkspaceFolder(editor.document.uri);
+            // no editor in a workspace folder: the first folder with a QClr.Sdk project
+            const folder = editorFolder
+                ?? vscode.workspace.workspaceFolders?.find(f => qclrFolders.has(f.uri.toString()))
+                ?? vscode.workspace.workspaceFolders?.[0];
+            if (args?.keybinding === true && (!folder || !qclrFolders.has(folder.uri.toString()))) {
+                await vscode.commands.executeCommand(noDebug ? 'workbench.action.debug.run' : 'workbench.action.debug.start');
+                return;
+            }
             // the folder's own launch.json only: startDebugging(folder, name) finds no user or .code-workspace one
             const launches = ((folder && vscode.workspace.getConfiguration('launch', folder.uri).inspect('configurations')?.workspaceFolderValue) ?? [])
                 .filter(c => c && c.type === TYPE && c.request === 'launch' && typeof c.name === 'string');
@@ -729,7 +770,7 @@ function activate(context) {
                 ? (await vscode.window.showQuickPick(launches.map(c => c.name), { placeHolder: 'QCLR: debug which launch configuration?' }))
                 : launches[0]?.name;
             if (launches.length > 1 && !name) return;
-            await vscode.debug.startDebugging(folder, name ?? { type: TYPE, request: 'launch', name: 'QCLR: debug on QNX' });
+            await vscode.debug.startDebugging(folder, name ?? { type: TYPE, request: 'launch', name: 'QCLR: debug on QNX' }, { noDebug });
         }),
         vscode.commands.registerCommand('qclr.addTarget', () => addTarget()),
         vscode.commands.registerCommand('qclr.setDefaultTarget', setDefaultTarget),
@@ -742,10 +783,21 @@ function activate(context) {
                 ? 'QCLR: the next Tier 0 debug session asks for its target again.' : 'QCLR: no Tier 0 debug target was saved.');
         }),
         vscode.debug.registerDebugConfigurationProvider(TYPE, provider, vscode.DebugConfigurationProviderTriggerKind.Initial),
+        // the F5 context key: now, and whenever a project file or the workspace's folders change
+        (() => {
+            const watcher = vscode.workspace.createFileSystemWatcher('**/*.csproj');
+            watcher.onDidCreate(scheduleRefresh);
+            watcher.onDidChange(scheduleRefresh);
+            watcher.onDidDelete(scheduleRefresh);
+            return watcher;
+        })(),
+        vscode.workspace.onDidChangeWorkspaceFolders(scheduleRefresh),
+        { dispose: () => clearTimeout(refreshTimer) },
         // Run and Debug's list: one entry per project found (none when there are none)
         vscode.debug.registerDebugConfigurationProvider(TYPE, {
             provideDebugConfigurations: async folder => (await programs(folder)).map(p => launch(folder, p))
         }, vscode.DebugConfigurationProviderTriggerKind.Dynamic));
+    void refreshHasProject();
 }
 
 function deactivate() { }

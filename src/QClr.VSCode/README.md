@@ -20,7 +20,7 @@ Run them from the command palette (Ctrl+Shift+P):
 
 | Command | What it does |
 |---|---|
-| **QCLR: Debug on QNX** | Builds, deploys and debugs: the folder's `qclr` launch configuration, or the program it finds ([step 4](#4-choose-start-debugging-from-the-run-menu-or-press-f5)) |
+| **QCLR: Debug on QNX** | Builds, deploys and debugs: the folder's `qclr` launch configuration, or the program it finds ([step 4](#4-press-f5)) |
 | **QCLR: Add Target** | Adds a QNX target, or replaces the one with the same name, after checking its SSH host key ([step 3](#3-add-your-target)) |
 | **QCLR: Set Default Target** | Lists the targets in the file in use and makes the one you pick the default |
 | **QCLR: Edit Targets File** | Opens the targets file in use, or creates one from a commented template ([step 3](#3-add-your-target)) |
@@ -47,6 +47,16 @@ A QCLR project is an ordinary SDK-style `.csproj` that uses the `QClr.Sdk` packa
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
 </Project>
+```
+
+For a `net10.0` (Mono) project, Microsoft's C# extension offers to add "required assets to build and debug": a
+`launch.json` for running .NET on your own machine, not on QNX. A `.vscode/settings.json` in the project's folder turns
+that offer off for this project only:
+
+```json
+{
+  "csharp.suppressBuildAssetsNotification": true
+}
 ```
 
 Use `netnano1.0` for nanoCLR (Tier 1), or `netrt1.0` for Tier 0. Restoring a program downloads its QNX runtime from
@@ -101,13 +111,15 @@ dotnet exec "<global-packages>/qclr.sdk/0.2.0-preview/Sdk/tools/QClr.Run/qclr-ru
 There, an unknown host key stops the command with its fingerprint: check it, then run the command again with
 `--host-key SHA256:…` added. `target list` and `target default NAME` manage the list.
 
-### 4. Choose Start Debugging from the Run menu or Press F5
+### 4. Press F5
 
-Note: If Microsoft's C# extension asks to add "required assets to build and debug", answer **Not Now** (or **Don't
-Ask Again**): these are for running .NET on your own machine, not on QNX, and F5 would use them instead.
-
-Open the project's folder and run **"QCLR: Debug on QNX"** from the command palette (or press F5 and choose "QCLR (C#
-on QNX)" when VS Code asks which debugger: Microsoft's C# extension offers its own first). The command runs the folder's
+In a folder with a `QClr.Sdk` project, F5 runs **"QCLR: Debug on QNX"** and Ctrl+F5 runs it without the debugger,
+whatever launch configuration VS Code has selected, so a desktop `launch.json` from the C# extension can't send a QCLR
+app to your own machine. The `qclr.handleF5` setting turns this off. In another folder of a multi-root workspace, F5
+keeps VS Code's own behaviour (the active editor's folder decides). Run > Start Debugging and the Run and Debug view's
+button still use the selected launch configuration. With the terminal focused, F5 reaches the shell unless
+`qclr.debugOnQnx` is in `terminal.integrated.commandsToSkipShell`. The command (also in the command palette) runs the
+folder's
 `qclr` launch configuration, asking which when there are several. With none, the extension finds the workspace's
 program (a `QClr.Sdk` project with `<OutputType>Exe</OutputType>`), or asks which one when there are several. Run and
 Debug's list also offers one "QCLR: debug <project> on QNX" entry per project.
