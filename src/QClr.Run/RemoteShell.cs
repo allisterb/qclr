@@ -42,12 +42,15 @@ public static partial class RemoteShell
     public static string RelativePath(string s, string what) =>
         IsRelativePath(s) ? s : throw new ToolException($"{what} '{s}' must be a relative path of {NameCharacters} names");
 
-    /// <summary>Parses and checks a <c>NAME=value</c> environment assignment.</summary>
+    /// <summary>
+    /// Parses and checks a <c>NAME=value</c> environment assignment. Names are POSIX's portable set, either case
+    /// (.NET reads mixed-case ones such as <c>DOTNET_DiagnosticPorts</c>); they go into the remote command unquoted.
+    /// </summary>
     public static KeyValuePair<string, string> EnvironmentVariable(string assignment)
     {
         var eq = assignment.IndexOf('=');
         var (name, value) = eq < 0 ? (assignment, "") : (assignment[..eq], assignment[(eq + 1)..]);
-        return !EnvNamePattern().IsMatch(name) ? throw new ToolException($"environment variable name '{name}' must be [A-Z_][A-Z0-9_]*", "QCLR1043")
+        return !EnvNamePattern().IsMatch(name) ? throw new ToolException($"environment variable name '{name}' must be {EnvName}", "QCLR1043")
              : eq < 0 ? throw new ToolException($"environment variable '{name}' has no '=value'", "QCLR1043")
              : value.IndexOfAny(['\0', '\n', '\r']) >= 0 ? throw new ToolException($"the value of environment variable '{name}' contains NUL or a newline", "QCLR1043")
              : new(name, value);
@@ -61,12 +64,15 @@ public static partial class RemoteShell
     [GeneratedRegex("^" + NameCharacters + @"+\z")]
     private static partial Regex NamePattern();
 
-    [GeneratedRegex(@"^[A-Z_][A-Z0-9_]*\z")]
+    [GeneratedRegex("^" + EnvName + @"\z")]
     private static partial Regex EnvNamePattern();
     #endregion
 
     #region Fields
     /// <summary>The characters a remote file or folder name may use, as messages state them.</summary>
     public const string NameCharacters = "[A-Za-z0-9._+-]";
+
+    /// <summary>An environment variable name, as messages state it: POSIX's portable set, either case.</summary>
+    public const string EnvName = "[A-Za-z_][A-Za-z0-9_]*";
     #endregion
 }

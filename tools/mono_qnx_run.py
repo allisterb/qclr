@@ -31,7 +31,7 @@ import qnx_procs  # noqa: E402  (stops only this tool's own processes on the tar
 # The QEMU guest's /tmp is a 61 MB partition (/data), barely enough for all the class libraries: use --exclude to
 # leave out assemblies a test does not need. /dev/shmem cannot hold directories.
 REMOTE = "/tmp/qclr-mono"
-ENV = re.compile(r"[A-Z][A-Z0-9_]*=[A-Za-z0-9_.,:/=-]*")
+ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.,:/=-]*")  # mixed case too: DOTNET_DiagnosticPorts
 OPENSSL_LIBS = ("libcrypto.so.3", "libssl.so.3")  # copied from the SDP by mono_qnx_build.py --component native
 # The class libraries that P/Invoke libSystem.IO.Compression.Native (zlib-ng and Brotli).
 COMPRESSION_USERS = ("System.IO.Compression.dll", "System.IO.Compression.Brotli.dll", "System.Net.WebSockets.dll")

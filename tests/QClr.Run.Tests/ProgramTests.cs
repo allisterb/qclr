@@ -151,7 +151,7 @@ public sealed class ProgramTests : IDisposable
 
     [Theory]
     [InlineData("A=x\ny")]
-    [InlineData("lower=x")]
+    [InlineData("1abc=x")]
     [InlineData("NOVALUE")]
     public async Task Run_BadEnvironmentValue_IsQclr1043(string assignment)
     {

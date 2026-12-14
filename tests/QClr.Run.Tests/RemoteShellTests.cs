@@ -195,13 +195,18 @@ public sealed class RemoteShellTests
     [InlineData("_X=", "_X", "")]
     [InlineData("A1=b=c", "A1", "b=c")]
     [InlineData("MSG=it's \"q\" $x `y` \\z a;b ü", "MSG", "it's \"q\" $x `y` \\z a;b ü")]
+    [InlineData("DOTNET_DiagnosticPorts=127.0.0.1:47011,connect", "DOTNET_DiagnosticPorts", "127.0.0.1:47011,connect")]
+    [InlineData("lower=x", "lower", "x")]
+    [InlineData("_a1=", "_a1", "")]
     public void EnvironmentVariable_SplitsAtFirstEquals(string assignment, string name, string value) =>
         Assert.Equal(new KeyValuePair<string, string>(name, value), RemoteShell.EnvironmentVariable(assignment));
 
     [Theory]
-    [InlineData("lower=x")]
     [InlineData("1ABC=x")]
+    [InlineData("1abc=x")]
     [InlineData("A-B=x")]
+    [InlineData("a.b=x")]
+    [InlineData("a;b=x")]
     [InlineData("A B=x")]
     [InlineData("=x")]
     [InlineData("A$=x")]
