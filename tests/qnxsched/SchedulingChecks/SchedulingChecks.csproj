@@ -1,0 +1,15 @@
+<Project Sdk="QClr.Sdk/0.2.1-preview">
+  <!-- On-target checks for QClr.Qnx's Scheduling on Mono (task 0031), run by tools/qclr_sched_test.py: a Mono program
+       (net10.0) using QClr.Qnx from this checkout. Runs as root (priorities above 63 need PROCMGR_AID_PRIORITY). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\QClr.Qnx.Mono\QClr.Qnx.Mono.csproj" />
+  </ItemGroup>
+</Project>

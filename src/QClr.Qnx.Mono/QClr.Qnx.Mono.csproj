@@ -29,6 +29,12 @@
     <Compile Include="NativeIpc.cs" />
     <Compile Include="NativeDevices.cs" />
     <Compile Include="NativeDiagnostics.cs" />
+    <!-- Mono only (task 0031): nanoCLR's threads are its own, so scheduling isn't in the shared sources -->
+    <Compile Include="Scheduling.cs" />
+    <Compile Include="NativeScheduling.cs" />
+    <!-- NativeScheduling.Sporadic for its on-target checks; not in the packed assembly (tools/qclr_lib_pack.py builds
+         with ContinuousIntegrationBuild, the checks never do) -->
+    <InternalsVisibleTo Include="SchedulingChecks" Condition="'$(ContinuousIntegrationBuild)' != 'true'" />
   </ItemGroup>
 
   <!-- task 0025: every unsafe site, import and Unsafe/MemoryMarshal call needs a // SAFETY: comment (QCLR2011, an

@@ -87,6 +87,10 @@ namespace QClr.Rt.Qnx
         [DllImport("libc", EntryPoint = "sigprocmask")]
         public static extern int SignalMask(int how, ulong* set, ulong* previous);
 
+        /// <summary>sigpending(): the signals blocked and waiting, signal n at bit n - 1. 0 or -1.</summary>
+        [DllImport("libc", EntryPoint = "sigpending")]
+        public static extern int SignalPending(ulong* set);
+
         /// <summary>errno, valid right after the failing call (nothing in between touches it: no runtime, no GC).</summary>
         [DllImport("libc", EntryPoint = "qclr_rt_errno")]
         public static extern int Errno();
@@ -161,6 +165,8 @@ namespace QClr.Rt.Qnx
         public const int SigSetMask = 2;
         public const int SIGHUP = 1;
         public const int SIGINT = 2;
+        public const int SIGQUIT = 3;
+        public const int SIGPIPE = 13;
         public const int SIGTERM = 15;
 
         public const int ENOENT = 2;
@@ -168,6 +174,7 @@ namespace QClr.Rt.Qnx
         public const int EBUSY = 16;
         public const int ENODEV = 19;
         public const int EINVAL = 22;
+        public const int EPIPE = 32;
         public const int ETIMEDOUT = 260;
 
         #endregion

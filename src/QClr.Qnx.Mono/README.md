@@ -8,9 +8,13 @@ QNX for C# programs on [QCLR](https://github.com/allisterb/qclr)'s Mono runtime 
 - **Devices:** `I2cDevice` (QNX's I2C resource manager, `/dev/i2cN`) and `GpioPin` (Raspberry Pi GPIO).
 - **Diagnostics:** `RealTimeDiagnostics` (each thread's state, priorities, scheduling policy, CPU and CPU time),
   `IpcDiagnostics` (the receive bridge's counters and clock) and `QnxException` (the failed call and its errno).
+- **Scheduling (Mono only):** `Scheduling` sets the calling thread's policy and priority (`Set(SchedulingPolicy.Fifo,
+  20)`, round robin, or `SetSporadic` with a budget and period) and pins it to CPUs (`Pin`). .NET's `Thread.Priority`
+  only moves a thread a little around the process's priority. Native threads created afterwards inherit the setting;
+  a managed `Thread` inherits the policy but not the priority, so call it there too.
 
-QCLR's nanoCLR runtime (`netnano1.0`) has the same API, built from the QCLR repository's `src/QClr.Qnx`; this package
-is the Mono build only.
+QCLR's nanoCLR runtime (`netnano1.0`) has the same API apart from `Scheduling`, built from the QCLR repository's
+`src/QClr.Qnx`; this package is the Mono build only.
 
 ```csharp
 using QClr.Qnx;

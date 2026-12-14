@@ -9,7 +9,8 @@ ILCompiler, qcc), copies the executables to /tmp/qclr-tier0 on that architecture
 the known_hosts file) and runs every case, one at a time. A run case passes when the process exits with the expected
 code; a fail-fast case must also print "qclr: fail-fast <reason>:" on stderr, and a success case must print every
 expected "[T0] check name=..." line with pass=1 (Loop's case also its "[T0LOOP]" line: every requested sample, none
-missed, median lateness under 500 us; its numbers go in the PASS line). A link case passes when the link fails naming the symbol. --arch
+missed, median lateness under 500 us; its numbers go in the PASS line). A link case passes when the link fails naming the symbol. A signal case passes when the process ends by that
+signal (exit status 128 + n) after printing "[T0] restoring", with no failed check line before it. --arch
 (repeatable) limits the architectures, default both. An architecture without a host is built only: its run cases are
 reported SKIP and fail the run unless --build-only is given. Prints one line per case and a summary; exit 0 only if
 every case passed. /tmp/qclr-tier0 is removed on each target at the start and the end; a core file a case's program
@@ -41,13 +42,16 @@ QNX_ERRORS_CHECKS = ("set_priority_300", "set_priority_300_unchanged", "pin_empt
                      "timer_tolerance_after_negative", "timer_tolerance_restore", "timer_tolerance_again","name_open_128", "name_open_127_missing",
                      "pulse_send_bad_connection", "pulse_send_bad_code", "name_open_control_char",
                      "disconnect_bad_connection", "sleep_until_negative", "sleep_until_past", "overrun_missed", "overrun_wait_returns", "overrun_next_on_schedule")
+SIGNALS_CHECKS = ("hold", "hold_again_busy", "nothing_pending", "held_sigterm", "held_sigint", "held_sighup",
+                  "held_sigquit", "pipe", "sigpipe_write_fails")
 LOOP_SAMPLES = 2000
 # Bound on the 1 kHz loop's median wake-up lateness. With the sub-tick timer tolerance it is ~133 us on the QEMU guest
 # and ~3 us on the Pi 4; without it a wake-up waits for the 1 ms tick (~977 us), so this catches lost high resolution.
 LOOP_MEDIAN_US = 500
 
 # (case name, program, arguments, expectation). Expectations: ("exit", code, checks) for a success run, ("fail", reason)
-# for a fail-fast (QClr.Rt.Runtime.Reason* or a program's own code), ("link", symbol) for a link-time rejection.
+# for a fail-fast (QClr.Rt.Runtime.Reason* or a program's own code), ("link", symbol) for a link-time rejection,
+# ("signal", n) for a run ended by signal n (exit status 128 + n) after a "[T0] restoring" line.
 # ("exit", code, checks, samples) also requires Loop's "[T0LOOP]" line: that many samples, none missed, median under
 # LOOP_MEDIAN_US.
 CASES = [
@@ -70,6 +74,8 @@ CASES = [
     ("qnx-errors-zeroperiod", "QnxErrors", ["zeroperiod"], ("fail", 68)),
     ("qnx-errors-defaulttimer", "QnxErrors", ["defaulttimer"], ("fail", 70)),
     ("qnx-errors-nohrtimer", "QnxErrors", ["nohrtimer"], ("fail", 76)),
+    ("signals", "Signals", [], ("exit", 42, SIGNALS_CHECKS)),
+    ("signals-restore", "Signals", ["restore"], ("signal", 15)),
 ]
 
 SIGNALS = {1: "SIGHUP", 4: "SIGILL", 5: "SIGTRAP", 6: "SIGABRT", 7: "SIGEMT", 8: "SIGFPE", 9: "SIGKILL", 10: "SIGBUS",
@@ -141,6 +147,11 @@ def judge(expect, output):
         problems += [] if loop[0] else [loop[1]]
         return (not problems), "; ".join(problems) or f"exit {code}, {len(checks)} checks pass" + \
             (f", {loop[1]}" if loop[1] else "")
+    if expect[0] == "signal":
+        # any "[T0] check" line before it must pass too (Signals' restore_hold and restore_pending)
+        ok = (code == 128 + expect[1] and "[T0] restoring" in output and "not reached" not in output
+              and " pass=0 " not in output)
+        return ok, f"exit {describe(code)}" + ("" if ok else f"; expected {describe(128 + expect[1])} after \"[T0] restoring\"")
     reason = expect[1]
     line = re.search(r"^qclr: fail-fast (\d+): (.*)$", output, re.M)
     if code == reason and line and int(line[1]) == reason:
