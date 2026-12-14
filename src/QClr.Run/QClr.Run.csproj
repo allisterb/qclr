@@ -21,4 +21,9 @@
   <ItemGroup>
     <PackageReference Include="SSH.NET" Version="2026.0.1" />
   </ItemGroup>
+
+  <!-- NetTrace's limits are reached with small files through an internal overload (task 0027) -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="QClr.Run.Tests" />
+  </ItemGroup>
 </Project>

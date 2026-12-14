@@ -237,6 +237,59 @@ public sealed class RunnerTests
         Assert.Equal(Runner.MonoExec(MonoApp, MonoRt, "App", [], ["a"]), Runner.Exec(MonoRequest(arguments: ["a"]), MonoApp, MonoRt));
     }
 
+    // --gc-trace (task 0027 phase 1): the run's command gets GcTrace.MonoEnvironment after the user's variables; run.sh never does
+
+    private const string Shmem = "/dev/shmem/qclr-gc-0123456789abcdef0123456789abcdef.nettrace";
+
+    [Fact]
+    public void Command_MonoWithGcTraceEnvironment_GoldenString_AfterTheUsersVariables()
+    {
+        var request = MonoRequest([new("MSG", "a b")], ["x"]) with { GcTrace = "C:/out/gc.json" };
+
+        var command = Runner.Command(request with { Environment = [.. request.Environment, .. GcTrace.MonoEnvironment(Shmem)] }, MonoApp, MonoRt);
+
+        Assert.Equal(
+            $"cd '{MonoApp}' && echo QCLRPID=$$ && exec env MONO_PATH='{MonoApp}:{MonoRt}/lib' LD_LIBRARY_PATH='{MonoRt}/lib' " +
+            $"DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1' DOTNET_SYSTEM_TIMEZONE_INVARIANT='1' MSG='a b' " +
+            $"DOTNET_EnableEventPipe='1' DOTNET_EventPipeOutputPath='{Shmem}' DOTNET_EventPipeOutputStreaming='1' " +
+            "DOTNET_EventPipeConfig='Microsoft-DotNETRuntimeMonoProfiler:0x1:5' DOTNET_EventPipeRundown='0' DOTNET_EventPipeEnableStackwalk='0' " +
+            $"MONO_DIAGNOSTICS='--diagnostic-mono-profiler=enable' '{MonoRt}/mono-sgen' '{MonoApp}/App.dll' 'x'",
+            command);
+    }
+
+    [Fact]
+    public void Command_GcTraceField_DoesNotChangeTheCommandByItself() =>
+        Assert.Equal(Runner.Command(MonoRequest(), MonoApp, MonoRt), Runner.Command(MonoRequest() with { GcTrace = "C:/out/gc.json" }, MonoApp, MonoRt));
+
+    [Fact]
+    public void StartScript_MonoWithGcTrace_HasNoTracingVariables()
+    {
+        var script = Runner.StartScript(MonoRequest() with { GcTrace = "C:/out/gc.json" }, MonoApp, MonoRt);
+
+        Assert.Equal(Runner.StartScript(MonoRequest(), MonoApp, MonoRt), script);
+        Assert.DoesNotContain("EventPipe", script);
+        Assert.DoesNotContain("MONO_DIAGNOSTICS", script);
+    }
+
+    [Fact]
+    public void RunRequest_GcTrace_IsNullByDefault() => Assert.Null(MonoRequest().GcTrace);
+
+    [Fact]
+    public void MonoExec_GcTraceEnvironment_ReachesTheProgramWhenRunBySh()
+    {
+        LocalShell.RequireShell();
+        using var temp = new TempFolder();
+        var app = LocalShell.ShellPath(temp.Path);
+        // a stand-in mono-sgen that prints what the runtime would read
+        temp.File("mono-sgen", "printf '%s|%s|%s|%s' \"$DOTNET_EnableEventPipe\" \"$DOTNET_EventPipeOutputPath\" \"$DOTNET_EventPipeConfig\" \"$MONO_DIAGNOSTICS\"\n");
+        var exec = Runner.MonoExec(app, app, "App", [new("MSG", "x"), .. GcTrace.MonoEnvironment("/dev/shmem/a b.nettrace")], []);
+
+        var (code, output, error) = LocalShell.Run(exec.Replace($"'{app}/mono-sgen'", $"sh '{app}/mono-sgen'"));
+
+        Assert.True(code == 0, error);
+        Assert.Equal("1|/dev/shmem/a b.nettrace|Microsoft-DotNETRuntimeMonoProfiler:0x1:5|--diagnostic-mono-profiler=enable", output);
+    }
+
     // The soft-debugger agent (task 0013): its options go to mono-sgen, between its path and the assembly
 
     private const string Agent = "'--debug' '--debugger-agent=transport=dt_socket,address=127.0.0.1:40123,server=y,suspend=y,timeout=300000'";

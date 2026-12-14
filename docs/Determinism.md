@@ -273,19 +273,35 @@ debugger's watch window, not every frame.
 - **`LatencyHistogram`** (`tests/tier0/Sample/Lib`) turns those values into percentiles and a maximum, in fixed memory.
   It's a test sample today, not a library type.
 
-### Mono: the gap
+### Mono: GC traces
 
-- **No GC pause figures of our own.** There's no `GcPolicy` equivalent, no MMU, and no kernel-trace GC markers (task
-  0016 lists Mono markers as not built).
-- **What exists:**
-  - .NET's `GC.CollectionCount`, which TfliteBench reports as `gc_gen0`;
-  - `tools/mono_gcbench.py`, which measures how late a sleeping thread wakes from outside the program, and reads the
-    stop-the-world log lines of QCLR's Boehm collector glue (Mono's alternative to SGen).
-- **Not verified:** whether .NET's `GC.GetTotalPauseDuration()` returns real values under Mono on QNX.
+Mono has no `GcPolicy` equivalent, no MMU and no kernel-trace GC markers (task 0016 lists Mono markers as not built).
+Since 2026-12-14 it has a **GC trace** instead (task 0027, phase 1):
+- **How to get one:** `dotnet run -p:QClrGcTrace=true` (or `"gcTrace": true` in a VS Code launch configuration, or
+  qclr-run's `--gc-trace FILE.json`).
+- **What happens:** Mono's own EventPipe writes its GC events to a file on the target, in file mode, so no diagnostic
+  port is opened and no tools are needed on the PC. After the run, qclr-run copies the file back and writes every
+  stop-the-world pause, with a summary, as JSON. VS Code shows it in the GC pauses panel.
+- **Where the pauses come from:** Mono reports real collections only through its
+  `Microsoft-DotNETRuntimeMonoProfiler` provider (event 38: a phase and a generation), not .NET's standard GC events.
+  A pause runs from the request to stop the world to the moment threads are released, so it slightly overstates the
+  stop itself.
+- **Measured:** TfliteBench `--alloc 1` (150 frames): 26 pauses, all major collections, in pairs about 1.2 s apart
+  (about 0.55 ms, then about 2.3 ms), 36.6 ms paused in 17.8 s (0.21%). The same run's pre stage p99 − p50 (about 3.4
+  ms) matches a frame that takes both pauses.
 
-**Ways to close it, after the hackathon:**
-- **GC pause markers for Mono.** Mono's profiler API reports GC events. A small native profiler module could write the
-  same 960/961 kernel-trace events nanoCLR writes, so both tiers' pauses show in System Profiler the same way.
+Also available:
+- .NET's `GC.CollectionCount`, which TfliteBench reports as `gc_gen0`;
+- `tools/mono_gcbench.py`, which measures how late a sleeping thread wakes from outside the program, and reads the
+  stop-the-world log lines of QCLR's Boehm collector glue (Mono's alternative to SGen).
+
+Not verified: whether .NET's `GC.GetTotalPauseDuration()` returns real values under Mono on QNX.
+
+**Next, after the hackathon:**
+- **Live GC pauses** (task 0027, phase 2): the same panel fed while the program runs, through qclr-run and Mono's
+  diagnostic port.
+- **GC pause markers for Mono in the kernel trace.** A small native profiler module could write the same 960/961
+  events nanoCLR writes, so both tiers' pauses show in System Profiler the same way.
 - **A lateness measure for Mono and nanoCLR code.** A `PeriodicTimer`-style type in `QClr.Qnx`, returning each
   period's lateness, with `LatencyHistogram` promoted to a library type, would give every tier the same jitter
   figures, measured the same way.

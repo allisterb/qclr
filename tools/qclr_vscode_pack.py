@@ -25,7 +25,8 @@ The packages are read from the NuGet folders src/QClr.Debug's project.assets.jso
 decides what is described.
 
 The .vsix holds [Content_Types].xml, extension.vsixmanifest and extension/: package.json, extension.js (the launch
-configuration provider: plain JavaScript, no packages), README.md, CHANGELOG.md, templates/targets.jsonc and
+configuration provider: plain JavaScript, no packages), gcTrace.js (the GC pauses panel, task 0027), README.md,
+CHANGELOG.md, templates/targets.jsonc and
 schemas/qclr-targets.schema.json (QCLR: Edit Targets File's template and the targets file's schema), the icon (package.json's, a PNG of at
 least 128x128 or the pack fails), LICENSE.txt (the repository's), THIRD-PARTY-NOTICES.txt, notices/ and bin/. Install it with VS Code's "Extensions: Install from
 VSIX..." or code --install-extension FILE. Prints the .vsix path and its size; exits 1 on any failure.
@@ -70,7 +71,7 @@ CONTENT_TYPES = {".json": "application/json", ".vsixmanifest": "text/xml", ".md"
                  ".js": "application/javascript", ".png": "image/png", ".jsonc": "application/json"}
 # the extension's own files besides package.json's icon (the template "QCLR: Edit Targets File" copies, the targets
 # file's JSON schema)
-EXTENSION_FILES = ("package.json", "extension.js", "README.md", "CHANGELOG.md", "templates/targets.jsonc",
+EXTENSION_FILES = ("package.json", "extension.js", "gcTrace.js", "README.md", "CHANGELOG.md", "templates/targets.jsonc",
                    "schemas/qclr-targets.schema.json")
 # --release refuses uncommitted changes in these (the published .vsix must be what a commit holds)
 RELEASE_TREES = (REPO / "src" / "QClr.Debug", EXTENSION, DEBUGGER_LIBS)

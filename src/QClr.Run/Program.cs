@@ -35,6 +35,7 @@ public static class Program
                 "check-references" => CheckReferences(rest),
                 "gdb-options" => GdbOptions(rest),
                 "gdb-clean" => GdbClean(rest),
+                "gc-trace" => ConvertGcTrace(rest),
                 "restore-log" => rest switch
                 {
                     [var assets, var project] => RestoreLog.Print(assets, project),
@@ -63,9 +64,10 @@ public static class Program
 
     private static async Task<int> RunAsync(string[] args)
     {
-        var (a, target, request) = Request(args, ["-v", "--stop-on-stdin"], DebugOptionNames);
+        var (a, target, request) = Request(args, ["-v", "--stop-on-stdin"], [.. DebugOptionNames, "--gc-trace"]);
         if (request.Runtime == "nanoclr" && request.ProgramArguments.Count > 0)
             throw new ToolException("the posix nanoCLR runner takes no program arguments", "QCLR1043");
+        request = request with { GcTrace = GcTraceOption(a.Option("--gc-trace"), request) };
         // a fixed port is checked before connecting, so a busy one fails at once
         if (request.Debug is { Port: > 0 } debug) DebugOptions.CheckLocalPort(debug.Port);
         var log = Logger(a.Flag("-v"));
@@ -75,6 +77,47 @@ public static class Program
         if (a.Flag("--stop-on-stdin") && Console.IsInputRedirected) WatchForStop(Console.In, runner.RequestStop);
         var root = session.EnsureSafeFolder(target.Root);
         return await runner.RunAsync(root, request);
+    }
+
+    /// <summary>
+    /// <c>--gc-trace FILE</c> (task 0027): the local JSON file's full path, or null without the option. Mono only, and
+    /// not with the user's own EventPipe or MONO_DIAGNOSTICS settings (QCLR1043).
+    /// </summary>
+    public static string? GcTraceOption(string? path, RunRequest request)
+    {
+        if (path is null) return null;
+        if (path.Trim().Length == 0) throw new ToolException("--gc-trace needs a file name", "QCLR1043");
+        if (request.Runtime != "mono")
+            throw new ToolException(request.Runtime == "native"
+                ? "--gc-trace is for Mono apps: a Tier 0 program has no garbage collector"
+                : "--gc-trace is for Mono apps; nanoCLR's isn't supported yet", "QCLR1043");
+        if (GcTrace.Conflict(request.Environment) is { } name)
+            throw new ToolException($"--gc-trace sets the EventPipe and MONO_DIAGNOSTICS variables itself; remove --env {name}", "QCLR1043");
+        return Path.GetFullPath(path);
+    }
+
+    // gc-trace IN.nettrace OUT.json: a NetTrace file (from --gc-trace's file mode or dotnet-trace) to the JSON qclr-run writes
+    private static int ConvertGcTrace(string[] args)
+    {
+        if (args is not [var input, var output]) throw new ToolException("gc-trace IN.nettrace OUT.json", "QCLR1043");
+        var size = new FileInfo(input).Length;
+        if (size > Runner.MaxGcTraceBytes)
+            throw new ToolException($"{input} is {size / (1024 * 1024)} MiB, over the {Runner.MaxGcTraceBytes / (1024 * 1024)} MiB a GC trace may be", "QCLR1043");
+        NetTrace trace;
+        try { trace = NetTrace.Read(File.ReadAllBytes(input), GcTrace.Keep); }
+        catch (FormatException e) { throw new ToolException($"{input}: {e.Message}", "QCLR1043"); }
+        var result = GcTrace.Analyze(trace);
+        GcTrace.Write(output, GcTrace.ToDocument(trace, result, Path.GetFileNameWithoutExtension(input), ""));
+        Console.WriteLine(GcTraceLine(Path.GetFullPath(output), trace, result));
+        return 0;
+    }
+
+    /// <summary>The <see cref="GcTrace.Prefix"/> line: the JSON file's path, then a short summary after " (".</summary>
+    public static string GcTraceLine(string path, NetTrace trace, GcTrace.Result result)
+    {
+        var s = GcTrace.Summarize(result.Pauses);
+        var notes = (trace.Truncated ? ", trace cut short" : "") + (trace.LostEvents > 0 ? $", {trace.LostEvents} events lost" : "");
+        return FormattableString.Invariant($"{GcTrace.Prefix}{path} ({s.Count} pauses, max {s.MaxMs:0.###} ms, total {s.TotalMs:0.###} ms{notes})");
     }
 
     /// <summary>
@@ -112,6 +155,8 @@ public static class Program
             throw new ToolException($"{debugOption} is for run, not deploy: run.sh never starts under the debugger", "QCLR1043");
         if (pre.Flag("--stop-on-stdin"))
             throw new ToolException("--stop-on-stdin is for run, not deploy: deploy doesn't start the program", "QCLR1043");
+        if (pre.Option("--gc-trace") is not null)
+            throw new ToolException("--gc-trace is for run, not deploy: run.sh never traces", "QCLR1043");
         var (a, target, request) = Request(args, ["-v"], "--deploy-dir");
         if (request.ProgramArguments.Count > 0) throw new ToolException("deploy takes no program arguments", "QCLR1043");
         var log = Logger(a.Flag("-v"));
@@ -515,7 +560,7 @@ public static class Program
                            [--target NAME] [--arch ARCH] [--env NAME=VALUE]... [--native-file ARCH|FILE[|NAME]]... (Mono only)
                            [--debug PORT [--debug-timeout SECONDS]
                             [--debug-token-file FILE [--debug-interpreter DIR]] (nanoCLR)] [--stop-on-stdin]
-                           [-v] FILE[|PATH]... [-- ARGS (Mono and native)]
+                           [--gc-trace FILE.json (Mono)] [-v] FILE[|PATH]... [-- ARGS (Mono and native)]
           qclr-run deploy  [@rsp] (the run options but --debug*, --stop-on-stdin) [--deploy-dir /abs/folder]: uploads
                            and writes run.sh, doesn't run
           qclr-run target  add NAME --host HOST [--identity KEY] [--port 22] [--user qnxuser] [--known-hosts FILE]
@@ -539,6 +584,8 @@ public static class Program
                            any after --.
           qclr-run gdb-clean [--target NAME] REMOTE_PROGRAM: deletes that upload from the target over SSH, after the
                            debugging session (GDB can't)
+          qclr-run gc-trace IN.nettrace OUT.json: the GC pauses in a Mono NetTrace file (from run --gc-trace or
+                           dotnet-trace with Microsoft-DotNETRuntimeMonoProfiler:0x1) as qclr-run's JSON
 
         The target is --target, else QCLR_TARGET, else the default in the targets file: --targets-file, else
         QCLR_TARGETS_FILE, else the nearest qclr.targets.json in the current folder or above it, else the per-user file.
@@ -567,6 +614,13 @@ public static class Program
         apps/<name>-nanoclr-debug (kept until clean --apps) and leaves the deployed folder alone; each kind of run
         stops the other's live program first. --stop-on-stdin: a "stop" line, or the end of
         redirected stdin without one, stops the run as Ctrl+C does.
+
+        --gc-trace FILE.json (Mono): the program runs with EventPipe writing Mono's GC events to a file in /dev/shmem
+        on the target (no diagnostic port is opened); after the run qclr-run copies it back, deletes it there, and writes
+        FILE.json with every stop-the-world pause and a summary, then prints "[qclr-run] gc trace: FILE.json (...)".
+        A run that is killed keeps what was streamed before. Not with --env DOTNET_EventPipe*, DOTNET_EnableEventPipe,
+        MONO_DIAGNOSTICS or DOTNET_EnableDiagnostics (or their COMPlus_ forms; QCLR1043). A child Mono the program
+        starts inherits the variables and writes to the same file.
 
         Exit codes: the program's status; 128+n if it ended on QNX signal n; 130 if you stopped it (Ctrl+C);
         255 if the connection was lost; 125 for qclr-run's own errors. The posix nanoCLR runner exits 0, even after an unhandled

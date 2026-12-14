@@ -15,12 +15,13 @@ using Renci.SshNet.Common;
 /// What to run: the app's files, the runtime's files, and how (task 0011, "Running"). <see cref="Natives"/> are the
 /// Mono app's native libraries for the target's architecture (task 0012); their files are also in <see cref="AppFiles"/>.
 /// <see cref="Debug"/> starts the program held for a debugger: Mono under its soft-debugger agent (task 0013), nanoCLR
-/// under its wire-protocol debugger with a token (task 0014).
+/// under its wire-protocol debugger with a token (task 0014). <see cref="GcTrace"/> is the local JSON file a Mono run's
+/// GC trace goes to (task 0027).
 /// </summary>
 public sealed record RunRequest(string Runtime, string AppName, string Arch, IReadOnlyList<DeployFile> AppFiles,
                                 IReadOnlyList<DeployFile> RuntimeFiles, IReadOnlyList<KeyValuePair<string, string>> Environment,
                                 IReadOnlyList<string> ProgramArguments, bool Verbose, IReadOnlyList<NativeLibrary>? Natives = null,
-                                DebugOptions? Debug = null);
+                                DebugOptions? Debug = null, string? GcTrace = null);
 
 /// <summary>
 /// Deploys an app, runs it on the target, streams its output and stops it on Ctrl+C (or <see cref="RequestStop"/>).
@@ -312,15 +313,34 @@ public sealed partial class Runner
                     if (request.Runtime == "nanoclr") foreach (var l in SymbolsLines(request.AppFiles)) Console.Error.WriteLine(l);
                     Console.Error.WriteLine(ReadyLine(port, request.Runtime));
                 } : null;
+                // --gc-trace (task 0027): this run's command only gets the variables (run.sh never traces); the file has
+                // a name of the run's own in /dev/shmem, which /data's inode limit and other users' runs can't touch
+                var started = request;
+                if (request.GcTrace is not null)
+                {
+                    gcTraceRemote = $"/dev/shmem/qclr-gc-{Guid.NewGuid():N}.nettrace";
+                    started = request with { Environment = [.. request.Environment, .. GcTrace.MonoEnvironment(gcTraceRemote)] };
+                }
                 // nanoCLR's own startup output is filtered; Mono prints none. nanoCLR's ready line waits for its
                 // "Debugger listening" line, so it never comes for a runner that failed to start its debugger.
-                await StartAsync(Command(request, app, runtime, agentPort, tokenPath), ExePath(request, app, runtime), app,
+                await StartAsync(Command(started, app, runtime, agentPort, tokenPath), ExePath(request, app, runtime), app,
                                  request.Runtime == "nanoclr" && !request.Verbose ? new StartupFilter() : null,
                                  request.Runtime == "nanoclr" ? ready : null);
                 // Mono's agent starts listening a moment later, so a client retries its handshake for a few seconds
                 if (request.Runtime == "mono") ready?.Invoke();
             }
             var code = await StreamAsync(physicalRoot);
+            if (request.GcTrace is { } gcTrace)
+            {
+                if (!connectionLost) CollectGcTrace(gcTrace, request.AppName);
+                else if (gcTraceRemote is { } stranded)
+                {
+                    // nothing can reach the target now: say where the file is, since /dev/shmem keeps it until a reboot
+                    Console.Error.WriteLine($"[qclr-run] warning: the GC trace stays on {session.Target.Name} at {stranded}; copy it with " +
+                                            "scp and convert it with qclr-run gc-trace, or delete it");
+                    gcTraceRemote = null;
+                }
+            }
             return rejectedDebugOption ? Program.ToolError : code;
         }
         catch (OperationCanceledException) when (execution is null)
@@ -337,7 +357,71 @@ public sealed partial class Runner
             try { tokenRemoval?.Wait(TimeSpan.FromSeconds(5)); }
             catch (AggregateException) { }
             RemoveToken();
+            RemoveGcTrace();
         }
+    }
+
+    // Copies the run's GC trace back, deletes it on the target, and writes the JSON file with the line that names it.
+    // A trace that is missing or unreadable is a warning: the program's own exit code stands.
+    private void CollectGcTrace(string localPath, string appName)
+    {
+        var remote = gcTraceRemote!;
+        // copied to a temporary file, then read once: one copy of the trace in memory, not a stream's buffer and its array
+        var local = Path.Combine(Path.GetTempPath(), $"qclr-gc-{Guid.NewGuid():N}.nettrace");
+        byte[] data;
+        try
+        {
+            if (!session.Sftp.Exists(remote))
+            {
+                Console.Error.WriteLine("[qclr-run] warning: no GC trace was written (the runtime didn't start EventPipe, or the program ended before it did)");
+                return;
+            }
+            var size = session.Sftp.GetAttributes(remote).Size;
+            if (size > MaxGcTraceBytes)
+            {
+                Console.Error.WriteLine($"[qclr-run] warning: the GC trace is {size / (1024 * 1024)} MiB, over the {MaxGcTraceBytes / (1024 * 1024)} MiB limit; not copied");
+                return;
+            }
+            using (var file = File.Create(local)) session.Sftp.DownloadFile(remote, file);
+            // a writer that kept going after the size check (a child Mono that inherited the variables) is bounded here
+            if (new FileInfo(local).Length is var copied && copied > MaxGcTraceBytes)
+            {
+                Console.Error.WriteLine($"[qclr-run] warning: the GC trace grew to {copied / (1024 * 1024)} MiB while it was copied; not read");
+                return;
+            }
+            data = File.ReadAllBytes(local);
+        }
+        catch (Exception e) when (IsQuiet(e) || e is SftpPathNotFoundException or IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"[qclr-run] warning: couldn't copy the GC trace back ({e.Message})");
+            return;
+        }
+        finally
+        {
+            RemoveGcTrace();
+            try { File.Delete(local); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        try
+        {
+            var trace = NetTrace.Read(data, GcTrace.Keep);
+            var result = GcTrace.Analyze(trace);
+            GcTrace.Write(localPath, GcTrace.ToDocument(trace, result, appName, session.Target.Name));
+            Console.Error.WriteLine(Program.GcTraceLine(localPath, trace, result));
+        }
+        catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"[qclr-run] warning: couldn't read or write the GC trace ({e.Message})");
+        }
+    }
+
+    // Deletes the run's trace file on the target, once
+    private void RemoveGcTrace()
+    {
+        var remote = Interlocked.Exchange(ref gcTraceRemote, null);
+        if (remote is null) return;
+        try { session.Run($"rm -f {RemoteShell.Quote(remote)}"); }
+        catch (Exception e) when (IsQuiet(e)) { }
     }
 
     // <app>/.qclr-debug (0700, created before the upload: SFTP's mkdir takes no mode) and the run's token in it (0400),
@@ -503,6 +587,7 @@ public sealed partial class Runner
         catch (OperationCanceledException) { }
         catch (Exception e) when (IsConnectionLoss(e))
         {
+            connectionLost = true;
             lock (stoppers) finished = true;
             Console.Error.WriteLine($"qclr-run : error : the connection to {session.Target.Name} was lost ({e.Message}); pid {run?.Pid ?? "?"} may still be running");
             return 255;
@@ -639,6 +724,15 @@ public sealed partial class Runner
 
     // --debug's port forward to the agent, open for the whole run
     private ForwardedPortLocal? forward;
+
+    // --gc-trace's file on the target, until it is copied back and deleted
+    private string? gcTraceRemote;
+
+    // StreamAsync lost the SSH connection: the target can't be reached to collect anything
+    private bool connectionLost;
+
+    /// <summary>The largest GC trace qclr-run reads: a Mono one holds a few bytes per pause, so anything near this is not one.</summary>
+    public const long MaxGcTraceBytes = 256L * 1024 * 1024;
 
     // Copying the program's output, started as soon as its PID line arrives
     private Task? pumps;
