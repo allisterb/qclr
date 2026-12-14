@@ -22,7 +22,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-namespace QClr.Screen
+namespace QClr.PiHw.Framebuffer
 {
     /// <summary>The firmware framebuffer behind <see cref="Display"/>, for Mono, over libc.</summary>
     internal sealed class NativeFramebuffer : IDisposable

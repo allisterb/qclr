@@ -1,4 +1,4 @@
-"""On-target checks for QClr.Screen (task 0026) on the Raspberry Pi 4: the firmware framebuffer from Mono.
+"""On-target checks for QClr.PiHw.Framebuffer (task 0026) on the Raspberry Pi 4: the firmware framebuffer from Mono.
 
 Usage:
   python -I tools/qclr_screen_test.py --host 192.168.8.129 --known-hosts D:/qclr-e2e/known_hosts-pi --work D:/qclr-e2e/screen

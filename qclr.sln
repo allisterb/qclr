@@ -123,7 +123,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Hello", "ext\qclr-examples\
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Mono", "Mono", "{965488BE-2186-4BC3-818A-50A0F246A4F7}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "QClr.Screen.Mono", "src\QClr.Screen.Mono\QClr.Screen.Mono.csproj", "{DDB4BF59-9F07-7DB0-2BC1-BDB7F6EFDD5B}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "QClr.PiHw.Framebuffer.Mono", "src\QClr.PiHw.Framebuffer.Mono\QClr.PiHw.Framebuffer.Mono.csproj", "{DDB4BF59-9F07-7DB0-2BC1-BDB7F6EFDD5B}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution

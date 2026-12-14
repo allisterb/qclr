@@ -1,6 +1,6 @@
 using System;
 
-namespace QClr.Screen
+namespace QClr.PiHw.Framebuffer
 {
     /// <summary>
     /// A managed back buffer that <see cref="Display.Post"/> copies to the screen. Colours are 0xRRGGBB. Every draw is

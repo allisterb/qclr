@@ -39,10 +39,10 @@
     <Compile Include="..\..\ext\qclr-examples\vision\Classifier\Classify.cs" Link="QClr.Vision.Tests\Classifier\Classify.cs" />
   </ItemGroup>
 
-  <!-- Task 0026: QClr.Screen's pure drawing code (Canvas, Font8x8, Display.Open's argument checks), through the
-       InternalsVisibleTo that QClr.Screen.Mono grants this assembly; the tests are ScreenCanvasTests.cs. -->
-  <ItemGroup Label="QClrScreen">
-    <ProjectReference Include="..\..\src\QClr.Screen.Mono\QClr.Screen.Mono.csproj" />
+  <!-- Task 0026: QClr.PiHw.Framebuffer's pure drawing code (Canvas, Font8x8, Display.Open's argument checks), through
+       the InternalsVisibleTo that QClr.PiHw.Framebuffer.Mono grants this assembly; the tests are ScreenCanvasTests.cs. -->
+  <ItemGroup Label="QClrFramebuffer">
+    <ProjectReference Include="..\..\src\QClr.PiHw.Framebuffer.Mono\QClr.PiHw.Framebuffer.Mono.csproj" />
   </ItemGroup>
 
   <!-- Microsoft.Testing.Platform's telemetry extension registers itself through this build hook (see QClr.Run.Tests) -->

@@ -1,4 +1,4 @@
-# QClr.RobotHat
+# QClr.PiHw.RobotHat
 
 A C# driver for SunFounder's Robot HAT V4, the board on the PiCar-X, for programs on
 [QCLR](https://github.com/allisterb/qclr)'s Mono runtime (`net10.0` projects on `QClr.Sdk`) on a Raspberry Pi running

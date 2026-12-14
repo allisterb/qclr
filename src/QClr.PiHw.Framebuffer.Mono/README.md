@@ -1,4 +1,4 @@
-# QClr.Screen
+# QClr.PiHw.Framebuffer
 
 Draws on a Raspberry Pi 4's HDMI display from C# programs on [QCLR](https://github.com/allisterb/qclr)'s Mono runtime
 (`net10.0` projects on `QClr.Sdk`), through the VideoCore firmware's framebuffer: no QNX Screen or graphics stack.
@@ -9,7 +9,7 @@ Draws on a Raspberry Pi 4's HDMI display from C# programs on [QCLR](https://gith
 - `Display.Post()` shows it; `LastPostMs` says how long that took.
 
 ```csharp
-using QClr.Screen;
+using QClr.PiHw.Framebuffer;
 
 using var display = Display.Open();
 var canvas = display.Canvas;

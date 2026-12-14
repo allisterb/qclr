@@ -1,15 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- QClr.Screen for the Mono tier (net10.0), task 0026: draw on the Raspberry Pi's HDMI display through the VideoCore
-       firmware's framebuffer. Compiles the shared sources in src/QClr.Screen (Display, Canvas, the font: safe code,
-       written so a later nanoCLR build can share them) with QCLR_MONO defined; NativeFramebuffer.cs here is the one
+  <!-- QClr.PiHw.Framebuffer for the Mono tier (net10.0), task 0026: draw on the Raspberry Pi's HDMI display through
+       the VideoCore firmware's framebuffer. Compiles the shared sources in src/QClr.PiHw.Framebuffer (Display, Canvas,
+       the font: safe code, written so a later nanoCLR build can share them) with QCLR_MONO defined; NativeFramebuffer.cs here is the one
        unsafe module (libc P/Invokes and the mailbox exchange). A plain .NET 10 library, referenced by path in this
-       repository and packed as QClr.Screen (QClr.Library.Packages.props, tools/qclr_lib_pack.py). -->
+       repository and packed under the same name (QClr.Library.Packages.props, tools/qclr_lib_pack.py). -->
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <TargetFramework>net10.0</TargetFramework>
-    <AssemblyName>QClr.Screen</AssemblyName>
-    <RootNamespace>QClr.Screen</RootNamespace>
+    <AssemblyName>QClr.PiHw.Framebuffer</AssemblyName>
+    <RootNamespace>QClr.PiHw.Framebuffer</RootNamespace>
     <DefineConstants>$(DefineConstants);QCLR_MONO</DefineConstants>
     <!-- As src/QClr.Qnx.Mono: the shared sources are written for nanoFramework's mscorlib too. -->
     <Nullable>disable</Nullable>
@@ -17,13 +17,13 @@
     <LangVersion>12</LangVersion>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <Deterministic>true</Deterministic>
-    <PackageId>QClr.Screen</PackageId>
+    <PackageId>QClr.PiHw.Framebuffer</PackageId>
     <Description>Draw on a Raspberry Pi 4's HDMI display from C# on QNX, on QCLR's Mono runtime: rectangles, text, numbers and RGB images on the firmware framebuffer.</Description>
     <PackageTags>QCLR;QNX;RaspberryPi;Display;Framebuffer</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Include="..\QClr.Screen\*.cs" />
+    <Compile Include="..\QClr.PiHw.Framebuffer\*.cs" />
     <Compile Include="NativeFramebuffer.cs" />
     <!-- not in the packed assembly: tools/qclr_lib_pack.py builds with ContinuousIntegrationBuild, the tests never do -->
     <InternalsVisibleTo Include="QClr.Debug.Tests" Condition="'$(ContinuousIntegrationBuild)' != 'true'" />

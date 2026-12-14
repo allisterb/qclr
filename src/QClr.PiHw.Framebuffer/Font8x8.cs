@@ -1,4 +1,4 @@
-namespace QClr.Screen
+namespace QClr.PiHw.Framebuffer
 {
     /// <summary>
     /// The 8×8 bitmap font for ASCII 32–126: eight bytes a glyph, one a row from the top; bit n of a row is pixel n

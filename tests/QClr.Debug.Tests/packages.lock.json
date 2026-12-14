@@ -223,7 +223,7 @@
           "Mono.Debugging.Soft": "[1.0.0, )"
         }
       },
-      "QClr.Screen": {
+      "QClr.PiHw.Framebuffer": {
         "type": "Project"
       },
       "qclr.usb": {

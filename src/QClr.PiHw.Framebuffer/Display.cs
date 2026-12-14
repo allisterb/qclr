@@ -1,7 +1,7 @@
 using System;
 using System.Diagnostics;
 
-namespace QClr.Screen
+namespace QClr.PiHw.Framebuffer
 {
     /// <summary>
     /// The Raspberry Pi's HDMI display, drawn through the VideoCore firmware's framebuffer (task 0026): draw on

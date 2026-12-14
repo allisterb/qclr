@@ -3,12 +3,12 @@ namespace QClr.Debug.Tests;
 using System;
 using System.Globalization;
 using System.Linq;
-using QClr.Screen;
+using QClr.PiHw.Framebuffer;
 using Xunit;
 
 /// <summary>
-/// QClr.Screen's shared, pure drawing code (task 0026): <see cref="Canvas"/> clipping, colour packing, text, numbers and
-/// RGB blocks, the <see cref="Font8x8"/> table, and <see cref="Display.Open"/>'s argument checks (which throw before any
+/// QClr.PiHw.Framebuffer's shared, pure drawing code (task 0026): <see cref="Canvas"/> clipping, colour packing, text,
+/// numbers and RGB blocks, the <see cref="Font8x8"/> table, and <see cref="Display.Open"/>'s argument checks (which throw before any
 /// native call; nothing here touches a framebuffer). Expected pixels come from the spec's rules (clip to the canvas,
 /// 0xFF in the top byte, bit n of a glyph row = pixel n from the left), not from the implementation.
 /// </summary>

@@ -28,7 +28,8 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-DEFAULT_ROOTS = ["src/QClr.Rt", "src/QClr.Usb", "src/QClr.Qnx.Mono", "src/QClr.Screen.Mono", "ext/qclr-examples"]
+DEFAULT_ROOTS = ["src/QClr.Rt", "src/QClr.Usb", "src/QClr.Qnx.Mono", "src/QClr.PiHw.Framebuffer.Mono",
+                 "ext/qclr-examples"]
 # QCLR2011's unchecked calls (Tier0Analyzer.Safety.cs): no unsafe context needed; Marshal's error-code members exempt
 UNCHECKED_API = re.compile(r"\b(Unsafe|MemoryMarshal|Marshal|CollectionsMarshal|NativeMemory)\s*\.\s*([A-Z]\w*)")
 ERROR_CODE_MEMBERS = {"GetLastPInvokeError", "SetLastPInvokeError", "GetLastWin32Error", "GetLastSystemError",

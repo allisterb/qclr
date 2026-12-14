@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!-- QClr.RobotHat for the Mono tier: src/QClr.RobotHat's sources over src/QClr.Qnx.Mono, with the same assembly
-       name and API. tools/nf_qnx_dev_test.py builds it when given a Mono pack. -->
+       name and API, packed as QClr.PiHw.RobotHat. tools/nf_qnx_dev_test.py builds it when given a Mono pack. -->
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -13,7 +13,7 @@
     <LangVersion>12</LangVersion>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <Deterministic>true</Deterministic>
-    <PackageId>QClr.RobotHat</PackageId>
+    <PackageId>QClr.PiHw.RobotHat</PackageId>
     <Description>A C# driver for SunFounder's Robot HAT (PiCar-X) on QNX, on QCLR's Mono runtime: servos, DC motors, PWM and the ADC with battery voltage, over QClr.Qnx's I2C and GPIO.</Description>
     <PackageTags>QCLR;QNX;RaspberryPi;RobotHAT;PiCarX;Servo</PackageTags>
   </PropertyGroup>

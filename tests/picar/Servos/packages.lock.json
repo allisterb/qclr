@@ -2,14 +2,14 @@
   "version": 1,
   "dependencies": {
     "net10.0": {
-      "QClr.Qnx": {
-        "type": "Project"
-      },
-      "QClr.RobotHat": {
+      "QClr.PiHw.RobotHat": {
         "type": "Project",
         "dependencies": {
           "QClr.Qnx": "[0.1.0, )"
         }
+      },
+      "QClr.Qnx": {
+        "type": "Project"
       }
     }
   }

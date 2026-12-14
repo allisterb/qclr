@@ -1,5 +1,5 @@
-"""Packs QCLR's libraries for nuget.org: QClr.Qnx, QClr.Screen and QClr.RobotHat (Mono, net10.0) and QClr.Usb (Tier 0,
-netrt1.0), at QClr.Sdk's version, from committed sources, then checks each .nupkg.
+"""Packs QCLR's libraries for nuget.org: QClr.Qnx, QClr.PiHw.Framebuffer and QClr.PiHw.RobotHat (Mono, net10.0) and
+QClr.Usb (Tier 0, netrt1.0), at QClr.Sdk's version, from committed sources, then checks each .nupkg.
 
 Usage: python -I tools/qclr_lib_pack.py --version 0.2.1-preview --out DIR [--allow-dirty]
 
@@ -18,7 +18,8 @@ Steps:
      any file, tools/scan_codepoints.py), that its files besides NuGet's own are exactly the expected ones
      (lib/net10.0/<assembly>.dll; QClr.Usb: tier0/QClr.Usb.dll, tier0/native/qclr_usbdi.c, and
      QClr.Usb.targets in build/ and buildTransitive/),
-     and that its dependencies are the expected QCLR packages at --version (QClr.RobotHat: QClr.Qnx) and nothing else.
+     and that its dependencies are the expected QCLR packages at --version (QClr.PiHw.RobotHat: QClr.Qnx) and nothing
+     else.
 """
 import argparse, re, sys, zipfile
 import xml.etree.ElementTree as ET
@@ -33,9 +34,9 @@ from qclr_sdk_pack import REPO, fail, run  # noqa: E402
 LIBRARIES = (
     ("QClr.Qnx", "src/QClr.Qnx.Mono/QClr.Qnx.Mono.csproj", (), "src/QClr.Qnx.Mono/QClr.Qnx.Mono.csproj",
      ["lib/net10.0/QClr.Qnx.dll"], ()),
-    ("QClr.Screen", "src/QClr.Screen.Mono/QClr.Screen.Mono.csproj", (), "src/QClr.Screen.Mono/QClr.Screen.Mono.csproj",
-     ["lib/net10.0/QClr.Screen.dll"], ()),
-    ("QClr.RobotHat", "src/QClr.RobotHat.Mono/QClr.RobotHat.Mono.csproj", (),
+    ("QClr.PiHw.Framebuffer", "src/QClr.PiHw.Framebuffer.Mono/QClr.PiHw.Framebuffer.Mono.csproj", (),
+     "src/QClr.PiHw.Framebuffer.Mono/QClr.PiHw.Framebuffer.Mono.csproj", ["lib/net10.0/QClr.PiHw.Framebuffer.dll"], ()),
+    ("QClr.PiHw.RobotHat", "src/QClr.RobotHat.Mono/QClr.RobotHat.Mono.csproj", (),
      "src/QClr.RobotHat.Mono/QClr.RobotHat.Mono.csproj", ["lib/net10.0/QClr.RobotHat.dll"], ("QClr.Qnx",)),
     ("QClr.Usb", "src/QClr.Usb/QClr.Usb.csproj", ("-f", "netrt1.0"), "src/QClr.Usb.Package/QClr.Usb.Package.csproj",
      ["build/QClr.Usb.targets", "buildTransitive/QClr.Usb.targets", "tier0/QClr.Usb.dll",
@@ -43,8 +44,8 @@ LIBRARIES = (
 )
 # compiled or packed by wildcard (the shared sources, *.cs): an ignored file there would ship too; the analyzer checks
 # them, and QClr.Usb compiles against QClr.Rt and QClr.Sdk from source
-TREES = ("src/QClr.Qnx", "src/QClr.Qnx.Mono", "src/QClr.Screen", "src/QClr.Screen.Mono", "src/QClr.RobotHat",
-         "src/QClr.RobotHat.Mono", "src/QClr.Usb", "src/QClr.Usb.Package", "src/QClr.Rt", "src/QClr.Sdk",
+TREES = ("src/QClr.Qnx", "src/QClr.Qnx.Mono", "src/QClr.PiHw.Framebuffer", "src/QClr.PiHw.Framebuffer.Mono",
+         "src/QClr.RobotHat", "src/QClr.RobotHat.Mono", "src/QClr.Usb", "src/QClr.Usb.Package", "src/QClr.Rt", "src/QClr.Sdk",
          "src/QClr.Analyzers")
 # what a package may hold besides its code: NuGet's own parts, the README and the icon
 PACKAGE_PARTS = re.compile(r"^(\[Content_Types\]\.xml|_rels/\.rels|package/services/metadata/core-properties/[0-9a-f]+\.psmdcp|"

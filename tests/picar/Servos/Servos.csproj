@@ -2,7 +2,7 @@
   <!-- PiCar-X servo demo on the Mono tier (net10.0): QClr.RobotHat (src/QClr.RobotHat.Mono) moves the steering and
        camera servos a little and centres them. Run on the Pi with the Robot HAT fitted and the motors unplugged:
        `dotnet run` with a target for the Pi. QClr.Sdk is imported by path, as in this repository's other QCLR
-       projects; QClr.RobotHat isn't in the published packages yet. -->
+       projects, and the driver by project reference (packed as the QClr.PiHw.RobotHat package). -->
   <PropertyGroup>
     <QClrSdkDir Condition="'$(QClrSdkDir)' == ''">$(MSBuildThisFileDirectory)..\..\..\src\QClr.Sdk\Sdk\</QClrSdkDir>
   </PropertyGroup>
