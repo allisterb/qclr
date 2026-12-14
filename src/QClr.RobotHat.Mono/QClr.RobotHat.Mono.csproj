@@ -13,11 +13,17 @@
     <LangVersion>12</LangVersion>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <Deterministic>true</Deterministic>
+    <PackageId>QClr.RobotHat</PackageId>
+    <Description>A C# driver for SunFounder's Robot HAT (PiCar-X) on QNX, on QCLR's Mono runtime: servos, DC motors, PWM and the ADC with battery voltage, over QClr.Qnx's I2C and GPIO.</Description>
+    <PackageTags>QCLR;QNX;RaspberryPi;RobotHAT;PiCarX;Servo</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>
     <Compile Include="..\QClr.RobotHat\*.cs" />
+    <!-- the QClr.Qnx package, at this package's version, when packed -->
     <ProjectReference Include="..\QClr.Qnx.Mono\QClr.Qnx.Mono.csproj" />
   </ItemGroup>
+
+  <Import Project="..\QClr.Library.Packages.props" />
 
 </Project>

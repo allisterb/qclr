@@ -1,0 +1,23 @@
+<Project>
+  <!-- NuGet metadata for QCLR's libraries, packed by tools/qclr_lib_pack.py at QClr.Sdk's version: QClr.Qnx, QClr.Screen
+       and QClr.RobotHat (Mono, net10.0) and QClr.Usb (Tier 0, src/QClr.Usb.Package). Each project sets PackageId,
+       Description and PackageTags, and has a README.md of its own. -->
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <Authors>Allister Beharry</Authors>
+    <Copyright>Copyright (c) 2026,2027 Allister Beharry</Copyright>
+    <PackageProjectUrl>https://github.com/allisterb/qclr</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/allisterb/qclr</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Update, not Include: README.md is already a default None item of the project -->
+    <None Update="README.md" Pack="true" PackagePath="" />
+    <None Include="$(MSBuildThisFileDirectory)QClr.VSCode\images\icon.png" Pack="true" PackagePath="" Visible="false" />
+  </ItemGroup>
+</Project>

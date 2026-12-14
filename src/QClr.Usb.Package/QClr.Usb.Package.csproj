@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Packs QClr.Usb for Tier 0 programs (netrt1.0). src/QClr.Usb multi-targets and imports QClr.Sdk from source, so it
+       is packed from here, as the runtime packages are: tools/qclr_lib_pack.py builds its netrt1.0 Release first. The
+       package holds tier0/QClr.Usb.dll, the shim's source tier0/native/qclr_usbdi.c, which the program compiles with
+       its SDP, and QClr.Usb.targets in buildTransitive/ (which NuGet imports for direct references and through a Tier 0
+       library) and build/ (older NuGet clients), which adds both to a netrt1.0 build. Not lib/: Tier 0 takes no package assets, and NuGet doesn't
+       know netrt1.0 as a folder name. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <PackageId>QClr.Usb</PackageId>
+    <Description>USB devices from C# Tier 0 programs (netrt1.0) on QNX 8, through QNX's libusbdi with no QNX camera stack: QClr.Usb.Video streams UVC webcams into the program's own storage, with no allocation. Needs QClr.Sdk of the same version and the QNX SDP.</Description>
+    <PackageTags>QCLR;QNX;USB;UVC;Webcam;Tier0</PackageTags>
+    <!-- no lib/ (NU5128), and the DLL under tier0/ is not a reference NuGet resolves (NU5100) -->
+    <NoWarn>$(NoWarn);NU5128;NU5100</NoWarn>
+    <_QClrUsbOut>$(MSBuildThisFileDirectory)..\QClr.Usb\bin\$(Configuration)\netrt1.0\</_QClrUsbOut>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="$(_QClrUsbOut)QClr.Usb.dll" Pack="true" PackagePath="tier0\" />
+    <None Include="..\QClr.Usb\native\qclr_usbdi.c" Pack="true" PackagePath="tier0\native\" />
+    <None Include="..\QClr.Usb\build\QClr.Usb.targets" Pack="true" PackagePath="build\;buildTransitive\" />
+  </ItemGroup>
+
+  <Target Name="_QClrUsbCheckBuilt" BeforeTargets="GenerateNuspec">
+    <Error Condition="!Exists('$(_QClrUsbOut)QClr.Usb.dll')" Text="No $(_QClrUsbOut)QClr.Usb.dll: build src/QClr.Usb -f netrt1.0 -c $(Configuration) first (tools/qclr_lib_pack.py does)." />
+  </Target>
+
+  <Import Project="..\QClr.Library.Packages.props" />
+
+</Project>
