@@ -25,6 +25,7 @@ Run them from the command palette (Ctrl+Shift+P):
 | **QCLR: Set Default Target** | Lists the targets in the file in use and makes the one you pick the default |
 | **QCLR: Edit Targets File** | Opens the targets file in use, or creates one from a commented template ([step 3](#3-add-your-target)) |
 | **QCLR: Forget the Tier 0 Debug Target** | Clears the Tier 0 target and CPU saved for this workspace, so the next F5 asks again ([Tier 0](#tier-0-netrt10)) |
+| **QCLR: Open GC Trace** | Opens a saved GC trace (`.gc.json`) in the GC pauses panel ([GC traces](#gc-traces-mono)) |
 
 ## Getting started
 
@@ -171,6 +172,7 @@ To keep settings, add a configuration to `.vscode/launch.json` ("Add Configurati
 | `args` | the program's arguments (nanoCLR takes none) |
 | `noBuild` | don't build first |
 | `justMyCode` | default `true`: steps stay in your own code, and "All exceptions" skips exceptions none of your frames sees. Breakpoints are never filtered |
+| `gcTrace` | `net10.0` (Mono) only, default `false`: record every garbage-collection pause and show them when the program ends ([GC traces](#gc-traces-mono)) |
 
 ### What differs on nanoCLR
 
@@ -181,6 +183,51 @@ To keep settings, add a configuration to `.vscode/launch.json` ("Add Configurati
 - Every throw pauses the program briefly while the debugger is attached, so a program that throws in a loop runs
   slowly under the debugger.
 - The program's exit code is the runner's, 0.
+
+## GC traces (Mono)
+
+How long the garbage collector stops your program is the first question about latency on a managed runtime. A GC trace
+answers it for a Mono (`net10.0`) program on the target: every stop-the-world pause, when it happened and how long it
+lasted. It needs `QClr.Sdk` 0.2.2-preview or later.
+
+Turn it on in a launch configuration:
+
+```json
+{
+    "type": "qclr",
+    "request": "launch",
+    "name": "QCLR: App with a GC trace",
+    "project": "${workspaceFolder}/App.csproj",
+    "gcTrace": true
+}
+```
+
+F5 and Ctrl+F5 both work. When the program ends, the Debug Console shows a line such as
+`[qclr-run] gc trace: …\bin\Debug\net10.0\App.gc.json (174 pauses, max 2.938 ms, total 309.37 ms)`, and the **GC
+pauses** panel opens beside the editor:
+- **figures:** the number of pauses, p50, p90, p99 and the longest, the total time paused, and its share of the run;
+- **a timeline:** each pause as a line as tall as it lasted, orange for major collections and blue for minor (nursery)
+  ones; hover over one for its time and length;
+- **the pauses, one per row:** when each started, how long it lasted, its generation, and whether a collection started
+  or ended in it.
+
+From a terminal, `dotnet run -p:QClrGcTrace=true` does the same and writes `<name>.gc.json` in the output folder;
+`-p:QClrGcTrace=traces/run.json` names the file (relative to the project). **QCLR: Open GC Trace** opens a saved one,
+and the setting `qclr.gcTrace.openPanel` (default `true`) turns off opening the panel after a run.
+
+How it works and what to know:
+- The program runs with Mono's own event tracing writing its GC events to a file in `/dev/shmem` on the target. No
+  diagnostic port is opened and nothing extra is installed. After the run the file is copied back, deleted on the
+  target, and converted.
+- A pause is measured from the moment the collector asks threads to stop to the moment it releases them, so it
+  slightly overstates the stop itself. Tracing adds a little work to each pause.
+- Mono's concurrent major collector stops the program twice for each major collection, once to start it and once to
+  finish it, so each one shows as two pauses.
+- A program you stop keeps the pauses recorded before it was stopped; the panel says the trace was cut short.
+- Mono only. On a nanoCLR or Tier 0 run, and with `QClrRunLocal`, the property gives warning QCLR1056 and the run isn't
+  traced.
+- The panel opens only for a trace file inside the project's or the workspace's folder. With `UseArtifactsOutput` the
+  file may be outside both: open it with **QCLR: Open GC Trace**.
 
 ## Tier 0 (netrt1.0)
 

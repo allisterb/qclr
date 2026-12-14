@@ -1,0 +1,20 @@
+<Project Sdk="QClr.Sdk/0.2.1-preview">
+  <!-- On-target checks for QClr.TFLite (task 0030, step 2), run by tools/qclr_tflite_test.py: a Mono program (net10.0)
+       using the library from this checkout. QClrTFLiteLib is the folder holding QNX's libtensorflow-lite.so on the
+       target (tools/tflite_qnx_stage.py's usr/lib); the tool passes it. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>QClr.Tests.TFLiteChecks</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <Optimize>true</Optimize>
+    <QClrTFLiteLib Condition="'$(QClrTFLiteLib)' == ''">/data/qclr-tflite/usr/lib</QClrTFLiteLib>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <QClrRunEnvironment Include="LD_LIBRARY_PATH" Value="$(QClrTFLiteLib)" />
+    <ProjectReference Include="..\..\..\src\QClr.TFLite\QClr.TFLite.csproj" />
+  </ItemGroup>
+</Project>

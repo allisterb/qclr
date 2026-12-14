@@ -43,6 +43,15 @@ STATS = re.compile(r"frames (\d+), (\d+) fps, frame age mean (\d+) us max (\d+) 
 BUSY = re.compile(r"\[UVC\] busy frames=(\d+) errors=(\d+) dropped=(\d+) overruns=(\d+) bus_losses=(\d+)")
 
 
+def watchdog(kill, seconds, priority=20):
+    """Shell text that starts a background timer (its pid is then in $!) at priority, which kills -9 kill (shell words
+    such as "$P") after seconds. End it with kill -9: QNX's sh survives SIGTERM while it waits, and would then still
+    run the kill -9 on a pid that may have been reused. It holds none of the session's output (else ssh waits out its
+    sleep, which outlives the shell), and it is one sleep, not a polling loop: a loop's process creations at this
+    priority would preempt the FIFO 14 camera under test every second."""
+    return f"on -p {priority} sh -c \"sleep {seconds}; kill -9 {kill} 2>/dev/null\" </dev/null >/dev/null 2>&1 &"
+
+
 class Target:
     def __init__(self, host, known_hosts, identity, remote=REMOTE):
         self.dest = "root" + "@" + host
@@ -68,9 +77,10 @@ class Target:
         return subprocess.run(["scp", "-q", *self.opts, f"{self.dest}:{remote}", str(local)], timeout=120).returncode == 0
 
     def run(self, command, limit):
-        """Runs command in self.remote under a priority-20 kill timer of limit seconds: (exit status, output)."""
-        script = (f"cd {self.remote}; {command} & P=$!; on -p 20 sh -c \"sleep {limit}; kill -9 $P 2>/dev/null && "
-                  f"echo '[TIMER] killed'\" & T=$!; wait $P; E=$?; kill $T 2>/dev/null; echo \"[EXIT] $E\"")
+        """Runs command in self.remote under a priority-20 kill timer of limit seconds (watchdog): (exit status,
+        output). A kill shows as exit 137 and is reported here."""
+        script = (f"cd {self.remote}; {command} & P=$!; {watchdog('$P', limit)} T=$!; wait $P; E=$?; kill -9 $T 2>/dev/null; "
+                  f"[ $E = 137 ] && echo '[TIMER] killed'; echo \"[EXIT] $E\"")
         r = self.ssh(script, timeout=limit + 60)
         out = r.stdout + r.stderr
         m = re.search(r"\[EXIT\] (\d+)", out)
@@ -153,8 +163,8 @@ def load(target):
     spin = "on -p 10 sh -c 'while :; do :; done'"
     script = (f"L=''; for i in 1 2 3 4; do {spin} & L=\"$L $!\"; done; "
               f"on -p 11 ./UvcChecks busy 0 100 0 & U=$!; "
-              f"on -p 21 sh -c \"sleep 40; kill -9 $L $U 2>/dev/null\" & K=$!; "
-              f"wait $U; E=$?; kill -9 $L; kill $K 2>/dev/null; echo \"[EXIT] $E\"")
+              f"{watchdog('$L $U', 40, priority=21)} K=$!; "
+              f"wait $U; E=$?; kill -9 $L; kill -9 $K 2>/dev/null; echo \"[EXIT] $E\"")
     code, out = target.run(f"sh -c {shlex.quote(script)}", 60)
     m = BUSY.search(out)
     if not m:
@@ -168,15 +178,15 @@ def sigterm(target):
     # SIGTERM only once the stream has started (its "streaming" line, polled for up to 10 s); date has 1 s resolution,
     # so "within 2 s" allows up to 2.99 s
     script = (f"cd {REMOTE}; ./Webcam 320 240 15 1000 >term.log 2>&1 & P=$!; "
-              f"on -p 20 sh -c \"sleep 20; kill -9 $P 2>/dev/null && echo '[TIMER] killed'\" & T=$!; "
+              f"{watchdog('$P', 20)} T=$!; "
               f"i=0; while [ $i -lt 20 ] && ! grep -q streaming term.log; do sleep 0.5; i=$((i+1)); done; "
               f"grep -q streaming term.log && echo '[STREAMING]'; S=$(date +%s); kill -TERM $P; wait $P; "
-              f"E=$?; echo \"[TERM] $E $(( $(date +%s) - S ))\"; kill $T 2>/dev/null")
+              f"E=$?; echo \"[TERM] $E $(( $(date +%s) - S ))\"; kill -9 $T 2>/dev/null")
     out = target.ssh(script, timeout=60).stdout
     m = re.search(r"\[TERM\] (\d+) (\d+)", out)
     if "[STREAMING]" not in out:
         return False, f"never started streaming: {out.strip()[-300:]}"
-    if not m or "[TIMER]" in out:
+    if not m:
         return False, f"didn't end on SIGTERM: {out.strip()[-300:]}"
     code, seconds = int(m.group(1)), int(m.group(2))
     if code != 143 or seconds > 2:

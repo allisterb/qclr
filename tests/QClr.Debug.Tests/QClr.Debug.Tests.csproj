@@ -45,6 +45,16 @@
     <ProjectReference Include="..\..\src\QClr.PiHw.Framebuffer.Mono\QClr.PiHw.Framebuffer.Mono.csproj" />
   </ItemGroup>
 
+  <!-- Task 0030: QClr.TFLite's managed code that never calls into libtensorflow-lite.so (copy checks, options, messages,
+       argument checks), through the InternalsVisibleTo that QClr.TFLite grants this assembly; the tests are TFLiteTests.cs. -->
+  <ItemGroup Label="QClrTFLite">
+    <ProjectReference Include="..\..\src\QClr.TFLite\QClr.TFLite.csproj" />
+  </ItemGroup>
+  <!-- TFLiteTests.cs allocates a ModelHandle's buffer with NativeMemory.Alloc (a void*) -->
+  <PropertyGroup Label="QClrTFLite">
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
   <!-- Microsoft.Testing.Platform's telemetry extension registers itself through this build hook (see QClr.Run.Tests) -->
   <ItemGroup>
     <TestingPlatformBuilderHook Remove="98058041-B5B6-4A75-9834-58E6DF796A22" />

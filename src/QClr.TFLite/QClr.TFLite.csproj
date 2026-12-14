@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- QClr.TFLite (task 0030): TensorFlow Lite for C# on QNX, on QCLR's Mono runtime (net10.0), over the C API of QNX's
+       own tflite-runtime package (libtensorflow-lite.so, with the XNNPACK delegate). The target provides the native
+       libraries (QNX's package, or tools/tflite_qnx_stage.py); this package carries none. Native.cs is the one unsafe
+       module. Packed by tools/qclr_lib_pack.py (QClr.Library.Packages.props). -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>QClr.TFLite</AssemblyName>
+    <RootNamespace>QClr.TFLite</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Deterministic>true</Deterministic>
+    <PackageId>QClr.TFLite</PackageId>
+    <Description>TensorFlow Lite for C# on QNX, on QCLR's Mono runtime: load .tflite models, run them with XNNPACK, and copy tensors in and out without allocating. Uses QNX's own tflite-runtime package on the target.</Description>
+    <PackageTags>QCLR;QNX;TensorFlowLite;TFLite;ML;XNNPACK</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- not in the packed assembly: tools/qclr_lib_pack.py builds with ContinuousIntegrationBuild, the tests never do -->
+    <InternalsVisibleTo Include="QClr.Debug.Tests" Condition="'$(ContinuousIntegrationBuild)' != 'true'" />
+  </ItemGroup>
+
+  <!-- ADR 0006: every unsafe site, import and Marshal call needs a // SAFETY: comment (QCLR2011, an error here) -->
+  <Import Project="..\QClr.Analyzers\QClr.Safety.targets" />
+  <Import Project="..\QClr.Library.Packages.props" />
+
+</Project>

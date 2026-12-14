@@ -51,12 +51,12 @@ Exit 0 only if every case that ran passed.
 Example: python -I tools/qclr_vision_test.py --host-aarch64 192.168.8.129 --known-hosts-aarch64 <pi known_hosts>
              --host-x86_64 192.168.8.202 --known-hosts-x86_64 D:/qflat-dap/step1/known_hosts
 """
-import argparse, json, re, struct, subprocess, sys, tempfile
+import argparse, json, re, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import qnx_procs  # noqa: E402  (tools/, beside this script)
-from qclr_uvc_test import Target, image_problem  # noqa: E402
+from qclr_uvc_test import Target, image_problem, watchdog  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 PROJECTS = {"VisionChecks": REPO / "tests" / "vision" / "VisionChecks" / "VisionChecks.csproj",
@@ -255,7 +255,9 @@ def t2_kill(pid_file):
 
 def paired(target, frames, threads, baseline, t0="", t2="", middle="", t2_first=False):
     """Runs CameraFeed and the Classifier together: (exit, CameraFeed's output, the Classifiers' outputs, problems).
-    middle runs after both have started, with the Classifier's pid in $C; a restarted one writes t2b.log."""
+    middle runs after both have started, with the Classifier's pid in $C; a restarted one writes t2b.log. Each starts
+    after SETTLE_SECONDS idle (see there)."""
+    time.sleep(SETTLE_SECONDS)
     classifier = f"{T2_DIR}/run.sh --exit-after-writer --threads {threads} {t2}".rstrip()
     feed = f"./CameraFeed {frames} {t0}".rstrip()
     start_t2 = f"{classifier} > t2.log 2> t2.err & C=$!; echo $C > t2.pid"
@@ -263,7 +265,7 @@ def paired(target, frames, threads, baseline, t0="", t2="", middle="", t2_first=
     first = f"{start_t2}; sleep 5; {start_t0}" if t2_first else f"{start_t0}; sleep 1; {start_t2}"
     # the Classifier exits by itself once CameraFeed's memory is gone; a watchdog ends it 15 s later if not
     script = (f"( rm -f t2.log t2b.log t2.pid {VISION}; {first}; {middle + '; ' if middle else ''}wait $P; E=$?; "
-              "( sleep 15; kill -9 $C 2>/dev/null ) & W=$!; wait $C; echo \"[T2EXIT] $?\"; kill $W 2>/dev/null; "
+              f"{watchdog('$C', 15)} W=$!; wait $C; echo \"[T2EXIT] $?\"; kill -9 $W 2>/dev/null; "
               "cat feed.log; echo '[SPLIT]'; cat t2.log; [ -f t2b.log ] && { echo '[SPLIT2]'; cat t2b.log; }; exit $E )")
     try:
         code, out = target.run(script, frames // 15 + 60)
@@ -413,6 +415,10 @@ def tier2_first(target, frames, threads, baseline):
     return report(problems, info, t2_summary(t2_out))
 
 
+# Idle before each Tier 2 case, so one case's 4-thread inference (heat, processes still exiting) doesn't count against
+# the next one's timing rule. Until 2026-12-14 Target.run waited out its whole kill timer after every command, which
+# left about this much by accident; the rule's limits were measured that way, and cases run back to back fail it.
+SETTLE_SECONDS = 60
 TIER2 = ("inference", "control", "gc-stress", "kill-restart", "stop-cont", "fuzz", "tier2-first")
 
 

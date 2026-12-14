@@ -226,6 +226,9 @@
       "QClr.PiHw.Framebuffer": {
         "type": "Project"
       },
+      "qclr.tflite": {
+        "type": "Project"
+      },
       "qclr.usb": {
         "type": "Project"
       }

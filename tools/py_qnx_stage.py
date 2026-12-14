@@ -16,8 +16,10 @@ licence, build time). Each is checked as tools/ort_qnx_stage.py does (signature 
 signed index, datahash). Member names must be relative paths of plain names; links must stay inside the tree. The
 tree is unpacked into <work>/stage-<arch> and goes to <remote> (default /data/qclr-py; a folder this tool made, marked
 by .qclr-py-stage). With --image-mb it goes into a qnx6 volume of its own instead: <remote>.img, served by
-devb-loopback as /dev/qclrpy0 and formatted with the SDP's mkqnx6fs (--sdp) with --inodes inodes, mounted at <remote>
-(our Pi's /data has only 3072 inodes; Python is ~4700 files). After a reboot, --mount-only serves and mounts it again.
+devb-loopback as /dev/<prefix>0 (the folder name's letters, starting "qclr": /dev/qclrpy0 for /data/qclr-py, so each
+staged folder has its own) and formatted with the SDP's mkqnx6fs (--sdp) with --inodes inodes, mounted at <remote>
+(our Pi's /data has only 3072 inodes; Python is ~4700 files). After a reboot, --mount-only serves and mounts it again;
+neither mounts a device that serves another image.
 
 With --sdp, every staged ELF file's NEEDED is checked (the SDP's readelf): a library that isn't staged or in the SDP's
 target folders is looked up as so:<name> in the indexes and its package added, until nothing more resolves (Pillow's
@@ -38,7 +40,6 @@ DEFAULT_PACKAGES = ("python3", "python3-numpy", "python3-pillow", "python3-tflit
                     "libjpeg-turbo", "tiff", "openjpeg", "libxcb", "lcms2", "freetype", "libwebp", "libwebpdemux",
                     "libwebpmux")
 STAGE_MARK = ".qclr-py-stage"
-LOOP_DEV = "qclrpy"  # devb-loopback prefix: /dev/qclrpy0
 MKFS_TMP = "/tmp/qclr-py-mkqnx6fs"
 SYSTEM_PREFIX = "qnx-"
 
@@ -234,10 +235,26 @@ def check_links(stage, seen):
                     fail(f"link {name} -> {target} passes through the link {'/'.join(here)}")
 
 
+def loop_dev(remote):
+    """The devb-loopback prefix for <remote>.img, one per staged folder: its name's letters, starting "qclr"
+    (/data/qclr-py -> qclrpy, so /dev/qclrpy0 as before; /data/qclr-tflite -> qclrtflite)."""
+    name = re.sub(r"[^a-z]", "", PurePosixPath(remote).name.lower())
+    return (name if name.startswith("qclr") else "qclr" + name)[:24]
+
+
+def owner_check(a):
+    """Shell that exits 8 if /dev/<prefix>0 is served for an image other than <remote>.img (two folders whose names
+    share their letters), so nothing mounts another volume."""
+    dev, image = loop_dev(a.remote), a.remote + ".img"
+    fd, note = shlex.quote(f"fd={image}"), shlex.quote(f"/dev/{dev}0 serves another image than {image}")
+    return (f"if pidin -p devb-loopback arg 2>/dev/null | grep -F 'prefix={dev},' | grep -v -F {fd} | grep -q .; "
+            f"then echo {note} >&2; exit 8; fi")
+
+
 def volume_commands(a):
     """Shell for serving <remote>.img through devb-loopback and mounting it at <remote> (sync=ignore: qnx6 refuses a
     read-write mount on a device without a hardware sync; the tree can be staged again after a power cut)."""
-    image, dev = shlex.quote(a.remote + ".img"), LOOP_DEV
+    image, dev = shlex.quote(a.remote + ".img"), loop_dev(a.remote)
     return image, (f"devb-loopback loopback async,prefix={dev},fd={image} </dev/null >/dev/null 2>&1 && "
                    f"waitfor /dev/{dev}0 10"), f"mkdir -p {shlex.quote(a.remote)} && mount -t qnx6 -o sync=ignore /dev/{dev}0 {shlex.quote(a.remote)}"
 
@@ -248,7 +265,7 @@ def volume_down(a, ssh):
     own = re.compile(rf"fd={re.escape(image)}(?=[\s,]|$)")  # not fd=<image>.bak
     pids = " ".join(l.split()[0] for l in ssh("pidin -p devb-loopback arg 2>/dev/null; true").splitlines()
                     if own.search(l) and l.split()[0].isdigit())
-    ssh(f"umount {shlex.quote(a.remote)} 2>/dev/null; " + (f"kill {pids}; i=0; while [ -e /dev/{LOOP_DEV}0 ] && "
+    ssh(f"umount {shlex.quote(a.remote)} 2>/dev/null; " + (f"kill {pids}; i=0; while [ -e /dev/{loop_dev(a.remote)}0 ] && "
                                                            f"[ $i -lt 10 ]; do sleep 1; i=$((i+1)); done; " if pids else "") + "true")
 
 
@@ -264,7 +281,7 @@ def volume_up(a, ssh, ssh_opts, target):
     ssh(f"if test -e {remote} && ! test -f {mark} && [ -n \"$(ls -A {remote} 2>/dev/null)\" ]; then "
         f"echo 'not made by py_qnx_stage.py' >&2; exit 3; fi; "
         f"if test -e {image} && ! test -f {image_mark}; then echo '{a.remote}.img not made by py_qnx_stage.py' >&2; "
-        f"exit 3; fi; [ ! -e /dev/{LOOP_DEV}0 ] || exit 9; rm -rf {remote} {image} {image_mark} && sync")
+        f"exit 3; fi; {owner_check(a)}; [ ! -e /dev/{loop_dev(a.remote)}0 ] || exit 9; rm -rf {remote} {image} {image_mark} && sync")
     mkfs = sdp_target(a.sdp, a.arch) / "sbin" / "mkqnx6fs"
     if not mkfs.is_file():
         fail(f"no {mkfs}")
@@ -272,7 +289,7 @@ def volume_up(a, ssh, ssh_opts, target):
     if r.returncode:
         fail("scp of mkqnx6fs failed")
     ssh(f"chmod 700 {MKFS_TMP} && truncate -s {a.image_mb}m {image} && touch {image_mark} && {serve} && "
-        f"{MKFS_TMP} -q -i {a.inodes} /dev/{LOOP_DEV}0 && {mount} && touch {mark}; rc=$?; rm -f {MKFS_TMP}; exit $rc")
+        f"{MKFS_TMP} -q -i {a.inodes} /dev/{loop_dev(a.remote)}0 && {mount} && touch {mark}; rc=$?; rm -f {MKFS_TMP}; exit $rc")
 
 
 def main():
@@ -314,8 +331,8 @@ def main():
         if not a.host:
             fail("--mount-only needs --host")
         image, serve, mount = volume_commands(a)
-        ssh(f"[ -e /dev/{LOOP_DEV}0 ] || {{ test -f {image} && {serve}; }} && "
-            f"{{ test -f {shlex.quote(a.remote + '/' + STAGE_MARK)} || {mount}; }}")
+        ssh(f"{owner_check(a)}; [ -e /dev/{loop_dev(a.remote)}0 ] || {{ test -f {image} && {serve}; }} && "
+            f"{{ test -f {shlex.quote(a.remote + '/' + STAGE_MARK)} || {{ {mount}; }}; }}")  # mount is "mkdir && mount"
         print(f"mounted {a.remote} on {a.host}")
         return
 
