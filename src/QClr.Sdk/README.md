@@ -18,7 +18,7 @@ QCLR has multiple tiers for .NET execution. The .NET project's target framework 
 ## Usage
 
 ```xml
-<Project Sdk="QClr.Sdk/0.2.1-preview">
+<Project Sdk="QClr.Sdk/0.2.2-preview">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -42,7 +42,7 @@ Targets are added with `qclr-run`, which this package carries (`dotnet nuget loc
 cache's folder):
 
 ```
-dotnet exec "<global-packages>/qclr.sdk/0.2.1-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --identity ~/.ssh/id_ed25519
+dotnet exec "<global-packages>/qclr.sdk/0.2.2-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --identity ~/.ssh/id_ed25519
 ```
 
 The user is `qnxuser` unless `--user` names another. Without `--identity`, the target logs in with a password: the

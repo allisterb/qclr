@@ -1,7 +1,7 @@
 """Packs QCLR's libraries for nuget.org: QClr.Qnx, QClr.PiHw.Framebuffer, QClr.PiHw.RobotHat and QClr.TFLite (Mono,
 net10.0) and QClr.Usb (Tier 0, netrt1.0), at QClr.Sdk's version, from committed sources, then checks each .nupkg.
 
-Usage: python -I tools/qclr_lib_pack.py --version 0.2.1-preview --out DIR [--allow-dirty]
+Usage: python -I tools/qclr_lib_pack.py --version 0.2.2-preview --out DIR [--allow-dirty]
 
   --version      the packages' version (QClr.Sdk's); it must have a prerelease label
   --out          folder for the .nupkg files, outside the repository

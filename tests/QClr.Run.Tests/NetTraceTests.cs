@@ -691,7 +691,7 @@ public sealed class NetTraceTests
     public void Read_CutInsideTheStreamHeader_IsAFormatException(int cut)
     {
         // a program killed as EventPipe opened its file leaves only part of the header; qclr-run's callers catch
-        // FormatException (gc-trace's error, CollectGcTrace's warning), so nothing else may escape
+        // FormatException (trace's error, CollectGcTrace's warning), so nothing else may escape
         var data = new NetTraceBuilder().Trace().ToArray();
 
         Rejected(data[..cut]);

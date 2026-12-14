@@ -2,7 +2,7 @@
   "name": "qclr-toolkit",
   "displayName": "QCLR Toolkit",
   "description": "Build, run and debug C# programs on QNX targets with QCLR",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "preview": true,
   "publisher": "AllisterBeharry",
   "license": "MIT",
@@ -50,7 +50,7 @@
     "onDebugInitialConfigurations",
     "onDebugDynamicConfigurations:qclr",
     "onCommand:workbench.action.tasks.runTask",
-    "onCommand:qclr.openGcTrace",
+    "onCommand:qclr.openTrace",
     "workspaceContains:**/*.csproj"
   ],
   "contributes": {
@@ -85,10 +85,10 @@
           "markdownDescription": "In a workspace with a `QClr.Sdk` project, F5 and Ctrl+F5 run **QCLR: Debug on QNX** (the folder's `qclr` launch configurations, or its project) instead of VS Code's selected launch configuration. A workspace-wide switch: turn it off to use VS Code's own Start Debugging.",
           "scope": "window"
         },
-        "qclr.gcTrace.openPanel": {
+        "qclr.trace.openPanel": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Open the GC pauses panel when a run with `\"gcTrace\": true` (Mono) ends and qclr-run has written its GC trace. **QCLR: Open GC Trace** opens a saved one.",
+          "markdownDescription": "Open the GC pauses panel when a run with `\"trace\": true` (Mono) ends and qclr-run has written its GC trace. **QCLR: Open Trace** opens a saved one.",
           "scope": "window"
         }
       }
@@ -120,8 +120,8 @@
         "category": "QCLR"
       },
       {
-        "command": "qclr.openGcTrace",
-        "title": "Open GC Trace",
+        "command": "qclr.openTrace",
+        "title": "Open Trace",
         "category": "QCLR"
       }
     ],
@@ -231,9 +231,9 @@
                 "description": "Steps stay in the app's own assemblies (on Mono those outside the runtime's folder, package assemblies included; on nanoCLR those with source lines, mscorlib aside); with the \"All exceptions\" filter, an exception is skipped when none of the app's frames is on the stack. Breakpoints are never filtered.",
                 "default": true
               },
-              "gcTrace": {
+              "trace": {
                 "type": "boolean",
-                "description": "Mono (net10.0) only: record every garbage-collection pause of the run (EventPipe in file mode on the target; no diagnostic port is opened). When the program ends, qclr-run writes <name>.gc.json in the project's output folder and the GC pauses panel opens (setting qclr.gcTrace.openPanel). Adds a little work to each GC pause.",
+                "description": "Mono (net10.0) only: record every garbage-collection pause of the run (EventPipe in file mode on the target; no diagnostic port is opened). When the program ends, qclr-run writes <name>.trace.json in the project's output folder and the GC pauses panel opens (setting qclr.trace.openPanel). Adds a little work to each GC pause.",
                 "default": false
               }
             }

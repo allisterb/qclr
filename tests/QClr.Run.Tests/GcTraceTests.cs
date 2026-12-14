@@ -72,7 +72,7 @@ public sealed class GcTraceTests
     [Fact]
     public void Conflict_EveryVariableTheTraceSets_IsAConflict()
     {
-        // each variable --gc-trace sets would override the user's own; COMPlus_ is the same setting's other prefix
+        // each variable --trace sets would override the user's own; COMPlus_ is the same setting's other prefix
         foreach (var (name, _) in GcTrace.MonoEnvironment("/x"))
         {
             Assert.Equal(name, GcTrace.Conflict([new(name, "0")]));

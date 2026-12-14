@@ -237,14 +237,14 @@ public sealed class RunnerTests
         Assert.Equal(Runner.MonoExec(MonoApp, MonoRt, "App", [], ["a"]), Runner.Exec(MonoRequest(arguments: ["a"]), MonoApp, MonoRt));
     }
 
-    // --gc-trace (task 0027 phase 1): the run's command gets GcTrace.MonoEnvironment after the user's variables; run.sh never does
+    // --trace (task 0027 phase 1): the run's command gets GcTrace.MonoEnvironment after the user's variables; run.sh never does
 
     private const string Shmem = "/dev/shmem/qclr-gc-0123456789abcdef0123456789abcdef.nettrace";
 
     [Fact]
     public void Command_MonoWithGcTraceEnvironment_GoldenString_AfterTheUsersVariables()
     {
-        var request = MonoRequest([new("MSG", "a b")], ["x"]) with { GcTrace = "C:/out/gc.json" };
+        var request = MonoRequest([new("MSG", "a b")], ["x"]) with { Trace = "C:/out/gc.json" };
 
         var command = Runner.Command(request with { Environment = [.. request.Environment, .. GcTrace.MonoEnvironment(Shmem)] }, MonoApp, MonoRt);
 
@@ -259,12 +259,12 @@ public sealed class RunnerTests
 
     [Fact]
     public void Command_GcTraceField_DoesNotChangeTheCommandByItself() =>
-        Assert.Equal(Runner.Command(MonoRequest(), MonoApp, MonoRt), Runner.Command(MonoRequest() with { GcTrace = "C:/out/gc.json" }, MonoApp, MonoRt));
+        Assert.Equal(Runner.Command(MonoRequest(), MonoApp, MonoRt), Runner.Command(MonoRequest() with { Trace = "C:/out/gc.json" }, MonoApp, MonoRt));
 
     [Fact]
     public void StartScript_MonoWithGcTrace_HasNoTracingVariables()
     {
-        var script = Runner.StartScript(MonoRequest() with { GcTrace = "C:/out/gc.json" }, MonoApp, MonoRt);
+        var script = Runner.StartScript(MonoRequest() with { Trace = "C:/out/gc.json" }, MonoApp, MonoRt);
 
         Assert.Equal(Runner.StartScript(MonoRequest(), MonoApp, MonoRt), script);
         Assert.DoesNotContain("EventPipe", script);
@@ -272,7 +272,7 @@ public sealed class RunnerTests
     }
 
     [Fact]
-    public void RunRequest_GcTrace_IsNullByDefault() => Assert.Null(MonoRequest().GcTrace);
+    public void RunRequest_GcTrace_IsNullByDefault() => Assert.Null(MonoRequest().Trace);
 
     [Fact]
     public void MonoExec_GcTraceEnvironment_ReachesTheProgramWhenRunBySh()

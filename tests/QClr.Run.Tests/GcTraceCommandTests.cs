@@ -11,7 +11,7 @@ using Xunit;
 using Row = NetTraceBuilder.Row;
 
 /// <summary>
-/// qclr-run's <c>--gc-trace</c> option, the <c>gc-trace IN OUT</c> command and the summary line (task 0027 phase 1),
+/// qclr-run's <c>--trace</c> option, the <c>trace IN OUT</c> command and the summary line (task 0027 phase 1),
 /// through the tool's entry point as <see cref="ProgramTests"/> does: targets have an empty known_hosts file, so a run
 /// that gets past its checks fails at once with "has no key" instead of touching the network.
 /// </summary>
@@ -75,55 +75,55 @@ public sealed class GcTraceCommandTests : IDisposable
     private static RunRequest Request(string runtime, params KeyValuePair<string, string>[] environment) =>
         new(runtime, "App", "x86_64", [], [], environment, [], Verbose: false);
 
-    // GcTraceOption
+    // TraceOption
 
     [Fact]
-    public void GcTraceOption_Absent_IsNull() => Assert.Null(Program.GcTraceOption(null, Request("mono")));
+    public void TraceOption_Absent_IsNull() => Assert.Null(Program.TraceOption(null, Request("mono")));
 
     [Fact]
-    public void GcTraceOption_Mono_IsTheFullPath()
+    public void TraceOption_Mono_IsTheFullPath()
     {
         using var _ = new CurrentDirectoryScope(temp.Path);
 
-        Assert.Equal(Path.Combine(temp.Path, "out", "gc.json"), Program.GcTraceOption(Path.Combine("out", "gc.json"), Request("mono")));
+        Assert.Equal(Path.Combine(temp.Path, "out", "gc.json"), Program.TraceOption(Path.Combine("out", "gc.json"), Request("mono")));
     }
 
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
-    public void GcTraceOption_EmptyName_IsQclr1043(string path)
+    public void TraceOption_EmptyName_IsQclr1043(string path)
     {
-        var e = Assert.Throws<ToolException>(() => Program.GcTraceOption(path, Request("mono")));
+        var e = Assert.Throws<ToolException>(() => Program.TraceOption(path, Request("mono")));
 
-        Assert.Equal("qclr-run : error QCLR1043: --gc-trace needs a file name", e.CanonicalLine);
+        Assert.Equal("qclr-run : error QCLR1043: --trace needs a file name", e.CanonicalLine);
     }
 
     [Theory]
-    [InlineData("nanoclr", "--gc-trace is for Mono apps; nanoCLR's isn't supported yet")]
-    [InlineData("native", "--gc-trace is for Mono apps: a Tier 0 program has no garbage collector")]
-    public void GcTraceOption_OtherRuntimes_AreQclr1043(string runtime, string message) =>
+    [InlineData("nanoclr", "--trace is for Mono apps; nanoCLR's isn't supported yet")]
+    [InlineData("native", "--trace is for Mono apps: a Tier 0 program has no garbage collector")]
+    public void TraceOption_OtherRuntimes_AreQclr1043(string runtime, string message) =>
         Assert.Equal($"qclr-run : error QCLR1043: {message}",
-                     Assert.Throws<ToolException>(() => Program.GcTraceOption("gc.json", Request(runtime))).CanonicalLine);
+                     Assert.Throws<ToolException>(() => Program.TraceOption("gc.json", Request(runtime))).CanonicalLine);
 
     [Theory]
     [InlineData("MONO_DIAGNOSTICS")]
     [InlineData("DOTNET_EventPipeConfig")]
     [InlineData("DOTNET_EnableEventPipe")]
     [InlineData("DOTNET_EnableDiagnostics")]
-    public void GcTraceOption_UserVariableItSets_IsQclr1043NamingIt(string name) =>
-        Assert.Equal($"qclr-run : error QCLR1043: --gc-trace sets the EventPipe and MONO_DIAGNOSTICS variables itself; remove --env {name}",
-                     Assert.Throws<ToolException>(() => Program.GcTraceOption("gc.json", Request("mono", new("MSG", "x"), new(name, "1")))).CanonicalLine);
+    public void TraceOption_UserVariableItSets_IsQclr1043NamingIt(string name) =>
+        Assert.Equal($"qclr-run : error QCLR1043: --trace sets the EventPipe and MONO_DIAGNOSTICS variables itself; remove --env {name}",
+                     Assert.Throws<ToolException>(() => Program.TraceOption("gc.json", Request("mono", new("MSG", "x"), new(name, "1")))).CanonicalLine);
 
     [Fact]
-    public void GcTraceOption_OtherUserVariables_AreFine() =>
-        Assert.NotNull(Program.GcTraceOption("gc.json", Request("mono", new("MONO_PATH", "/x"), new("DOTNET_gcServer", "1"))));
+    public void TraceOption_OtherUserVariables_AreFine() =>
+        Assert.NotNull(Program.TraceOption("gc.json", Request("mono", new("MONO_PATH", "/x"), new("DOTNET_gcServer", "1"))));
 
-    // run --gc-trace, through the entry point
+    // run --trace, through the entry point
 
     [Fact]
     public async Task Run_MonoWithGcTrace_GoesOnToConnect()
     {
-        var (code, _, error) = await RunTool(["run", "--gc-trace", temp.Combine("gc.json"), .. Mono()]);
+        var (code, _, error) = await RunTool(["run", "--trace", temp.Combine("gc.json"), .. Mono()]);
 
         Assert.Equal(125, code);
         Assert.Contains("has no key in", error);
@@ -133,25 +133,25 @@ public sealed class GcTraceCommandTests : IDisposable
     [Fact]
     public async Task Run_NanoClrWithGcTrace_IsQclr1043BeforeConnecting()
     {
-        var (code, _, error) = await RunTool(["run", .. NanoClr(), "--gc-trace", temp.Combine("gc.json")]);
+        var (code, _, error) = await RunTool(["run", .. NanoClr(), "--trace", temp.Combine("gc.json")]);
 
         Assert.Equal(125, code);
-        Assert.Equal("qclr-run : error QCLR1043: --gc-trace is for Mono apps; nanoCLR's isn't supported yet", error.Trim());
+        Assert.Equal("qclr-run : error QCLR1043: --trace is for Mono apps; nanoCLR's isn't supported yet", error.Trim());
     }
 
     [Fact]
     public async Task Run_NativeWithGcTrace_IsQclr1043BeforeConnecting()
     {
-        var (code, _, error) = await RunTool(["run", .. Native(), "--gc-trace", temp.Combine("gc.json")]);
+        var (code, _, error) = await RunTool(["run", .. Native(), "--trace", temp.Combine("gc.json")]);
 
         Assert.Equal(125, code);
-        Assert.Equal("qclr-run : error QCLR1043: --gc-trace is for Mono apps: a Tier 0 program has no garbage collector", error.Trim());
+        Assert.Equal("qclr-run : error QCLR1043: --trace is for Mono apps: a Tier 0 program has no garbage collector", error.Trim());
     }
 
     [Fact]
     public async Task Run_GcTraceWithUserEventPipeVariable_IsQclr1043BeforeConnecting()
     {
-        var (code, _, error) = await RunTool(["run", "--env", "DOTNET_EventPipeOutputPath=/tmp/x", "--gc-trace", temp.Combine("gc.json"), .. Mono()]);
+        var (code, _, error) = await RunTool(["run", "--env", "DOTNET_EventPipeOutputPath=/tmp/x", "--trace", temp.Combine("gc.json"), .. Mono()]);
 
         Assert.Equal(125, code);
         Assert.EndsWith("remove --env DOTNET_EventPipeOutputPath", error.Trim());
@@ -160,28 +160,28 @@ public sealed class GcTraceCommandTests : IDisposable
     [Fact]
     public async Task Run_GcTraceEmpty_IsQclr1043()
     {
-        var (_, _, error) = await RunTool(["run", "--gc-trace", "", .. Mono()]);
+        var (_, _, error) = await RunTool(["run", "--trace", "", .. Mono()]);
 
-        Assert.Equal("qclr-run : error QCLR1043: --gc-trace needs a file name", error.Trim());
+        Assert.Equal("qclr-run : error QCLR1043: --trace needs a file name", error.Trim());
     }
 
     [Fact]
     public async Task Deploy_GcTrace_IsQclr1043()
     {
-        var (code, _, error) = await RunTool(["deploy", "--gc-trace", temp.Combine("gc.json"), .. Mono()]);
+        var (code, _, error) = await RunTool(["deploy", "--trace", temp.Combine("gc.json"), .. Mono()]);
 
         Assert.Equal(125, code);
-        Assert.Equal("qclr-run : error QCLR1043: --gc-trace is for run, not deploy: run.sh never traces", error.Trim());
+        Assert.Equal("qclr-run : error QCLR1043: --trace is for run, not deploy: run.sh never traces", error.Trim());
     }
 
     [Fact]
     public async Task Deploy_GcTraceInAResponseFile_IsQclr1043Too()
     {
-        var rsp = temp.File("deploy.rsp", string.Join("\r\n", [.. Mono(), "--gc-trace", "gc.json"]) + "\r\n");
+        var rsp = temp.File("deploy.rsp", string.Join("\r\n", [.. Mono(), "--trace", "gc.json"]) + "\r\n");
 
         var (_, _, error) = await RunTool("deploy", "@" + rsp);
 
-        Assert.Equal("qclr-run : error QCLR1043: --gc-trace is for run, not deploy: run.sh never traces", error.Trim());
+        Assert.Equal("qclr-run : error QCLR1043: --trace is for run, not deploy: run.sh never traces", error.Trim());
     }
 
     [Fact]
@@ -189,11 +189,11 @@ public sealed class GcTraceCommandTests : IDisposable
     {
         var (_, output, _) = await RunTool("--help");
 
-        Assert.Contains("[--gc-trace FILE.json (Mono)]", output);
-        Assert.Contains("qclr-run gc-trace IN.nettrace OUT.json", output);
+        Assert.Contains("[--trace FILE.json (Mono)]", output);
+        Assert.Contains("qclr-run trace IN.nettrace OUT.json", output);
     }
 
-    // gc-trace IN OUT
+    // trace IN OUT
 
     private string FixtureCopy()
     {
@@ -207,11 +207,11 @@ public sealed class GcTraceCommandTests : IDisposable
     {
         var output = temp.Combine("out", "gc.json");
 
-        var (code, stdout, error) = await RunTool("gc-trace", FixtureCopy(), output);
+        var (code, stdout, error) = await RunTool("trace", FixtureCopy(), output);
 
         Assert.Equal(0, code);
         Assert.Equal("", error);
-        Assert.Equal($"[qclr-run] gc trace: {output} (26 pauses, max 2.316 ms, total 37.282 ms)", stdout.Trim());
+        Assert.Equal($"[qclr-run] trace: {output} (26 pauses, max 2.316 ms, total 37.282 ms)", stdout.Trim());
         using var json = JsonDocument.Parse(File.ReadAllText(output));
         var root = json.RootElement;
         Assert.Equal("qclr-gc-trace", root.GetProperty("format").GetString());
@@ -232,9 +232,9 @@ public sealed class GcTraceCommandTests : IDisposable
         var input = FixtureCopy();
         using var _ = new CurrentDirectoryScope(temp.Path);
 
-        var (_, stdout, _) = await RunTool("gc-trace", input, "rel.json");
+        var (_, stdout, _) = await RunTool("trace", input, "rel.json");
 
-        Assert.StartsWith($"[qclr-run] gc trace: {Path.Combine(temp.Path, "rel.json")} (", stdout);
+        Assert.StartsWith($"[qclr-run] trace: {Path.Combine(temp.Path, "rel.json")} (", stdout);
     }
 
     [Fact]
@@ -244,7 +244,7 @@ public sealed class GcTraceCommandTests : IDisposable
         File.WriteAllBytes(input, new NetTraceBuilder().Trace().MetadataBlock(true, new NetTraceBuilder.Meta(2, "P", 1, "E", []))
                                                        .EventBlock(true, [new Row(2, 1, 1, 10, [])]).ToArray());
 
-        var (code, stdout, _) = await RunTool("gc-trace", input, temp.Combine("o.json"));
+        var (code, stdout, _) = await RunTool("trace", input, temp.Combine("o.json"));
 
         Assert.Equal(0, code);
         Assert.EndsWith("(0 pauses, max 0 ms, total 0 ms)", stdout.Trim());
@@ -258,7 +258,7 @@ public sealed class GcTraceCommandTests : IDisposable
             .EventBlock(true, [new Row(1, 1, 77, 2_000, NetTraceBuilder.GcPayload(6)), new Row(1, 4, 77, 2_500, NetTraceBuilder.GcPayload(11))])
             .ToArray(endTag: false));
 
-        var (code, stdout, _) = await RunTool("gc-trace", input, temp.Combine("o.json"));
+        var (code, stdout, _) = await RunTool("trace", input, temp.Combine("o.json"));
 
         Assert.Equal(0, code);
         Assert.EndsWith("(1 pauses, max 0.5 ms, total 0.5 ms, trace cut short, 2 events lost)", stdout.Trim());
@@ -269,7 +269,7 @@ public sealed class GcTraceCommandTests : IDisposable
     {
         var input = temp.File("bad.nettrace", "not a trace at all");
 
-        var (code, stdout, error) = await RunTool("gc-trace", input, temp.Combine("o.json"));
+        var (code, stdout, error) = await RunTool("trace", input, temp.Combine("o.json"));
 
         Assert.Equal(125, code);
         Assert.Equal("", stdout);
@@ -283,7 +283,7 @@ public sealed class GcTraceCommandTests : IDisposable
         var input = temp.Combine("cut.nettrace");
         File.WriteAllBytes(input, NetTraceTests.FileModeFixture()[..20]);
 
-        var (code, _, error) = await RunTool("gc-trace", input, temp.Combine("o.json"));
+        var (code, _, error) = await RunTool("trace", input, temp.Combine("o.json"));
 
         Assert.Equal(125, code);
         Assert.StartsWith("qclr-run : error QCLR1043: ", error);
@@ -292,7 +292,7 @@ public sealed class GcTraceCommandTests : IDisposable
     [Fact]
     public async Task GcTraceCommand_MissingInput_IsAnErrorWithoutAnOutputFile()
     {
-        var (code, _, error) = await RunTool("gc-trace", temp.Combine("missing.nettrace"), temp.Combine("o.json"));
+        var (code, _, error) = await RunTool("trace", temp.Combine("missing.nettrace"), temp.Combine("o.json"));
 
         Assert.Equal(125, code);
         Assert.StartsWith("qclr-run : error : ", error);
@@ -306,10 +306,34 @@ public sealed class GcTraceCommandTests : IDisposable
         var input = temp.Combine("huge.nettrace");
         using (var f = File.Create(input)) f.SetLength(Runner.MaxGcTraceBytes + 1);
 
-        var (code, _, error) = await RunTool("gc-trace", input, temp.Combine("o.json"));
+        var (code, _, error) = await RunTool("trace", input, temp.Combine("o.json"));
 
         Assert.Equal(125, code);
         Assert.Equal($"qclr-run : error QCLR1043: {input} is 256 MiB, over the 256 MiB a GC trace may be", error.Trim());
+    }
+
+    // task 0028 renamed gc-trace/--gc-trace to trace/--trace with no alias: the old names were never released
+
+    [Fact]
+    public async Task GcTraceCommand_OldName_IsUnknown()
+    {
+        var (code, stdout, error) = await RunTool("gc-trace", FixtureCopy(), temp.Combine("o.json"));
+
+        Assert.Equal(125, code);
+        Assert.Equal("", stdout);
+        Assert.Equal("qclr-run : error: unknown command 'gc-trace' (qclr-run --help)", error.Trim());
+        Assert.False(File.Exists(temp.Combine("o.json")));
+    }
+
+    [Fact]
+    public async Task Run_OldGcTraceOption_IsUnknown()
+    {
+        var (code, _, error) = await RunTool(["run", "--gc-trace", temp.Combine("gc.json"), .. Mono()]);
+
+        Assert.Equal(125, code);
+        Assert.Equal("qclr-run : error: unknown option --gc-trace", error.Trim());
+        Assert.DoesNotContain("has no key in", error);
+        Assert.False(File.Exists(temp.Combine("gc.json")));
     }
 
     [Fact]
@@ -321,29 +345,29 @@ public sealed class GcTraceCommandTests : IDisposable
     [InlineData("a|b|c")]
     public async Task GcTraceCommand_WrongArgumentCount_IsQclr1043Usage(string args)
     {
-        var (code, _, error) = await RunTool(["gc-trace", .. args.Split('|', StringSplitOptions.RemoveEmptyEntries)]);
+        var (code, _, error) = await RunTool(["trace", .. args.Split('|', StringSplitOptions.RemoveEmptyEntries)]);
 
         Assert.Equal(125, code);
-        Assert.Equal("qclr-run : error QCLR1043: gc-trace IN.nettrace OUT.json", error.Trim());
+        Assert.Equal("qclr-run : error QCLR1043: trace IN.nettrace OUT.json", error.Trim());
     }
 
-    // GcTraceLine
+    // TraceLine
 
     [Fact]
-    public void GcTraceLine_UsesInvariantNumbersWhateverTheCulture()
+    public void TraceLine_UsesInvariantNumbersWhateverTheCulture()
     {
         var trace = NetTrace.Read(NetTraceTests.FileModeFixture(), GcTrace.Keep);
         var saved = CultureInfo.CurrentCulture;
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
         try
         {
-            Assert.Equal("[qclr-run] gc trace: C:/x/gc.json (26 pauses, max 2.316 ms, total 37.282 ms)",
-                         Program.GcTraceLine("C:/x/gc.json", trace, GcTrace.Analyze(trace)));
+            Assert.Equal("[qclr-run] trace: C:/x/gc.json (26 pauses, max 2.316 ms, total 37.282 ms)",
+                         Program.TraceLine("C:/x/gc.json", trace, GcTrace.Analyze(trace)));
         }
         finally { CultureInfo.CurrentCulture = saved; }
     }
 
     [Fact]
-    public void GcTraceLine_StartsWithThePrefix() =>
-        Assert.Equal("[qclr-run] gc trace: ", GcTrace.Prefix);
+    public void TraceLine_StartsWithThePrefix() =>
+        Assert.Equal("[qclr-run] trace: ", GcTrace.Prefix);
 }

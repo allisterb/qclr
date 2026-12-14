@@ -15,13 +15,13 @@ using Renci.SshNet.Common;
 /// What to run: the app's files, the runtime's files, and how (task 0011, "Running"). <see cref="Natives"/> are the
 /// Mono app's native libraries for the target's architecture (task 0012); their files are also in <see cref="AppFiles"/>.
 /// <see cref="Debug"/> starts the program held for a debugger: Mono under its soft-debugger agent (task 0013), nanoCLR
-/// under its wire-protocol debugger with a token (task 0014). <see cref="GcTrace"/> is the local JSON file a Mono run's
+/// under its wire-protocol debugger with a token (task 0014). <see cref="Trace"/> is the local JSON file a Mono run's
 /// GC trace goes to (task 0027).
 /// </summary>
 public sealed record RunRequest(string Runtime, string AppName, string Arch, IReadOnlyList<DeployFile> AppFiles,
                                 IReadOnlyList<DeployFile> RuntimeFiles, IReadOnlyList<KeyValuePair<string, string>> Environment,
                                 IReadOnlyList<string> ProgramArguments, bool Verbose, IReadOnlyList<NativeLibrary>? Natives = null,
-                                DebugOptions? Debug = null, string? GcTrace = null);
+                                DebugOptions? Debug = null, string? Trace = null);
 
 /// <summary>
 /// Deploys an app, runs it on the target, streams its output and stops it on Ctrl+C (or <see cref="RequestStop"/>).
@@ -313,10 +313,10 @@ public sealed partial class Runner
                     if (request.Runtime == "nanoclr") foreach (var l in SymbolsLines(request.AppFiles)) Console.Error.WriteLine(l);
                     Console.Error.WriteLine(ReadyLine(port, request.Runtime));
                 } : null;
-                // --gc-trace (task 0027): this run's command only gets the variables (run.sh never traces); the file has
+                // --trace (task 0027): this run's command only gets the variables (run.sh never traces); the file has
                 // a name of the run's own in /dev/shmem, which /data's inode limit and other users' runs can't touch
                 var started = request;
-                if (request.GcTrace is not null)
+                if (request.Trace is not null)
                 {
                     gcTraceRemote = $"/dev/shmem/qclr-gc-{Guid.NewGuid():N}.nettrace";
                     started = request with { Environment = [.. request.Environment, .. GcTrace.MonoEnvironment(gcTraceRemote)] };
@@ -330,14 +330,14 @@ public sealed partial class Runner
                 if (request.Runtime == "mono") ready?.Invoke();
             }
             var code = await StreamAsync(physicalRoot);
-            if (request.GcTrace is { } gcTrace)
+            if (request.Trace is { } gcTrace)
             {
                 if (!connectionLost) CollectGcTrace(gcTrace, request.AppName);
                 else if (gcTraceRemote is { } stranded)
                 {
                     // nothing can reach the target now: say where the file is, since /dev/shmem keeps it until a reboot
                     Console.Error.WriteLine($"[qclr-run] warning: the GC trace stays on {session.Target.Name} at {stranded}; copy it with " +
-                                            "scp and convert it with qclr-run gc-trace, or delete it");
+                                            "scp and convert it with qclr-run trace, or delete it");
                     gcTraceRemote = null;
                 }
             }
@@ -407,7 +407,7 @@ public sealed partial class Runner
             var trace = NetTrace.Read(data, GcTrace.Keep);
             var result = GcTrace.Analyze(trace);
             GcTrace.Write(localPath, GcTrace.ToDocument(trace, result, appName, session.Target.Name));
-            Console.Error.WriteLine(Program.GcTraceLine(localPath, trace, result));
+            Console.Error.WriteLine(Program.TraceLine(localPath, trace, result));
         }
         catch (Exception e) when (e is FormatException or IOException or UnauthorizedAccessException)
         {
@@ -725,7 +725,7 @@ public sealed partial class Runner
     // --debug's port forward to the agent, open for the whole run
     private ForwardedPortLocal? forward;
 
-    // --gc-trace's file on the target, until it is copied back and deleted
+    // --trace's file on the target, until it is copied back and deleted
     private string? gcTraceRemote;
 
     // StreamAsync lost the SSH connection: the target can't be reached to collect anything

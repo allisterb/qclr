@@ -47,10 +47,10 @@
                                  (NANO_POSIX_ENABLE_DEBUGGER); its native_assemblies.json must match
                                  QClrInterpreterBuild's. {arch} as there. In this repository: posix-qnx-{arch}-ipc-dbgon.
          QClrStopOnStdin         true: a "stop" line or the end of stdin stops the run as Ctrl+C does (for debug adapters).
-         QClrGcTrace             dotnet run, Mono only (task 0027): true, or a .json path (relative to the project).
+         QClrTrace               dotnet run, Mono only (task 0027): true, or a .json path (relative to the project).
                                  The run records every GC pause (EventPipe in file mode on the target, no diagnostic
-                                 port), and qclr-run writes them to that file (true: <name>.gc.json in the output
-                                 folder) and prints "[qclr-run] gc trace: PATH (...)". Other runtimes: warning QCLR1056.
+                                 port), and qclr-run writes them to that file (true: <name>.trace.json in the output
+                                 folder) and prints "[qclr-run] trace: PATH (...)". Other runtimes: warning QCLR1056.
          QClrRunVerbose          true shows qclr-run's progress and nanoCLR's startup output.
          QClrRunLocal            true runs a net10.0 build on this PC instead (not possible for nanoCLR or native).
          QClrDeployDir           absolute folder on the target for QClrDeploy (default <root>/apps/<name>-<runtime>).
@@ -277,13 +277,13 @@
     <PropertyGroup>
       <!-- NormalizePath: IntermediateOutputPath is absolute with UseArtifactsOutput -->
       <_QClrRunResponseFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'qclr-run.rsp'))</_QClrRunResponseFile>
-      <_QClrGcTracePath Condition="'$(QClrGcTrace)' != '' and '$(QClrGcTrace.ToLowerInvariant())' != 'false' and '$(QClrGcTrace.ToLowerInvariant())' != 'true'">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(QClrGcTrace)'))</_QClrGcTracePath>
-      <_QClrGcTracePath Condition="'$(QClrGcTrace.ToLowerInvariant())' == 'true'">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(OutDir)', '$(AssemblyName).gc.json'))</_QClrGcTracePath>
+      <_QClrTracePath Condition="'$(QClrTrace)' != '' and '$(QClrTrace.ToLowerInvariant())' != 'false' and '$(QClrTrace.ToLowerInvariant())' != 'true'">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(QClrTrace)'))</_QClrTracePath>
+      <_QClrTracePath Condition="'$(QClrTrace.ToLowerInvariant())' == 'true'">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(OutDir)', '$(AssemblyName).trace.json'))</_QClrTracePath>
     </PropertyGroup>
     <QClrWriteResponseFile File="$(_QClrRunResponseFile)" Command="run" Runtime="$(QClrRuntime)" AppName="$(AssemblyName)"
                            Target="$(QClrTarget)" Arch="$(QClrArch)" InterpreterBuild="$(QClrInterpreterBuild)" MonoRuntime="$(QClrMonoRuntime)"
                            TargetsFile="$(QClrTargetsFile)" Verbose="$(QClrRunVerbose)" Environment="@(QClrRunEnvironment)"
-                           NativeLibraries="@(QClrNativeLibrary)" DebugPort="$(QClrDebugPort)" StopOnStdin="$(QClrStopOnStdin)" GcTrace="$(_QClrGcTracePath)"
+                           NativeLibraries="@(QClrNativeLibrary)" DebugPort="$(QClrDebugPort)" StopOnStdin="$(QClrStopOnStdin)" Trace="$(_QClrTracePath)"
                            DebugTokenFile="$(QClrDebugTokenFile)" DebugInterpreterBuild="$(QClrDebugInterpreterBuild)"
                            Files="@(QClrDeployFile)" />
     <PropertyGroup>
@@ -298,11 +298,11 @@
     <Error Code="QCLR1041" Text="QClrRunLocal: $(QClrRuntime) programs run only on a QNX target; leave QClrRunLocal unset$(_QClrRunLocalHint)." />
   </Target>
 
-  <!-- QClrRunLocal skips qclr-run, so QClrGcTrace would be silently ignored (task 0027): a warning, since the run itself
+  <!-- QClrRunLocal skips qclr-run, so QClrTrace would be silently ignored (task 0027): a warning, since the run itself
        is still useful -->
-  <Target Name="QClrCheckRunLocalGcTrace" AfterTargets="ComputeRunArguments"
-          Condition="'$(QClrRunLocal)' == 'true' and '$(QClrGcTrace)' != '' and '$(QClrGcTrace.ToLowerInvariant())' != 'false'">
-    <Warning Code="QCLR1056" Text="QClrGcTrace records GC pauses on a QNX target; QClrRunLocal runs on this PC, so this run isn't traced." />
+  <Target Name="QClrCheckRunLocalTrace" AfterTargets="ComputeRunArguments"
+          Condition="'$(QClrRunLocal)' == 'true' and '$(QClrTrace)' != '' and '$(QClrTrace.ToLowerInvariant())' != 'false'">
+    <Warning Code="QCLR1056" Text="QClrTrace records GC pauses on a QNX target; QClrRunLocal runs on this PC, so this run isn't traced." />
   </Target>
 
   <!-- QClrRunLocal skips qclr-run, so QClrDebugPort would be silently ignored (task 0013) -->
@@ -379,7 +379,7 @@
       <DebugTokenFile ParameterType="System.String" />
       <DebugInterpreterBuild ParameterType="System.String" />
       <StopOnStdin ParameterType="System.String" />
-      <GcTrace ParameterType="System.String" />
+      <Trace ParameterType="System.String" />
       <GdbRelay ParameterType="System.String" />
       <QnxHost ParameterType="System.String" />
       <QnxTarget ParameterType="System.String" />
@@ -426,11 +426,11 @@
             }
         }
         if (string.Equals(StopOnStdin, "true", StringComparison.OrdinalIgnoreCase)) lines.Add("--stop-on-stdin");
-        // QClrGcTrace (task 0027): Mono runs only. Another runtime's run says it isn't traced, rather than fail: a debug
+        // QClrTrace (task 0027): Mono runs only. Another runtime's run says it isn't traced, rather than fail: a debug
         // adapter or a multi-targeted project may pass the property to every leg.
-        if (Command == "run" && Runtime == "mono") option("--gc-trace", GcTrace);
-        else if (Command == "run" && !string.IsNullOrEmpty(GcTrace))
-            Log.LogWarning(null, "QCLR1056", null, File, 0, 0, 0, 0, "QClrGcTrace is for Mono (net10.0) runs: this " + Runtime + " run isn't traced.");
+        if (Command == "run" && Runtime == "mono") option("--trace", Trace);
+        else if (Command == "run" && !string.IsNullOrEmpty(Trace))
+            Log.LogWarning(null, "QCLR1056", null, File, 0, 0, 0, 0, "QClrTrace is for Mono (net10.0) runs: this " + Runtime + " run isn't traced.");
         // gdb-options (task 0019): Tier 0 debugging in VS
         option("--relay", GdbRelay);
         option("--qnx-host", QnxHost);

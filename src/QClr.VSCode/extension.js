@@ -854,9 +854,9 @@ function activate(context) {
         }),
         vscode.debug.registerDebugConfigurationProvider(TYPE, provider, vscode.DebugConfigurationProviderTriggerKind.Initial),
         vscode.debug.registerDebugAdapterDescriptorFactory(TYPE, adapterFactory),
-        // GC traces (task 0027): qclr-run's "gc trace:" line opens the panel; the command opens a saved one
+        // GC traces (task 0027): qclr-run's "trace:" line opens the panel; the command opens a saved one
         vscode.debug.registerDebugAdapterTrackerFactory(TYPE, gcTrace.trackerFactory),
-        vscode.commands.registerCommand('qclr.openGcTrace', gcTrace.pickAndOpen),
+        vscode.commands.registerCommand('qclr.openTrace', gcTrace.pickAndOpen),
         // the F5 context key: now, and whenever a project file or the workspace's folders change
         (() => {
             const watcher = vscode.workspace.createFileSystemWatcher('**/*.csproj');

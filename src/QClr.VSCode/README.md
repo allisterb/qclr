@@ -25,7 +25,7 @@ Run them from the command palette (Ctrl+Shift+P):
 | **QCLR: Set Default Target** | Lists the targets in the file in use and makes the one you pick the default |
 | **QCLR: Edit Targets File** | Opens the targets file in use, or creates one from a commented template ([step 3](#3-add-your-target)) |
 | **QCLR: Forget the Tier 0 Debug Target** | Clears the Tier 0 target and CPU saved for this workspace, so the next F5 asks again ([Tier 0](#tier-0-netrt10)) |
-| **QCLR: Open GC Trace** | Opens a saved GC trace (`.gc.json`) in the GC pauses panel ([GC traces](#gc-traces-mono)) |
+| **QCLR: Open Trace** | Opens a saved GC trace (`.trace.json`) in the GC pauses panel ([GC traces](#gc-traces-mono)) |
 
 ## Getting started
 
@@ -42,7 +42,7 @@ Run them from the command palette (Ctrl+Shift+P):
 A QCLR project is an ordinary SDK-style `.csproj` that uses the `QClr.Sdk` package from nuget.org e.g. for .NET 10 projects (Tier 2):
 
 ```xml
-<Project Sdk="QClr.Sdk/0.2.1-preview">
+<Project Sdk="QClr.Sdk/0.2.2-preview">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -121,7 +121,7 @@ From a terminal, the same tool is `qclr-run` in the `QClr.Sdk` package
 (`dotnet nuget locals global-packages -l` prints the cache's folder):
 
 ```powershell
-dotnet exec "<global-packages>/qclr.sdk/0.2.1-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --identity ~/.ssh/id_ed25519
+dotnet exec "<global-packages>/qclr.sdk/0.2.2-preview/Sdk/tools/QClr.Run/qclr-run.dll" target add mypi --host 192.0.2.10 --identity ~/.ssh/id_ed25519
 ```
 
 Without `--identity`, the target logs in with `QCLR_SSH_PASSWORD`, else, as `qnxuser` or `root`, with QNX's default
@@ -172,7 +172,7 @@ To keep settings, add a configuration to `.vscode/launch.json` ("Add Configurati
 | `args` | the program's arguments (nanoCLR takes none) |
 | `noBuild` | don't build first |
 | `justMyCode` | default `true`: steps stay in your own code, and "All exceptions" skips exceptions none of your frames sees. Breakpoints are never filtered |
-| `gcTrace` | `net10.0` (Mono) only, default `false`: record every garbage-collection pause and show them when the program ends ([GC traces](#gc-traces-mono)) |
+| `trace` | `net10.0` (Mono) only, default `false`: record every garbage-collection pause and show them when the program ends ([GC traces](#gc-traces-mono)) |
 
 ### What differs on nanoCLR
 
@@ -198,12 +198,12 @@ Turn it on in a launch configuration:
     "request": "launch",
     "name": "QCLR: App with a GC trace",
     "project": "${workspaceFolder}/App.csproj",
-    "gcTrace": true
+    "trace": true
 }
 ```
 
 F5 and Ctrl+F5 both work. When the program ends, the Debug Console shows a line such as
-`[qclr-run] gc trace: …\bin\Debug\net10.0\App.gc.json (174 pauses, max 2.938 ms, total 309.37 ms)`, and the **GC
+`[qclr-run] trace: …\bin\Debug\net10.0\App.trace.json (174 pauses, max 2.938 ms, total 309.37 ms)`, and the **GC
 pauses** panel opens beside the editor:
 - **figures:** the number of pauses, p50, p90, p99 and the longest, the total time paused, and its share of the run;
 - **a timeline:** each pause as a line as tall as it lasted, orange for major collections and blue for minor (nursery)
@@ -211,9 +211,9 @@ pauses** panel opens beside the editor:
 - **the pauses, one per row:** when each started, how long it lasted, its generation, and whether a collection started
   or ended in it.
 
-From a terminal, `dotnet run -p:QClrGcTrace=true` does the same and writes `<name>.gc.json` in the output folder;
-`-p:QClrGcTrace=traces/run.json` names the file (relative to the project). **QCLR: Open GC Trace** opens a saved one,
-and the setting `qclr.gcTrace.openPanel` (default `true`) turns off opening the panel after a run.
+From a terminal, `dotnet run -p:QClrTrace=true` does the same and writes `<name>.trace.json` in the output folder;
+`-p:QClrTrace=traces/run.json` names the file (relative to the project). **QCLR: Open Trace** opens a saved one,
+and the setting `qclr.trace.openPanel` (default `true`) turns off opening the panel after a run.
 
 How it works and what to know:
 - The program runs with Mono's own event tracing writing its GC events to a file in `/dev/shmem` on the target. No
@@ -227,7 +227,7 @@ How it works and what to know:
 - Mono only. On a nanoCLR or Tier 0 run, and with `QClrRunLocal`, the property gives warning QCLR1056 and the run isn't
   traced.
 - The panel opens only for a trace file inside the project's or the workspace's folder. With `UseArtifactsOutput` the
-  file may be outside both: open it with **QCLR: Open GC Trace**.
+  file may be outside both: open it with **QCLR: Open Trace**.
 
 ## Tier 0 (netrt1.0)
 

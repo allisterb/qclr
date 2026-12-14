@@ -277,8 +277,8 @@ debugger's watch window, not every frame.
 
 Mono has no `GcPolicy` equivalent, no MMU and no kernel-trace GC markers (task 0016 lists Mono markers as not built).
 Since 2026-12-14 it has a **GC trace** instead (task 0027, phase 1):
-- **How to get one:** `dotnet run -p:QClrGcTrace=true` (or `"gcTrace": true` in a VS Code launch configuration, or
-  qclr-run's `--gc-trace FILE.json`).
+- **How to get one:** `dotnet run -p:QClrTrace=true` (or `"trace": true` in a VS Code launch configuration, or
+  qclr-run's `--trace FILE.json`).
 - **What happens:** Mono's own EventPipe writes its GC events to a file on the target, in file mode, so no diagnostic
   port is opened and no tools are needed on the PC. After the run, qclr-run copies the file back and writes every
   stop-the-world pause, with a summary, as JSON. VS Code shows it in the GC pauses panel.

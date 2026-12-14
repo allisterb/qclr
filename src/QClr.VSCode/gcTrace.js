@@ -1,5 +1,5 @@
-// QCLR: GC trace panel (task 0027, phase 1). Shows the JSON file qclr-run writes for a Mono run with --gc-trace
-// (QClrGcTrace=true, or the launch configuration's "gcTrace"): every stop-the-world pause, a timeline and a summary.
+// QCLR: GC trace panel (task 0027, phase 1). Shows the JSON file qclr-run writes for a Mono run with --trace
+// (QClrTrace=true, or the launch configuration's "trace"): every stop-the-world pause, a timeline and a summary.
 // The file is data from the run: the panel renders it with textContent and SVG attributes only, never as HTML.
 'use strict';
 
@@ -9,7 +9,7 @@ const path = require('path');
 const vscode = require('vscode');
 
 // qclr-run's GcTrace.Prefix line: the path, then " (N pauses, ...)"
-const LINE = /^\[qclr-run\] gc trace: (.+) \(\d+ pauses\b/;
+const LINE = /^\[qclr-run\] trace: (.+) \(\d+ pauses\b/;
 const MAX_BYTES = 64 * 1024 * 1024;
 const panels = new Map();
 
@@ -76,12 +76,12 @@ function trusted(file, session) {
 }
 
 /**
- * Watches the output of qclr sessions launched with "gcTrace": true for qclr-run's GC trace line, and opens the panel for
- * the first one (setting qclr.gcTrace.openPanel).
+ * Watches the output of qclr sessions launched with "trace": true for qclr-run's GC trace line, and opens the panel for
+ * the first one (setting qclr.trace.openPanel).
  */
 const trackerFactory = {
     createDebugAdapterTracker(session) {
-        if (session.configuration?.gcTrace !== true) return undefined;
+        if (session.configuration?.trace !== true) return undefined;
         // the program's own output comes first, so an untrusted match doesn't end the watch: qclr-run's line still opens it
         let done = false, warned = false;
         return {
@@ -90,12 +90,12 @@ const trackerFactory = {
                 const file = pathFromOutput(m.body.output);
                 if (!file) return;
                 if (!trusted(file, session)) {
-                    if (!warned) void vscode.window.showWarningMessage(`QCLR: a GC trace line named ${file}, outside the project; open it with QCLR: Open GC Trace if you trust it.`);
+                    if (!warned) void vscode.window.showWarningMessage(`QCLR: a GC trace line named ${file}, outside the project; open it with QCLR: Open Trace if you trust it.`);
                     warned = true;
                     return;
                 }
                 done = true;
-                if (vscode.workspace.getConfiguration('qclr').get('gcTrace.openPanel', true)) void open(file);
+                if (vscode.workspace.getConfiguration('qclr').get('trace.openPanel', true)) void open(file);
             }
         };
     }

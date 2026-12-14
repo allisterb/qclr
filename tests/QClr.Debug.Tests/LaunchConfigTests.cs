@@ -388,18 +388,18 @@ public sealed class LaunchConfigTests : IDisposable
         Assert.Equal("C:/nowhere/App.csproj", config.DotnetArguments()[2]);
     }
 
-    // "gcTrace" (task 0027 phase 1): QClrGcTrace=true for dotnet run
+    // "trace" (task 0027 phase 1, renamed from "gcTrace" by task 0028): QClrTrace=true for dotnet run
 
     [Fact]
     public void Parse_GcTraceAbsent_IsOff() =>
-        Assert.False(Parse().GcTrace);
+        Assert.False(Parse().Trace);
 
     [Theory]
-    [InlineData("\"gcTrace\":true", true)]
-    [InlineData("\"gcTrace\":false", false)]
-    [InlineData("\"gcTrace\":null", false)]
+    [InlineData("\"trace\":true", true)]
+    [InlineData("\"trace\":false", false)]
+    [InlineData("\"trace\":null", false)]
     public void Parse_GcTrace_IsJsonTrueOrFalse(string member, bool expected) =>
-        Assert.Equal(expected, Parse(member).GcTrace);
+        Assert.Equal(expected, Parse(member).Trace);
 
     [Theory]
     [InlineData("\"true\"")]
@@ -409,38 +409,38 @@ public sealed class LaunchConfigTests : IDisposable
     [InlineData("[]")]
     [InlineData("{}")]
     public void Parse_GcTraceNotABoolean_IsRejected(string value) =>
-        Assert.Equal("\"gcTrace\" must be true or false", Rejected(Arguments($"\"gcTrace\":{value}")).Message);
+        Assert.Equal("\"trace\" must be true or false", Rejected(Arguments($"\"trace\":{value}")).Message);
 
     [Fact]
     public void Constructor_WithoutGcTrace_IsOff() =>
-        Assert.False(new LaunchConfig("C:/nowhere/App.csproj", null, null, "Debug", [], false, "App").GcTrace);
+        Assert.False(new LaunchConfig("C:/nowhere/App.csproj", null, null, "Debug", [], false, "App").Trace);
 
     [Fact]
     public void DotnetArguments_GcTraceOff_IsAsBefore()
     {
-        Assert.Equal(Parse().DotnetArguments(), Parse("\"gcTrace\":false").DotnetArguments());
-        Assert.DoesNotContain(Parse().DotnetArguments(), a => a.Contains("QClrGcTrace"));
+        Assert.Equal(Parse().DotnetArguments(), Parse("\"trace\":false").DotnetArguments());
+        Assert.DoesNotContain(Parse().DotnetArguments(), a => a.Contains("QClrTrace"));
     }
 
     [Fact]
     public void DotnetArguments_GcTraceOnly_AddsTheProperty() =>
-        Assert.Equal(["-p:QClrGcTrace=true"], Parse("\"gcTrace\":true").DotnetArguments().Skip(7));
+        Assert.Equal(["-p:QClrTrace=true"], Parse("\"trace\":true").DotnetArguments().Skip(7));
 
     [Fact]
     public void DotnetArguments_GcTraceWithEveryField_ComesAfterTheTargetAndBeforeNoBuildAndTheArgs() =>
         Assert.Equal(["run", "--project", temp.Project, "-c", "Release", "-p:QClrDebugPort=0", "-p:QClrStopOnStdin=true",
-                      @"-p:QClrDebugTokenFile=C:\t\token", "-f", "net10.0", "-p:QClrTarget=pi4", "-p:QClrGcTrace=true", "--no-build",
+                      @"-p:QClrDebugTokenFile=C:\t\token", "-f", "net10.0", "-p:QClrTarget=pi4", "-p:QClrTrace=true", "--no-build",
                       "--", "a"],
                      Parse("""
-                         "target":"pi4","framework":"net10.0","configuration":"Release","args":["a"],"noBuild":true,"gcTrace":true
+                         "target":"pi4","framework":"net10.0","configuration":"Release","args":["a"],"noBuild":true,"trace":true
                          """).DotnetArguments(@"C:\t\token"));
 
     [Fact]
     public void Parse_GcTraceAndJustMyCode_AreIndependent()
     {
-        var config = Parse("\"gcTrace\":true,\"justMyCode\":false");
+        var config = Parse("\"trace\":true,\"justMyCode\":false");
 
-        Assert.True(config.GcTrace);
+        Assert.True(config.Trace);
         Assert.False(config.JustMyCode);
     }
 }

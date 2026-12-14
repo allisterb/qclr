@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.2 (preview)
+
+Goes with QClr.Sdk 0.2.2-preview.
+
+- GC traces for Mono programs: `"trace": true` in a launch configuration records every garbage-collection pause of the
+  run (EventPipe in file mode on the target; no diagnostic port or extra tools), and when the program ends the GC
+  pauses panel opens: a timeline, p50/p99/max, total pause time and the share of the run, and every pause in a table.
+  **QCLR: Open Trace** opens a saved trace (`.trace.json`); the `qclr.trace.openPanel` setting turns off opening the
+  panel after a run. Needs QClr.Sdk 0.2.2-preview, whose `qclr-run` has `--trace`.
+
 ## 0.2.1 (preview)
 
 Goes with QClr.Sdk 0.2.1-preview.

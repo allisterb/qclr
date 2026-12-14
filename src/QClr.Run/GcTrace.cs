@@ -7,7 +7,7 @@ using System.Linq;
 using System.Text.Json;
 
 /// <summary>
-/// The GC pauses in a Mono NetTrace file, and the JSON file qclr-run writes for them (<c>--gc-trace</c>, task 0027
+/// The GC pauses in a Mono NetTrace file, and the JSON file qclr-run writes for them (<c>--trace</c>, task 0027
 /// phase 1). Mono reports collections only through <c>Microsoft-DotNETRuntimeMonoProfiler</c>'s MonoProfilerGCEvent
 /// (ID 38): a phase byte (<c>MONO_GC_EVENT_*</c>) and a 32-bit generation. A pause runs from PRE_STOP_WORLD (6) to
 /// POST_START_WORLD_UNLOCKED (11), both fired as they happen; it includes the GC lock wait and the provider's own work,
@@ -33,7 +33,7 @@ public static class GcTrace
         new("MONO_DIAGNOSTICS", "--diagnostic-mono-profiler=enable"),
     ];
 
-    /// <summary>The user's own variable that <c>--gc-trace</c> would override or that would switch it off, or null.</summary>
+    /// <summary>The user's own variable that <c>--trace</c> would override or that would switch it off, or null.</summary>
     public static string? Conflict(IEnumerable<KeyValuePair<string, string>> environment) =>
         environment.Select(e => e.Key).FirstOrDefault(k => owned.Contains(k) ||
             k.StartsWith("DOTNET_EventPipe", StringComparison.Ordinal) || k.StartsWith("COMPlus_EventPipe", StringComparison.Ordinal) ||
@@ -106,7 +106,7 @@ public static class GcTrace
     public const int GcEventId = 38;
 
     /// <summary>The start of the line on stderr that names the trace qclr-run wrote, followed by its path.</summary>
-    public const string Prefix = "[qclr-run] gc trace: ";
+    public const string Prefix = "[qclr-run] trace: ";
 
     private const byte Start = 0;
 

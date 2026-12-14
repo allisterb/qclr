@@ -107,10 +107,10 @@ Checks, one "[SDK] check <name>: ok|FAIL ..." line each:
                    netnano1.0 rsp has --debug 0, --debug-token-file and --debug-interpreter, its net10.0 rsp only
                    --debug 0; debug-qclr1052: QClrDebugPort 70000 or "abc", and any value with QClrRunLocal=true
                    are QCLR1052 from dotnet run; an App whose Mono leg has a ProjectReference gets exactly one
-  gc-trace         (task 0027) QClrGcTrace on that net10.0 App: true gives "--gc-trace <output folder>/DebugApp.gc.json"
+  trace            (task 0027) QClrTrace on that net10.0 App: true gives "--trace <output folder>/DebugApp.trace.json"
                    in the run rsp, a relative path is the project folder's, false or unset gives none (no warning);
                    the two-framework App's netnano1.0 leg gets QCLR1056 and no line; QClrRunLocal=true gets QCLR1056
-                   (and none with QClrGcTrace=false)
+                   (and none with QClrTrace=false)
   projectref       App -> Lib ProjectReference: Lib's .pe/.pdbx in App's output; QClrGetDeployFiles returns exactly
                    mscorlib.pe, SpikeLib.pe and SpikeApp.pe there
   release          the same in Release, with Debug.WriteLine kept (DEBUG defined by the App)
@@ -304,7 +304,7 @@ DEFAULT_SDP = Path("D:/qnx800")
 EXPECTED = 104  #3 pack, nano, both, 2 deployfiles, root-props, symbols, capability, corelib-implicit, runtime-packages,
 #                project-targets-file, 23 errors.*, deployfiles-mono-set,
 #                deployfiles-mono-references, 4 run-arguments, deploy-unicode, clean-response-files, 5 native-*,
-#                3 debug-*, gc-trace, projectref, release, publish, deployfiles-outer-projectref, incremental, clean, 45 tier0-* (tier0-pack + the 44 in TIER0_CHECKS)
+#                3 debug-*, trace, projectref, release, publish, deployfiles-outer-projectref, incremental, clean, 45 tier0-* (tier0-pack + the 44 in TIER0_CHECKS)
 
 MAIN_CS = """namespace QClr.SdkTest
 {
@@ -1957,54 +1957,54 @@ def check_debug_rsp_nano(ctx, multi):
     return problems
 
 
-def check_gc_trace(ctx, multi):
-    """(task 0027) QClrGcTrace: on debug-rsp's net10.0 App, true puts "--gc-trace" then <output folder>/DebugApp.gc.json
+def check_trace(ctx, multi):
+    """(task 0027) QClrTrace: on debug-rsp's net10.0 App, true puts "--trace" then <output folder>/DebugApp.trace.json
     in the run rsp, a relative path is taken from the project folder, and false or no property gives no line, none of
     them with a warning; the two-framework App's netnano1.0 leg gets warning QCLR1056 and no line; and with
-    QClrRunLocal=true (-t:ComputeRunArguments, nothing runs) a Mono App gets QCLR1056 too, but not with QClrGcTrace=false.
+    QClrRunLocal=true (-t:ComputeRunArguments, nothing runs) a Mono App gets QCLR1056 too, but not with QClrTrace=false.
     Each dotnet run case deletes the rsp first, so none can pass on an earlier one's."""
     mono = ctx.plain / UNICODE_FOLDER / "DebugApp" / "DebugApp.csproj"
     problems = []
 
-    def gc_trace_values(rsp):
+    def trace_values(rsp):
         lines = rsp.read_text(encoding="utf-8").split("\n") if rsp.is_file() else []
-        return [b for a, b in zip(lines, lines[1:]) if a == "--gc-trace"]
+        return [b for a, b in zip(lines, lines[1:]) if a == "--trace"]
 
     rsp = mono.parent / "obj" / "Debug" / NET / "qclr-run.rsp"
-    for label, extra, want in (("gc-trace-true", ["-p:QClrGcTrace=true"], mono.parent / "bin" / "Debug" / NET / "DebugApp.gc.json"),
-                               ("gc-trace-path", ["-p:QClrGcTrace=traces/run.json"], mono.parent / "traces" / "run.json"),
-                               ("gc-trace-false", ["-p:QClrGcTrace=false"], None),
-                               ("gc-trace-unset", [], None)):
+    for label, extra, want in (("trace-true", ["-p:QClrTrace=true"], mono.parent / "bin" / "Debug" / NET / "DebugApp.trace.json"),
+                               ("trace-path", ["-p:QClrTrace=traces/run.json"], mono.parent / "traces" / "run.json"),
+                               ("trace-false", ["-p:QClrTrace=false"], None),
+                               ("trace-unset", [], None)):
         rsp.unlink(missing_ok=True)  # each case must write its own
         r = dotnet_run(ctx, label, mono, *extra)
         if not rsp.is_file() or re.search(r"error\s+(QCLR|CS|MSB)", r.out):
             problems.append(f"{label}: dotnet run didn't get as far as the rsp (exit {r.rc}, errors {r.errors}, log {r.log})")
             continue
-        got = gc_trace_values(rsp)
+        got = trace_values(rsp)
         if [norm(v) for v in got] != ([norm(want)] if want else []):
-            problems.append(f"{label}: --gc-trace values {got}, expected {[str(want)] if want else []} (rsp {rsp})")
+            problems.append(f"{label}: --trace values {got}, expected {[str(want)] if want else []} (rsp {rsp})")
         if "QCLR1056" in r.warning_codes:
             problems.append(f"{label}: unexpected QCLR1056 on a Mono run (log {r.log})")
 
     nano_rsp = multi.parent / "obj" / "Debug" / NANO / "qclr-run.rsp"
     nano_rsp.unlink(missing_ok=True)
-    r = dotnet_run(ctx, "gc-trace-nano", multi, "-f", NANO, "-p:QClrGcTrace=true")
+    r = dotnet_run(ctx, "trace-nano", multi, "-f", NANO, "-p:QClrTrace=true")
     if not nano_rsp.is_file() or re.search(r"error\s+(QCLR|CS|MSB)", r.out):
-        problems.append(f"gc-trace-nano: dotnet run didn't get as far as the rsp (exit {r.rc}, errors {r.errors}, log {r.log})")
+        problems.append(f"trace-nano: dotnet run didn't get as far as the rsp (exit {r.rc}, errors {r.errors}, log {r.log})")
     else:
         if "QCLR1056" not in r.warning_codes:
-            problems.append(f"gc-trace-nano: no QCLR1056 for QClrGcTrace on a netnano1.0 run, warnings {r.warning_codes} (log {r.log})")
-        if gc_trace_values(nano_rsp):
-            problems.append(f"gc-trace-nano: the netnano1.0 rsp has --gc-trace {gc_trace_values(nano_rsp)} (rsp {nano_rsp})")
+            problems.append(f"trace-nano: no QCLR1056 for QClrTrace on a netnano1.0 run, warnings {r.warning_codes} (log {r.log})")
+        if trace_values(nano_rsp):
+            problems.append(f"trace-nano: the netnano1.0 rsp has --trace {trace_values(nano_rsp)} (rsp {nano_rsp})")
 
-    r = ctx.msbuild("gc-trace-run-local", mono, "-restore", "-t:ComputeRunArguments", "-p:QClrRunLocal=true",
-                    "-p:QClrGcTrace=true")
+    r = ctx.msbuild("trace-run-local", mono, "-restore", "-t:ComputeRunArguments", "-p:QClrRunLocal=true",
+                    "-p:QClrTrace=true")
     if r.rc or "QCLR1056" not in r.warning_codes:
-        problems.append(f"gc-trace-run-local: exit {r.rc}, warnings {r.warning_codes}, expected QCLR1056 and success (log {r.log})")
-    r = ctx.msbuild("gc-trace-run-local-false", mono, "-restore", "-t:ComputeRunArguments", "-p:QClrRunLocal=true",
-                    "-p:QClrGcTrace=false")
+        problems.append(f"trace-run-local: exit {r.rc}, warnings {r.warning_codes}, expected QCLR1056 and success (log {r.log})")
+    r = ctx.msbuild("trace-run-local-false", mono, "-restore", "-t:ComputeRunArguments", "-p:QClrRunLocal=true",
+                    "-p:QClrTrace=false")
     if r.rc or "QCLR1056" in r.warning_codes:
-        problems.append(f"gc-trace-run-local-false: exit {r.rc}, warnings {r.warning_codes}, expected success and no QCLR1056 (log {r.log})")
+        problems.append(f"trace-run-local-false: exit {r.rc}, warnings {r.warning_codes}, expected success and no QCLR1056 (log {r.log})")
     return problems
 
 
@@ -3905,7 +3905,7 @@ def main():
     run("debug-rsp", check_debug_rsp, ctx)
     run("debug-rsp-nano", check_debug_rsp_nano, ctx, multi)
     run("debug-qclr1052", check_debug_qclr1052, ctx, multi)  # uses debug-rsp's App
-    run("gc-trace", check_gc_trace, ctx, multi)  # uses debug-rsp's App
+    run("trace", check_trace, ctx, multi)  # uses debug-rsp's App
     lib, app = app_projects(ctx)
     run("projectref", check_projectref, ctx, lib, app)
     run("release", check_release, ctx, lib, app)

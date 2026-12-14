@@ -10,12 +10,12 @@ using System.Text.RegularExpressions;
 /// <summary>
 /// A launch request's configuration (task 0013, "Launch configuration"): the project, and how <c>dotnet run</c> runs it on
 /// the target under the debugger. The program's environment comes from the project's QClrRunEnvironment items.
-/// <see cref="GcTrace"/> records the run's GC pauses (task 0027, <c>QClrGcTrace=true</c>; Mono only, which the SDK and
+/// <see cref="Trace"/> records the run's GC pauses (task 0027, <c>QClrTrace=true</c>; Mono only, which the SDK and
 /// qclr-run decide).
 /// </summary>
 public sealed partial record LaunchConfig(string Project, string? Target, string? Framework, string Configuration,
                                           IReadOnlyList<string> Args, bool NoBuild, string AssemblyName, bool JustMyCode = true,
-                                          bool GcTrace = false)
+                                          bool Trace = false)
 {
     #region Methods
     /// <summary>Reads a launch request's arguments; a missing or bad value is an <see cref="ArgumentException"/> whose message the client shows.</summary>
@@ -49,7 +49,7 @@ public sealed partial record LaunchConfig(string Project, string? Target, string
         };
         return new(Path.GetFullPath(project), target, framework, configuration, args, Flag(a, "noBuild", false),
                    Text("assemblyName") ?? Path.GetFileNameWithoutExtension(project), Flag(a, "justMyCode", true),
-                   Flag(a, "gcTrace", false));
+                   Flag(a, "trace", false));
     }
 
     /// <summary>A true/false argument, <paramref name="absent"/> when missing (launch and attach).</summary>
@@ -72,7 +72,7 @@ public sealed partial record LaunchConfig(string Project, string? Target, string
         .. tokenFile is null ? Array.Empty<string>() : [$"-p:QClrDebugTokenFile={MsBuildEscape(tokenFile)}"],
         .. Framework is null ? Array.Empty<string>() : ["-f", Framework],
         .. Target is null ? Array.Empty<string>() : [$"-p:QClrTarget={Target}"],
-        .. GcTrace ? ["-p:QClrGcTrace=true"] : Array.Empty<string>(),
+        .. Trace ? ["-p:QClrTrace=true"] : Array.Empty<string>(),
         .. NoBuild ? ["--no-build"] : Array.Empty<string>(),
         .. Args.Count > 0 ? ["--", .. Args] : Array.Empty<string>()
     ];
