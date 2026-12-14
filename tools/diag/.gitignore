@@ -1,0 +1,4 @@
+# installed tools and their vetted packages stay local; only the config is tracked
+*
+!.gitignore
+!nuget.config

@@ -5,8 +5,10 @@ non-blank lines of code and, of those, the unchecked ones: inside an `unsafe` ty
 import. Also counts unsafe sites, how many carry a `SAFETY:` comment (QCLR2011's convention), native imports,
 `Unsafe`/`MemoryMarshal`/`Marshal`/`CollectionsMarshal`/`NativeMemory` calls (no unsafe context needed, so not inside
 the count; Marshal's error-code members aren't counted), `[Allocates]` marks, and the C
-and assembly it links (a project's native/ folder and its QClrNativeSource items). Projects that compile without the
-Tier 0 analyzer (QClr.Rt, or QClrTier0Analyzer/RunAnalyzers false) are trusted whole.
+and assembly it links (a project's native/ folder and its QClrNativeSource items). Tier 0 and safety-only projects
+that switch the analyzer off (QClrTier0Analyzer/RunAnalyzers false) are trusted whole. QClr.Sdk adds the analyzer to netrt1.0
+builds only, so its Mono (net10.0) and nanoCLR (netnano1.0) projects are listed as "C# compiler only": the compiler
+checks their safe code, but nothing enforces SAFETY comments there.
 
 A lexer strips comments and strings before looking for `unsafe`, so the counts are close but not exact (raw string
 literals and nested interpolations are approximated). The analyzer (QCLR2011) is the authority for missing comments.
@@ -212,10 +214,46 @@ SELF_TEST = """static class P
 """
 
 
+def classify(xml):
+    """How a project's C# is checked, from its .csproj text: analyzed (the Tier 0 analyzer, or QCLR2011 alone through
+    QClr.Safety.targets), compiler_only (a QClr.Sdk project with no netrt1.0 leg) or neither (trusted whole).
+
+    QClr.Sdk adds the analyzer to netrt1.0 builds only (Sdk.targets imports QClr.Native.targets for the native runtime
+    alone). A multi-targeted project counts as analyzed by its netrt1.0 leg, though code its other legs compile under
+    #if !QCLR_TIER0 isn't seen. Switching analyzers off makes a netrt1.0 or safety-only project trusted whole; it
+    changes nothing for a project that never had the analyzer. Target frameworks set through $(...) or a Condition
+    aren't resolved."""
+    off = bool(re.search(r"<(QClrTier0Analyzer|RunAnalyzers|RunAnalyzersDuringBuild)>\s*false\s*<", xml))
+    qclr_sdk = bool(re.search(r'<Import\s+Project="\$\(QClrSdkDir\)Sdk\.props"|Sdk="QClr\.Sdk', xml))
+    frameworks = {f.strip().lower() for m in re.finditer(r"<TargetFrameworks?>([^<]*)<", xml) for f in m.group(1).split(";")}
+    tier0 = qclr_sdk and "netrt1.0" in frameworks
+    safety_only = bool(SAFETY_TARGETS.search(xml))
+    return dict(safety_only=safety_only, analyzed=(tier0 or safety_only) and not off,
+                compiler_only=qclr_sdk and not tier0 and not safety_only)
+
+
+CLASSIFY_TESTS = [
+    ('<Project Sdk="QClr.Sdk/0.2.1-preview"><PropertyGroup><TargetFramework>net10.0</TargetFramework>', (False, True)),
+    ('<Project Sdk="QClr.Sdk"><PropertyGroup><TargetFramework>netnano1.0</TargetFramework>'
+     '<RunAnalyzers>false</RunAnalyzers>', (False, True)),
+    ('<Project Sdk="QClr.Sdk"><PropertyGroup><TargetFramework>NetRt1.0</TargetFramework>', (True, False)),
+    ('<Import Project="$(QClrSdkDir)Sdk.props" /><TargetFrameworks>netrt1.0;net10.0</TargetFrameworks>', (True, False)),
+    ('<Project Sdk="QClr.Sdk"><PropertyGroup><TargetFramework>netrt1.0</TargetFramework>'
+     '<QClrTier0Analyzer>false</QClrTier0Analyzer>', (False, False)),
+    ('<Project Sdk="Microsoft.NET.Sdk"><TargetFramework>net10.0</TargetFramework>'
+     '<Import Project="..\\QClr.Analyzers\\QClr.Safety.targets" />', (True, False)),
+    ('<Project Sdk="Microsoft.NET.Sdk"><TargetFramework>net10.0</TargetFramework>', (False, False)),
+]
+
+
 def self_test():
     r = analyse_text(SELF_TEST)
     want = dict(lines=8, unchecked=3, unsafe_sites=1, documented=1, imports=1, unsafe_api=0, allocates=1)
     bad = {k: (r[k], v) for k, v in want.items() if r[k] != v}
+    for i, (xml, expected) in enumerate(CLASSIFY_TESTS):
+        c = classify(xml)
+        if (c["analyzed"], c["compiler_only"]) != expected:
+            bad[f"classify[{i}]"] = ((c["analyzed"], c["compiler_only"]), expected)
     print("self-test " + ("ok" if not bad else f"FAILED (got, want): {bad}"))
     return 1 if bad else 0
 
@@ -295,11 +333,7 @@ def analyse_project(csproj):
                 natives.add(p)
     totals["native_files"] = sorted(str(p.relative_to(REPO)) if p.is_relative_to(REPO) else str(p) for p in natives)
     totals["native_lines"] = sum(native_lines(p) for p in natives)
-    off = re.search(r"<(QClrTier0Analyzer|RunAnalyzers|RunAnalyzersDuringBuild)>\s*false\s*<", xml)
-    # QClr.Sdk adds the analyzer; QClr.Rt and QClr.Qnx.Mono import QClr.Safety.targets, which runs QCLR2011 alone
-    tier0 = bool(re.search(r'<Import\s+Project="\$\(QClrSdkDir\)Sdk\.props"|Sdk="QClr\.Sdk', xml))
-    totals["safety_only"] = bool(SAFETY_TARGETS.search(xml))
-    totals["analyzed"] = bool((tier0 or totals["safety_only"]) and not off)
+    totals.update(classify(xml))
     totals["unsafe_allowed"] = not re.search(r"<AllowUnsafeBlocks>\s*false\s*<", xml)
     totals["project"] = str(csproj.relative_to(REPO)) if csproj.is_relative_to(REPO) else str(csproj)
     return totals
@@ -412,23 +446,30 @@ def main():
     print("| Project | C# lines | unchecked C# | unsafe sites (SAFETY) | imports | unchecked calls | [Allocates] | C/asm lines | checked by |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|---|")
     for r in rows:
-        trusted_whole = not r["analyzed"]
+        trusted_whole = not r["analyzed"] and not r["compiler_only"]
         unchecked = f"{r['lines']} (all)" if trusted_whole else str(r["unchecked"])
-        by = ("trusted whole" if trusted_whole else "QCLR2011 (error)" if r["safety_only"]
+        by = ("trusted whole" if trusted_whole else "C# compiler only" if r["compiler_only"]
+              else "QCLR2011 (error)" if r["safety_only"]
               else "analyzer, no unsafe" if not r["unsafe_allowed"] else "analyzer")
         print(f"| {r['project']} | {r['lines']} | {unchecked} | {r['unsafe_sites']} ({r['documented']}) | {r['imports']} "
               f"| {r['unsafe_api']} | {r['allocates']} | {r['native_lines']} | {by} |")
     analysed = [r for r in rows if r["analyzed"]]
-    trusted = [r for r in rows if not r["analyzed"]]
+    compiler_only = [r for r in rows if r["compiler_only"]]
+    trusted = [r for r in rows if not r["analyzed"] and not r["compiler_only"]]
     print()
     native = {f for r in rows for f in r["native_files"]}
     print(f"Checked projects: {sum(r['lines'] for r in analysed)} C# lines, {sum(r['unchecked'] for r in analysed)} unchecked; "
+          f"C# compiler only (Mono, nanoCLR): {sum(r['lines'] for r in compiler_only)} C# lines, "
+          f"{sum(r['unchecked'] for r in compiler_only)} unchecked; "
           f"trusted whole: {sum(r['lines'] for r in trusted)} C# lines; C/asm: "
           f"{sum(native_lines(REPO / f if not Path(f).is_absolute() else Path(f)) for f in native)} lines in {len(native)} files "
           f"(the table counts a shim in each project that links it).")
     missing = sum(r["unsafe_sites"] - r["documented"] for r in analysed)
     if missing:
         print(f"Unsafe sites without a SAFETY: comment in checked projects: {missing} (QCLR2011 names them).")
+    unchecked_missing = sum(r["unsafe_sites"] - r["documented"] for r in compiler_only)
+    if unchecked_missing:
+        print(f"Unsafe sites without a SAFETY: comment in compiler-only projects: {unchecked_missing} (nothing enforces it there).")
     return 0
 
 
