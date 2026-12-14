@@ -21,15 +21,18 @@
 // tests/QClr.Debug.Tests/TFLiteTests.cs:ModelHandle_IsReleasedAfterItsLastInterpreter,
 // tests/QClr.Debug.Tests/TFLiteTests.cs:ModelHandle_WithTwoInterpreters_IsReleasedAfterBoth,
 // tests/QClr.Debug.Tests/TFLiteTests.cs:Handles_DisposeTwiceIsANoOp,
-// tests/QClr.Debug.Tests/TFLiteTests.cs:FromBytes_WithoutTheLibrary_SaysHowToInstall;
+// tests/QClr.Debug.Tests/TFLiteTests.cs:FromBytes_WithoutTheLibrary_SaysHowToInstall,
+// tests/QClr.Debug.Tests/TFLiteTests.cs:Bind_WithoutTheLibrary_ThrowsDllNotFound;
 // on QNX (x86_64 and aarch64): tools/qclr_tflite_test.py:dynamic_outputs, tools/qclr_tflite_test.py:no_allocations,
 // tools/qclr_tflite_test.py:model_lifetime, tools/qclr_tflite_test.py:after_dispose,
 // tools/qclr_tflite_test.py:bad_shape, tools/qclr_tflite_test.py:corrupt_file,
 // tools/qclr_tflite_test.py:missing_library, tools/qclr_tflite_test.py:missing_dependency
 // Mitigations: the XNNPACK options are an opaque 64-byte blob (the 2.21 struct is 56 bytes) with only the thread count
-// set, and the delegate's own copy is read back to confirm the layout before it is used; a missing library or entry
-// point is reported as such (TFLiteRuntime.Call), never as a crash later; the error log keeps at most 32 messages.
+// set, and the delegate's own copy is read back to confirm the layout before it is used; every TFLite import is bound
+// at the first call (Bind, through TFLiteRuntime.Call), so a missing library or function is reported then, with the
+// install message, never partway through a run; the error log keeps at most 32 messages.
 using System;
+using System.Reflection;
 using System.Runtime.InteropServices;
 
 namespace QClr.TFLite
@@ -40,6 +43,26 @@ namespace QClr.TFLite
     internal static unsafe class Native
     {
         #region Methods
+
+        /// <summary>Binds every TensorFlow Lite import here, once: a missing library or function then shows at the first
+        /// TFLite call (through TFLiteRuntime's messages), never partway through a run. Call before any other member.
+        /// (Marshal.PrelinkAll would see public methods only; libc's vsnprintf is left to bind when first used.)</summary>
+        internal static void Bind()
+        {
+            if (bound)
+            {
+                return;
+            }
+            foreach (var method in typeof(Native).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            {
+                if (method.GetCustomAttribute<DllImportAttribute>()?.Value == Lib)
+                {
+                    // SAFETY: resolves the import (loading the library) without calling it.
+                    Marshal.Prelink(method);
+                }
+            }
+            bound = true;
+        }
 
         internal static string Version()
         {
@@ -304,6 +327,7 @@ namespace QClr.TFLite
 
         private const string Lib = "tensorflow-lite"; // Mono probes libtensorflow-lite.so
         private const int MessageBytes = 1024;
+        private static volatile bool bound;
 
         #endregion
 

@@ -15,7 +15,8 @@ using Xunit;
 /// tensor copy checks, the element-type table, the error log, interpreter options, exception text, the missing-library
 /// message, quantization, the argument checks that run before any P/Invoke, and the SafeHandles' release order (with
 /// handle values of 0, which skip the native deletes). The library isn't on the host, so nothing here may reach native
-/// code except FromBytes_WithoutTheLibrary_SaysHowToInstall, which relies on it being missing;
+/// code except FromBytes_WithoutTheLibrary_SaysHowToInstall and Bind_WithoutTheLibrary_ThrowsDllNotFound, which rely
+/// on it being missing;
 /// on-target behaviour is checked on the Pi and QEMU.
 /// </summary>
 public sealed class TFLiteTests
@@ -535,6 +536,26 @@ public sealed class TFLiteTests
         Assert.Contains("libtensorflow-lite.so", e.Message);
         Assert.Contains("tflite_qnx_stage.py", e.Message);
         Assert.IsType<DllNotFoundException>(e.InnerException);
+    }
+
+    [Fact]
+    public void Bind_WithoutTheLibrary_ThrowsDllNotFound()
+    {
+        // Call binds every TFLite import before running f, so the missing library shows before f runs; a failed Bind
+        // leaves Native unbound, so the second call fails the same way
+        var ran = false;
+        for (int i = 0; i < 2; i++)
+        {
+            var e = Assert.Throws<DllNotFoundException>(() => TFLiteRuntime.Call(() =>
+            {
+                ran = true;
+                return 0;
+            }));
+            Assert.Contains("libtensorflow-lite.so", e.Message);
+            Assert.Contains("tflite_qnx_stage.py", e.Message);
+            Assert.IsType<DllNotFoundException>(e.InnerException);
+            Assert.False(ran);
+        }
     }
 
     // ---- helpers ----

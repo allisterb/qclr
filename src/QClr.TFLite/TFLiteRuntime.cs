@@ -20,6 +20,7 @@ namespace QClr.TFLite
         {
             try
             {
+                Native.Bind();
                 return f();
             }
             catch (DllNotFoundException e)

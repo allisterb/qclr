@@ -46,6 +46,7 @@ namespace QClr.TFLite
             }
             try
             {
+                Native.Bind();
                 return new Model(Native.CreateModel(data, new ErrorLog()));
             }
             catch (DllNotFoundException e)
