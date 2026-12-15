@@ -17,6 +17,15 @@ QCLR has multiple tiers for .NET execution. The .NET project's target framework 
 
 ## Usage
 
+The quickest start is a template from [QClr.Templates](https://www.nuget.org/packages/QClr.Templates), one per tier:
+
+```
+dotnet new install QClr.Templates
+dotnet new qclr-net10 -n MyApp     # or qclr-nano, qclr-rt
+```
+
+A template creates a project like this one:
+
 ```xml
 <Project Sdk="QClr.Sdk/0.2.2-preview">
   <PropertyGroup>

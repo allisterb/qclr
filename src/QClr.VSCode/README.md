@@ -39,6 +39,13 @@ Run them from the command palette (Ctrl+Shift+P):
 
 ### 2. Create a project
 
+The quickest way is a template from [QClr.Templates](https://www.nuget.org/packages/QClr.Templates):
+
+```
+dotnet new install QClr.Templates
+dotnet new qclr-net10 -n MyApp     # Tier 2 (Mono); qclr-nano for Tier 1, qclr-rt for Tier 0
+```
+
 A QCLR project is an ordinary SDK-style `.csproj` that uses the `QClr.Sdk` package from nuget.org e.g. for .NET 10 projects (Tier 2):
 
 ```xml

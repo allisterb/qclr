@@ -6,6 +6,26 @@ with nanoFramework's interpreter, ported to QNX 8.0 and given an incremental, de
 An experimental port of Mono adds full .NET compatibility. QCLR is MIT-licensed. It was called qflat until
 November 2026.
 
+## Quick start
+
+You don't need this repository to write QCLR programs: everything comes from nuget.org. With the .NET 10 SDK:
+
+```
+dotnet new install QClr.Templates
+dotnet new qclr-net10 -n MyApp
+```
+
+| Template | Tier | Framework | Runs on |
+|---|---|---|---|
+| `qclr-rt` | 0 | `netrt1.0` | natively: C# compiled ahead of time into a QNX executable, no GC (needs the QNX SDP 8.0 to build) |
+| `qclr-nano` | 1 | `netnano1.0` | nanoCLR, with an incremental, deadline-aware GC |
+| `qclr-net10` | 2 | `net10.0` | Mono, with the full .NET 10 class library and NuGet packages |
+
+`dotnet run` deploys the program to a QNX target over SSH and streams its output; add a target with the
+[QCLR Toolkit](https://marketplace.visualstudio.com/items?itemName=AllisterBeharry.qclr-toolkit) for VS Code or
+`qclr-run`, as [QClr.Sdk's README](https://www.nuget.org/packages/QClr.Sdk) shows. Example programs are in
+[qclr-examples](https://github.com/allisterb/qclr-examples).
+
 ## Getting the source
 
 QCLR keeps the upstream projects it builds on as git submodules under `ext/` (its own forks, plus nanoFramework's
