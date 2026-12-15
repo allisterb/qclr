@@ -359,8 +359,8 @@ Tier 2 programs reach QNX's own features through **`QClr.Qnx`**, the same librar
 shows the intended architecture:
 - **CameraFeed** is a Tier 0 process at `SCHED_FIFO`. It streams a USB webcam over libusbdi into a shared-memory ring,
   and announces each frame with a pulse.
-- **Classifier** is this tier. It opens the ring with `shm_open`, runs MobileNet on each frame through TensorFlow Lite,
-  and answers with a result pulse.
+- **Classifier** is this tier. It opens the ring with `shm_open`, runs MobileNet v2 on each frame through ONNX Runtime
+  (Microsoft's managed binding over QNX's own ORT build), and answers with a result pulse.
 
 If the Mono process stalls in a collection, the realtime process's loop is unaffected. `--gc-stress` makes Classifier
 allocate on purpose, to show exactly that.

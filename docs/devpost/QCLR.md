@@ -63,7 +63,7 @@ The following rules for Tier 0 messaging are enforced by API defaults:
 - A crashed or stalled lower tier can't affect Tier 0: they're separate processes.
 
 
-You can read a full writeup of the QCLR Tier 0 implementation [here](https://github.com/allisterb/qclr/blob/master/docs/Tier0.md).
+You can read a full writeup of the QCLR Tier 0 implementation [here](https://github.com/allisterb/qclr/blob/master/docs/Tier0.md) and the static analyzer [here](https://github.com/allisterb/qclr/blob/master/docs/StaticAnalysis.md).
 #### Tier 1
 
 Framework moniker: `netnano1.0`
