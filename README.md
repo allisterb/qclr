@@ -1,14 +1,11 @@
 # QCLR
 
-QCLR lets you write applications for the [QNX](https://blackberry.qnx.com/) real-time operating system in C#.
-It is inspired by [bflat](https://github.com/bflattened/bflat). It combines .NET's Roslyn and NativeAOT compilers
-with nanoFramework's interpreter, ported to QNX 8.0 and given an incremental, deadline-aware garbage collector.
-An experimental port of Mono adds full .NET compatibility. QCLR is MIT-licensed. It was called qflat until
-November 2026.
+QCLR is a complete .NET runtime and development environment for QNX 8.0 designed for memory-safe time-critical applications.
+A detailed writeup of the project is [here](docs/devpost/QCLR.md).
 
 ## Quick start
 
-You don't need this repository to write QCLR programs: everything comes from nuget.org. With the .NET 10 SDK:
+Using the .NET 10 SDK:
 
 ```
 dotnet new install QClr.Templates
@@ -21,8 +18,9 @@ dotnet new qclr-net10 -n MyApp
 | `qclr-nano` | 1 | `netnano1.0` | nanoCLR, with an incremental, deadline-aware GC |
 | `qclr-net10` | 2 | `net10.0` | Mono, with the full .NET 10 class library and NuGet packages |
 
-`dotnet run` deploys the program to a QNX target over SSH and streams its output; add a target with the
-[QCLR Toolkit](https://marketplace.visualstudio.com/items?itemName=AllisterBeharry.qclr-toolkit) for VS Code or
+
+You can add a `qclr.targets.json` file ([example](ext/qclr-examples/qclr.targets.example.json)) to your project to specify the QNX target to deploy too. `dotnet run` then deploys the program to a QNX target over SSH and streams its output; add a target with the
+ or
 `qclr-run`, as [QClr.Sdk's README](https://www.nuget.org/packages/QClr.Sdk) shows. Example programs are in
 [qclr-examples](https://github.com/allisterb/qclr-examples).
 

@@ -15,6 +15,7 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Docs", "Docs", "{92FC68E7-2
 		ext\runtime\README.md = ext\runtime\README.md
 		src\QClr.VSCode\README.md = src\QClr.VSCode\README.md
 		src\QClr.Sdk\README.md = src\QClr.Sdk\README.md
+		README.md = README.md
 		docs\StaticAnalysis.md = docs\StaticAnalysis.md
 		docs\Tier0.md = docs\Tier0.md
 		docs\Tier1.md = docs\Tier1.md
