@@ -16,11 +16,11 @@ QCLR use static analysis via Roslyn Analyzers and runtime safeguards to mitigate
 
 **QCLR Tier 1** is a port of the [nanoCLR .NET runtime](https://github.com/allisterb/nf-interpreter/tree/qclr) to QNX together with an incremental garbage collector based on principles from the Perc and JamaicaVM JVM garbage collectors. nanoCLR is the .NET runtime provided by the [nanoFramework](https://nanoframework.net/) project that supports a subset of the standard .NET runtime library and is designed for resource-constrained embedded devices and .NET programs that require runtime library support like .NET generic collections but need lower resource usage and better latency than the standard .NET runtime gives. 
 
-**QCLR Tier 2** supports managed code and NuGet packages that target the full .NET 10 framework on QNX. Tier 2 support is based on a port of the [Mono .NET runtime](https://github.com/allisterb/runtime/tree/qclr/src/mono) and the standalone [Boehm garbage collector](https://github.com/allisterb/bdwgc) to QNX. 
+**QCLR Tier 2** supports managed code and NuGet packages that target the full .NET 10 framework on QNX. Tier 2 support is based on a port of the [Mono .NET runtime](https://github.com/allisterb/runtime/tree/qclr/src/mono) to QNX. 
 
 This tiered support allows .NET developers to write and port code that takes optimal advantage of QNX's unique architecture and features, and supports hybrid architectures for embedded solutions where .NET programs can run standard priority tasks like computer vision or voice recognition or data management, and communicate with higher-priority realtime threads in programs written in C# or C/C++ that interface with hardware. Development teams can reuse their existing .NET knowledge and skills and code and reduce the time and engineering effort required for developing realtime QNX solutions. 
 ![](https://imgur.com/IxUwY4Z.png)
-The QCLR development tools allow developers to easily target QNX from their existing IDEs like Visual Studio and Visual Studio Code and JetBrains Rider, while re-using their existing .NET IDE knowledge and projects and code and package dependencies. Developers work with standard .csproj projects using a [custom QCLR MSBuild SDK](https://www.nuget.org/packages/QClr.Sdk/0.1.0-preview) with all usual IDE features and conveniences, and can build for QNX targets and deploy and run over a network right from their IDE without installing any custom extensions. 
+The QCLR development tools allow developers to easily target QNX from their existing IDEs like Visual Studio and Visual Studio Code and JetBrains Rider, while re-using their existing .NET IDE knowledge and projects and code and package dependencies. Developers work with standard .csproj projects using a [custom QCLR MSBuild SDK](https://www.nuget.org/packages/QClr.Sdk/0.2.2-preview) with all usual IDE features and conveniences, and can build for QNX targets and deploy and run over a network right from their IDE without installing any custom extensions. 
 ![](https://imgur.com/kzYBXop.png)
 The dedicated [QCLR extension](https://marketplace.visualstudio.com/items?itemName=AllisterBeharry.qclr-toolkit) also allow developers to debug .NET applications on a QNX device from Visual Studio Code on its supported platforms. 
 ![](https://imgur.com/1JauLFT.png)
@@ -49,9 +49,21 @@ QCLR provides both a .NET runtime environment and a .NET development environment
 ### Tier 0
 Framework moniker: `netrt1.0`
 
-`netrt1.0` is designed for realtime deterministic QNX processes. C# code is compiled to native `aarch64` or `x86_64` code by Microsoft's [ILCompiler](https://www.nuget.org/packages/Microsoft.DotNet.ILCompiler/10.0.15#readme-body-tab). No dynamic memory allocation and only a minimal runtime is supported for `netrt1.0` applications consisting of C# language support and bindings to QNX native libraries for operations like message passing. A Roslyn static analyzer enforces rules on allowed C# code and memory safety.
+`netrt1.0` is designed for realtime deterministic QNX processes. C# code is compiled to native `aarch64` or `x86_64` code by Microsoft's [ILCompiler](https://www.nuget.org/packages/Microsoft.DotNet.ILCompiler/10.0.15#readme-body-tab). No dynamic memory allocation and only a [minimal runtime](https://github.com/allisterb/qclr/tree/master/src/QClr.Rt) is supported for `netrt1.0` applications consisting of C# language support and bindings to QNX native libraries for operations like message passing. A Roslyn static analyzer enforces rules on allowed C# code and memory safety.
+
+The following rules for Tier 0 messaging are enforced by API defaults:
+ - Tier 0 never blocks on a lower tier. It sends pulses, or writes shared memory and pulses. Both managed tiers
+  create channels that hold a sender until the reply, so a `MsgSend` from Tier 0 to Tier 2 could wait out a GC. Tier 0 doesn't do that.
+- Pulses go out at the receiver's priority, not Tier 0's. Otherwise the receiving runtime and its GC would run at
+  Tier 0's priority. `Pulses.Send` takes the priority explicitly.
+- Channels are fixed-priority by default, so a low-priority client can't drag a Tier 0 thread down through QNX's
+  priority inheritance.
+- `name_open` waits for the server, so it's for start-up only.
+- Shared memory from another process is untrusted: Tier 0 validates what it reads, and seals what it publishes.
+- A crashed or stalled lower tier can't affect Tier 0: they're separate processes.
 
 
+You can read a full writeup of the QCLR Tier 0 implementation [here](https://github.com/allisterb/qclr/blob/master/docs/Tier0.md).
 #### Tier 1
 
 Framework moniker: `netnano1.0`
@@ -63,6 +75,7 @@ The QCLR [fork](https://github.com/allisterb/nf-interpreter/tree/branch/qclr) re
 - QNX kernel timers instead of a polling tick. Thread scheduling and `Thread.Sleep` run on QNX kernel timers that deliver pulses, at sub-tick resolution (`TIMER_TOLERANCE`). On QEMU, sleeper lateness fell from 2 ms to about 0.2 ms.
 - An incremental, paced garbage collector. nanoCLR's original collector stops the world: on a 40 MiB heap, a collection paused for about 24 ms. QCLR adds an incremental mark-sweep collector, based on ideas from the Perc and JamaicaVM realtime JVMs, On QEMU with this collector, sleeper p99 lateness stayed under 0.2 ms on a 40 MiB heap, against 17–21 ms stop-the-world. 
 
+You can read a full writeup of the QCLR Tier 1 implementation [here](https://github.com/allisterb/qclr/blob/master/docs/Tier1.md).
 
 #### Tier 2
 
@@ -93,18 +106,10 @@ Mono's GC pauses can be traced from VS Code: Add `"trace": true` in launch.json,
 
 You can read a full writeup of the QCLR Tier 2 implementation [here](https://github.com/allisterb/qclr/blob/master/docs/Tier2.md).
 
+---
 QCLR tiers are design to support hybrid architectures with multiple processes running with different priority threads communicating via message passing. Processes that interface with hardware will typically run on Tier 0 while processes that run high-latency tasks like computer vision or data management run on Tier 2 where they can take advantage of the full .NET framework runtime libraries and package support. All QCLR runtimes support QNX message passing from C#: `Channel`, `Connection.Send`/`SendPulse`, and reply/error. Implemented with `name_attach`, `MsgReceive`, `MsgReply`, `MsgSend` and `MsgSendPulse`.
 
-The following rules for messaging between QCLR tiers are enforced by API defaults:
- - Tier 0 never blocks on a lower tier. It sends pulses, or writes shared memory and pulses. Both managed tiers
-  create channels that hold a sender until the reply, so a `MsgSend` from Tier 0 to Tier 2 could wait out a GC. Tier 0 doesn't do that.
-- Pulses go out at the receiver's priority, not Tier 0's. Otherwise the receiving runtime and its GC would run at
-  Tier 0's priority. `Pulses.Send` takes the priority explicitly.
-- Channels are fixed-priority by default, so a low-priority client can't drag a Tier 0 thread down through QNX's
-  priority inheritance.
-- `name_open` waits for the server, so it's for start-up only.
-- Shared memory from another process is untrusted: Tier 0 validates what it reads, and seals what it publishes.
-- A crashed or stalled lower tier can't affect Tier 0: they're separate processes.
+
 
 
 All QCLR packages are [published](https://www.nuget.org/packages?q=qclr) on NuGet and can be installed and used using standard .NET package management and development tools.
@@ -126,9 +131,9 @@ dotnet run
 ### .NET Development Environment
 
 #### .NET Project SDK
-[QClr.Sdk](https://www.nuget.org/packages/QClr.Sdk/0.1.0-preview) is a custom [MSBuild project SDK](https://learn.microsoft.com/en-us/visualstudio/msbuild/how-to-use-project-sdk?view=visualstudio) that allows .NET developers to develop for QNX and deploy their projects to remote targets without having to install any additional libraries or tools and from any IDE. When a .NET developer sets their project's SDK to `QClr.Sdk` e.g.
+[QClr.Sdk](https://www.nuget.org/packages/QClr.Sdk/0.2.2-preview) is a custom [MSBuild project SDK](https://learn.microsoft.com/en-us/visualstudio/msbuild/how-to-use-project-sdk?view=visualstudio) that allows .NET developers to develop for QNX and deploy their projects to remote targets without having to install any additional libraries or tools and from any IDE. When a .NET developer sets their project's SDK to `QClr.Sdk` e.g.
 ```xml
-<Project Sdk="QClr.Sdk">
+<Project Sdk="QClr.Sdk/0.2.2-preview">
 ```
 MSBuild automatically downloads all the required packages and tools without any further steps required by the developer. Building the project will automatically use the [QCLR runtime](https://www.nuget.org/packages/QClr.Runtime.NanoClr.Qnx/) library packages, and for Tier 0 `netrt1.0` projects the [AOT compiler](https://www.nuget.org/packages/Microsoft.DotNet.ILCompiler) library packages and the QNX SDP tools from the `QNX_HOST` env var location. If the developer adds a `qclr.targets.json` file to their project directory then they can also invoke the MSBuild deploy and run tasks from their IDE or command-line to deploy their code over SSH, run it and view the console output from their IDE or command-line without requiring an extension to be installed.
 ![](https://imgur.com/ZcPCmR2.png)
@@ -273,15 +278,10 @@ Item 1 is the C# undefined-behaviour checklist which an agent uses to flag unsaf
 - a call that isn't async-signal-safe in a signal handler.
 
 
-
+## What we learned
+I learned a huge amount about QNX, porting .NET to different platforms, realtime systems, and what it takes to for software to control robots in the real world. 
 
 ## What's next for QCLR
-* Publish Tier 2 work
-* Use the [Allocates] attribute for Tier 2 as well and an analyzer for flagging allocations that will trigger garbage collection
-**1. Mark the hot path.** A new attribute, for example `[NoAllocation]`, goes on the methods that make up a real-time
-loop: in TfliteBench, the frame loop and the resize.
-
-**2. Inside a marked method, flag anything that allocates in the source.** Most of the detectors already exist, as
-Tier 0's subset rules. They would run in a scoped mode, on marked methods only, instead of the whole program:
-
-* Profiling loop lateness and visualization in Visual Studio Code
+* Publish Tier 1 latency controls work:  profiles, no-GC regions, statistics, MMU on NuGet
+* Implement static analysis for Mono e.g a new attribute `[NoAllocation]`, goes on the methods that make up a real-time loop and the analyzer flags allocations that will trigger garbage collection.
+* Runtime loop lateness profiling and visualization in Visual Studio Code
