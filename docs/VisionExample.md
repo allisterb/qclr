@@ -11,7 +11,7 @@ They run as separate processes, in different QCLR tiers, at different priorities
 memory and talk through QNX pulses. This document explains how each piece of QCLR is used to build that, and what was
 measured.
 
-The sources are in [`ext/qclr-examples/vision`](../ext/qclr-examples/vision): `CameraFeed/`, `Classifier/`, the
+The sources are in [`ext/qclr-examples/vision`](https://github.com/allisterb/qclr-examples/tree/master/vision): `CameraFeed/`, `Classifier/`, the
 protocol both share in `Shared/FrameRing.cs`, and the `PanTilt/` library for the camera head. The design record, with
 every review and measurement, is task 0023 (`docs/internal/agent/tasks/0023-hybrid-vision.md`).
 
@@ -124,17 +124,17 @@ sequenceDiagram
     T0->>T0: next frame's drain: validate the result, return the credit
 ```
 
-Per frame, CameraFeed's loop ([`Run`](../ext/qclr-examples/vision/CameraFeed/Program.cs)) does:
+Per frame, CameraFeed's loop ([`Run`](https://github.com/allisterb/qclr-examples/blob/master/vision/CameraFeed/Program.cs)) does:
 
 1. **Wait for a frame:** `UvcStream.Next`, with a 1 s timeout (3 s for the first). The frame is in CameraFeed's own
    static storage; the USB shim has already copied it there.
 2. **Publish it:** crop the 320×240 frame to its central 240×240 square, scale it to 224×224 by nearest neighbour, and
    convert YUY2 to RGB with BT.601's integer formulas, straight into the next shared-memory slot
-   ([`Publish`](../ext/qclr-examples/vision/CameraFeed/Program.cs), `FrameRing.CropScale`). This takes about 1.6 ms.
+   ([`Publish`](https://github.com/allisterb/qclr-examples/blob/master/vision/CameraFeed/Program.cs), `FrameRing.CropScale`). This takes about 1.6 ms.
 3. **Drain pulses:** handle at most 8 waiting pulses, each validated
-   ([`Drain`](../ext/qclr-examples/vision/CameraFeed/Program.cs)).
+   ([`Drain`](https://github.com/allisterb/qclr-examples/blob/master/vision/CameraFeed/Program.cs)).
 4. **Ring the doorbell:** if Classifier is connected and has no doorbell outstanding
-   ([`Ring`](../ext/qclr-examples/vision/CameraFeed/Program.cs)).
+   ([`Ring`](https://github.com/allisterb/qclr-examples/blob/master/vision/CameraFeed/Program.cs)).
 5. **Record timings** into fixed histograms: frame age (how long after the camera finished the frame the loop got it,
    taken right after step 1) and publish time (steps 2–4).
 6. **After the timed steps:** with `--track`, steer the camera head; then print at most one result line.
@@ -142,7 +142,7 @@ Per frame, CameraFeed's loop ([`Run`](../ext/qclr-examples/vision/CameraFeed/Pro
 Draining comes before ringing on purpose. A result that arrived during this frame frees the doorbell credit, so this
 frame's doorbell can go out at once; the other order would halve the result rate.
 
-Classifier's side ([`Main`](../ext/qclr-examples/vision/Classifier/Program.cs)) is a loop on one worker thread: wait
+Classifier's side ([`Main`](https://github.com/allisterb/qclr-examples/blob/master/vision/Classifier/Program.cs)) is a loop on one worker thread: wait
 for a doorbell (an `AutoResetEvent` that the `Channel`'s receive thread sets), read the newest slot, normalize it
 (ImageNet mean and standard deviation, NCHW floats), run the session, take the top class of the softmax, and send the
 result. Its buffers are allocated once and reused.
@@ -181,7 +181,7 @@ A seqlock gives that without any lock:
 
 - **Writer** (CameraFeed, `Publish`): make `seq` odd; barrier; write the frame number, completion time, length and
   tensor; barrier; make `seq` even; barrier; set `latest`.
-- **Reader** (Classifier, [`FrameReader.TryRead`](../ext/qclr-examples/vision/Classifier/FrameReader.cs)): read
+- **Reader** (Classifier, [`FrameReader.TryRead`](https://github.com/allisterb/qclr-examples/blob/master/vision/Classifier/FrameReader.cs)): read
   `latest` (checked against the slot count); load `seq` with acquire ordering (`Volatile.Read`), skip the slot if it's
   odd; copy the fields and the tensor; a full barrier (`Interlocked.MemoryBarrier`); load `seq` again; accept the copy
   only if both loads match. Otherwise the copy was **torn** (the writer came round during it), and it is counted and
@@ -235,7 +235,7 @@ messages (an 8-bit code and a 32-bit value) that the sender never waits on. Puls
 ## The handshake, the doorbell credit and results
 
 **Hello.** Classifier reads `writerPid` and `resultChid` from the header, attaches, and sends `Hello` with its own
-channel id ([`Hello`](../ext/qclr-examples/vision/Classifier/Program.cs)). CameraFeed accepts it only if:
+channel id ([`Hello`](https://github.com/allisterb/qclr-examples/blob/master/vision/Classifier/Program.cs)). CameraFeed accepts it only if:
 
 - the sender's pid, from the kernel, isn't CameraFeed's own or 0;
 - the last accepted hello was more than 1 s ago (at most one attach per second).
@@ -254,7 +254,7 @@ A valid result for that frame or a newer one returns the credit. An unanswered c
 (counted), so a hung Classifier gets at most one doorbell a second. Classifier never builds a queue of frames it can't
 keep up with: it always reads the newest.
 
-**Validating a result** ([`FrameRing.CheckResult`](../ext/qclr-examples/vision/Shared/FrameRing.cs)). CameraFeed keeps a
+**Validating a result** ([`FrameRing.CheckResult`](https://github.com/allisterb/qclr-examples/blob/master/vision/Shared/FrameRing.cs)). CameraFeed keeps a
 table of the last 4,096 frame numbers it published. A result carries only the low 12 bits of its frame number, so
 CameraFeed reconstructs the full one as the newest published frame with those low bits; because frame numbers are
 CameraFeed's own gap-free counter, that is exact, even across 32-bit wrap. Then, in order, the first failure being the
@@ -286,7 +286,7 @@ but results:
 | **Sending garbage** (`--fuzz`: out-of-range classes and scores, stale and future frame numbers, an unknown code, a kernel code, hellos too fast, a hello naming a channel that doesn't exist, then 10,000 pulses as fast as it can) | each bad pulse rejected for its expected reason and counted; at most 8 pulses handled per frame | the flood is cut off by the 16-pulse pool: the sender gets EAGAIN |
 | **Started before CameraFeed** | | Classifier waits for the shared memory, then says hello |
 
-Classifier recovers on its own too ([`Rehello`](../ext/qclr-examples/vision/Classifier/Program.cs)): no doorbell for
+Classifier recovers on its own too ([`Rehello`](https://github.com/allisterb/qclr-examples/blob/master/vision/Classifier/Program.cs)): no doorbell for
 3 s, or a send failing because CameraFeed is gone, makes it re-read the header; a changed nonce or a missing object
 makes it map again; then it says hello again.
 

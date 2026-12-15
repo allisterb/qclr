@@ -9,7 +9,7 @@ It covers three questions:
 2. **Consistency:** how much frame times vary, following the method of QNX and Hailo's white paper.
 3. **What that consistency depends on,** and how QCLR's static analysis could guarantee it for Mono code in future.
 
-The benchmark is [`ext/qclr-examples/vision/TfliteBench`](../ext/qclr-examples/vision/TfliteBench): `bench.py` is the
+The benchmark is [`ext/qclr-examples/vision/TfliteBench`](https://github.com/allisterb/qclr-examples/tree/master/vision/TfliteBench): `bench.py` is the
 Python half, written the codelab's way, and the C# project is the other half.
 
 ## Why consistency matters

@@ -185,7 +185,7 @@ draft on the development branch. The summary below is ours.)
 C# has the same split as Rust: the compiler checks safe code, but not `unsafe` code or native imports. So QCLR's
 trusted libraries, QClr.Rt (Tier 0's core library), QClr.Qnx.Mono (the Mono tier's QNX natives) and
 QClr.PiHw.Framebuffer.Mono, follow section 9
-as the rules below ([ADR 0006](internal/agent/decisions/0006-unsafe-code.md)). The build enforces the parts a tool
+as the rules below. The build enforces the parts a tool
 can check.
 
 | Section 9 asks | QCLR's rule | Enforced by |

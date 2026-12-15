@@ -19,7 +19,7 @@ dotnet new qclr-net10 -n MyApp
 | `qclr-net10` | 2 | `net10.0` | Mono, with the full .NET 10 class library and NuGet packages |
 
 
-You can add a `qclr.targets.json` file ([example](ext/qclr-examples/qclr.targets.example.json)) to your project to specify the QNX target to deploy too. `dotnet run` then deploys the program to a QNX target over SSH and streams its output; add a target with the
+You can add a `qclr.targets.json` file ([example](https://github.com/allisterb/qclr-examples/blob/master/qclr.targets.example.json)) to your project to specify the QNX target to deploy too. `dotnet run` then deploys the program to a QNX target over SSH and streams its output; add a target with the
  or
 `qclr-run`, as [QClr.Sdk's README](https://www.nuget.org/packages/QClr.Sdk) shows. Example programs are in
 [qclr-examples](https://github.com/allisterb/qclr-examples).

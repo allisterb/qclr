@@ -355,7 +355,7 @@ Tier 2 programs reach QNX's own features through **`QClr.Qnx`**, the same librar
 - **The display:** `QClr.PiHw.Framebuffer` maps the Pi's firmware framebuffer through QNX typed memory
   (`posix_typed_mem_open`). The vision demo's Classifier draws its results on the Pi's screen this way.
 
-**The vision demo** ([`ext/qclr-examples/vision`](../ext/qclr-examples/vision), [`docs/VisionExample.md`](VisionExample.md))
+**The vision demo** ([`ext/qclr-examples/vision`](https://github.com/allisterb/qclr-examples/tree/master/vision), [`docs/VisionExample.md`](VisionExample.md))
 shows the intended architecture:
 - **CameraFeed** is a Tier 0 process at `SCHED_FIFO`. It streams a USB webcam over libusbdi into a shared-memory ring,
   and announces each frame with a pulse.
