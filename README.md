@@ -2,19 +2,7 @@
 
 QCLR is a complete .NET runtime and development environment for QNX 8.0 designed for memory-safe time-critical applications.
 QCLR allows you to create hybrid architecture embedded solutions in C# for .NET:
-sequenceDiagram
-    participant Cam as Webcam (USB)
-    participant T0 as CameraFeed (Tier 0, FIFO 14)
-    participant Shm as /dev/shmem/qclr-vision
-    participant T2 as Classifier (Tier 2, Mono, 10)
-    Cam->>T0: YUY2 frame, 320×240 (UvcStream.Next)
-    T0->>Shm: crop, scale, convert to 224×224 RGB into the next slot (seqlock)
-    T0->>T0: drain up to 8 pulses, validate each
-    T0-->>T2: FrameReady pulse (doorbell), if the credit is free
-    T2->>Shm: read the newest slot (seqlock reader)
-    T2->>T2: normalize, MobileNet v2 (ONNX Runtime, 4 threads)
-    T2-->>T0: Result pulse: class, score, frame number
-    T0->>T0: next frame's drain: validate the result, return the credit
+
 A detailed writeup of the project is [here](docs/devpost/QCLR.md).
 
 ## Quick start
