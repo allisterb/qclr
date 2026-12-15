@@ -15,6 +15,7 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Docs", "Docs", "{92FC68E7-2
 		src\QClr.VSCode\README.md = src\QClr.VSCode\README.md
 		src\QClr.Sdk\README.md = src\QClr.Sdk\README.md
 		docs\StaticAnalysis.md = docs\StaticAnalysis.md
+		docs\Tier2.md = docs\Tier2.md
 	EndProjectSection
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Agent", "Agent", "{8CF9F239-27DE-4688-9A42-FEE31C65B443}"

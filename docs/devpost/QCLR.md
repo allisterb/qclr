@@ -11,10 +11,10 @@ The QCLR runtimes provide multiple tiers of .NET support with different garbage 
 
 **QCLR Tier 0** compiles single-threaded C# code to native `aarch64` or `x86_64` code without a managed runtime and dynamic memory allocation, using Microsoft's [AOT compiler](https://www.nuget.org/packages/Microsoft.DotNet.ILCompiler#readme-body-tab). AOT compilation to native code does not inherently break C#’s memory safety as native code emitted by ILCompiler still enforces array bounds checks, type checks, null checks, and `ref`-safety escape and scoped lifetime rules. What can compromise memory safety is crossing the FFI/hardware boundary and calling native QNX C API functions like `usbd_alloc`, which return raw memory pointers with manual lifetimes and concurrent hardware mutations. No language that targets QNX including [Ferrocene Rust](https://ferrocene.dev/) can fully solve this at a language level. 
 
-QCLR use static analysis via Roslyn Analyzers and runtime safeguards to mitigate these memory safety issues. QCLR's handling of unsafe code in QClr.Rt and QClr.Qnx.Mono is modelled on [Ferrocene's Safety Manual](https://public-docs.ferrocene.dev/main/safety-manual/rustc/unsafety.html) section 9, with automated agentic review in place of the second senior engineer."
+QCLR use static analysis via Roslyn Analyzers and runtime safeguards to mitigate these memory safety issues. QCLR's handling of unsafe code in QClr.Rt and QClr.Qnx.Mono is modelled on [Ferrocene's Safety Manual](https://public-docs.ferrocene.dev/main/safety-manual/rustc/unsafety.html) section 9, with automated agentic review in place of the second senior engineer.
 
 
-**QCLR Tier 1** is a port of the [nanoCLR .NET runtime](https://github.com/allisterb/nf-interpreter/tree/qclr) to QNX together with an incremental garbage collector based on principles from the Perc and JamaicaVM JVM garbage collectors. nanoCLR is the .NET runtime provided by the [nanoFramework](https://nanoframework.net/) project that supports a subset of the standard .NET runtime library and is designed for resource-constrained embedded devices and .NET programs that require more complete runtime library support like .NET generic collections but need better latency than the standard .NET runtime gives. 
+**QCLR Tier 1** is a port of the [nanoCLR .NET runtime](https://github.com/allisterb/nf-interpreter/tree/qclr) to QNX together with an incremental garbage collector based on principles from the Perc and JamaicaVM JVM garbage collectors. nanoCLR is the .NET runtime provided by the [nanoFramework](https://nanoframework.net/) project that supports a subset of the standard .NET runtime library and is designed for resource-constrained embedded devices and .NET programs that require runtime library support like .NET generic collections but need lower resource usage and better latency than the standard .NET runtime gives. 
 
 **QCLR Tier 2** supports managed code and NuGet packages that target the full .NET 10 framework on QNX. Tier 2 support is based on a port of the [Mono .NET runtime](https://github.com/allisterb/runtime/tree/qclr/src/mono) and the standalone [Boehm garbage collector](https://github.com/allisterb/bdwgc) to QNX. 
 
@@ -34,10 +34,10 @@ Using QCLR teams can:
 
 * **Rely on a high-level language that also supports performance-intensive and realtime tasks** Unlike Python, QCLR C# code is statically-typed and supports high-performance features like multithreading, async execution, and JIT compilation using its standard runtime, and also using AOT compilation to native code with a minimal runtime for realtime application requirements. C# code also supports advanced [static analysis](https://github.com/allisterb/qclr/blob/master/docs/StaticAnalysis.md) allowing additional safety guidelines to be enforced in the IDE at design-time.
 
-(Rewrite, from: https://www.aicas.com/products/jamaicavm/#)
+
 * **Reuse existing .NET skills and knowledge for QNX embedded development**. Develop QNX apps on one of the world's top ecosystems of developers, libraries, tools, and APIs. Reduce training and hiring effort for embedded development and increase the value of existing knowledge and code and libraries.
-* **Reduce software defects and engineering effort** Use a statically-typed, memory-safe language to eliminate large classes of manual memory-management and dynamic typing errors. Spend less engineering time on type mismatches, memory management and corruption, and related debugging and reduce the cost and risk of software defects.
-* **Cut embedded development time** Reuse .NET skills, applications, libraries, and standardized APIs instead of building and maintaining separate software stacks. Reduce development efforts, shorten time-to-market, and make existing engineering expertise immediately productive on QNX targets.
+* **Reduce software defects and engineering effort for secure systems** Use a statically-typed, memory-safe language to eliminate large classes of manual memory-management and dynamic typing errors. Spend less engineering time on type mismatches, memory management and corruption, and related debugging and testing and reduce the cost and risk of software defects.
+* **Cut embedded development time** Reuse .NET skills, applications, libraries, and standardized APIs instead of building and maintaining separate software stacks. Reduce development efforts, shorten time-to-market, and make existing engineering expertise productive on QNX targets.
 
 ## How it works
 
@@ -49,29 +49,67 @@ QCLR provides both a .NET runtime environment and a .NET development environment
 ### Tier 0
 Framework moniker: `netrt1.0`
 
-`netrt1.0` is designed for realtime deterministic QNX processes. C# code is compiled to native `aarch64` or `x86_64` code by Microsoft's [ILCompiler](https://www.nuget.org/packages/Microsoft.DotNet.ILCompiler/10.0.15#readme-body-tab) compiler. No dynamic memory allocation and only a minimal runtime is supported for `netrt10` applications consisting of C# language support and bindings to QNX native libraries for operations like message passing.
-
-There are many C# features that implicitly require dynamic memory allocation like type casting and boxing and throwing exceptions. Microsoft's ILCompiler package throws an error when it encounters the IL code for these features but these errors only surface at build
+`netrt1.0` is designed for realtime deterministic QNX processes. C# code is compiled to native `aarch64` or `x86_64` code by Microsoft's [ILCompiler](https://www.nuget.org/packages/Microsoft.DotNet.ILCompiler/10.0.15#readme-body-tab). No dynamic memory allocation and only a minimal runtime is supported for `netrt10` applications consisting of C# language support and bindings to QNX native libraries for operations like message passing. A Roslyn static analyzer enforces rules on allowed C# code and memory safety.
 
 
-### Tier 1
+#### Tier 1
+
 Framework moniker: `netnano1.0`
 
+`netnano1.0` runs on nanoCLR, the .NET runtime of the [.NET nanoFramework](https://www.nanoframework.net/) project, ported to QNX 8.0. nanoCLR is a small interpreter, about 1 MB on the target, built for resource-constrained devices. It runs nanoFramework's class library, which includes generics and generic collections. It suits programs that need more of .NET than Tier 0 allows, but more predictable latency and lower resource use than the full .NET runtime.
+
+The QCLR [fork](https://github.com/allisterb/nf-interpreter/tree/branch/qclr) replaces nanoCLR's timing and garbage collection for realtime use on QNX:
+
+- QNX kernel timers instead of a polling tick. Thread scheduling and `Thread.Sleep` run on QNX kernel timers that deliver pulses, at sub-tick resolution (`TIMER_TOLERANCE`). On QEMU, sleeper lateness fell from 2 ms to about 0.2 ms.
+- An incremental, paced garbage collector. nanoCLR's original collector stops the world: on a 40 MiB heap, a collection paused for about 24 ms. QCLR adds an incremental mark-sweep collector, based on ideas from the Perc and JamaicaVM realtime JVMs, On QEMU with this collector, sleeper p99 lateness stayed under 0.2 ms on a 40 MiB heap, against 17–21 ms stop-the-world. 
 
 
-### Tier 2
+#### Tier 2
+
 Framework moniker: `net10.0`
 
-`net10.0` is a port of the Mono runtime and standard library for QNX. This tier supports all managed .NET code and NuGet packages that do not depend on native dependencies. Packages and libraries that have native dependencies like Microsoft's ONNX Runtime or Google's TensorFlow Lite can be supported by special elements in the project file that point to where the native libraries can be found e.g.
+`net10.0` runs on the Mono runtime v10.0.15 [ported](https://github.com/allisterb/runtime/tree/qclr) to QNX 8.0. It runs ordinary .NET 10 code and NuGet packages, with Mono's JIT and the standard .NET 10 class library.
+
+Porting meant fixing places where QNX behaves differently from Linux:
+- Sockets: .NET's socket event loop uses an event port built on QNX's `ionotify`.
+- Condition waits: on QNX they return early when a signal arrives. Mono now re-checks its deadlines, so GC signals don't cut sleeps short.
+- Thread priorities: they map onto QNX priorities.
+
+Mono's library test suites run on QNX with no unexplained QNX-only failures.
+
+Packages with native dependencies, such as TensorFlow Lite or ONNX Runtime, use QNX's own builds of those libraries from QNX's package repository. The application's project file says where the native libraries are for NuGet packages, e.g.:
 
 ```xml
 <QClrRunEnvironment Include="LD_LIBRARY_PATH" Value="/data/qclr-py/usr/lib" />
 ```
 
-Since the standard .NET garbage collector can still cause unacceptable pauses on embedded processes QClr Tier 2 [uses](https://github.com/allisterb/bdwgc) Unity's port of the Boehm garbage collector which is used in Unity for QNX.
+Tier 2 uses Mono's standard garbage collector which is generational and stops the world for each collection. Its pauses are short when a program allocates little, but they can't be bounded. In our TFLite benchmark, an allocating loop paused for about 0.5–2.3 ms per collection, while an allocation-free loop never collected. We also ported Unity's fork of the [Boehm](https://github.com/allisterb/bdwgc/) collector to QNX as a build option, and measured it:
+- stop-the-world pauses of about 6 ms;
+- final pauses of 11–15 ms in incremental mode.
 
-QCLR tiers are design to support hybrid architectures with multiple processes running at different priorities and schedules communicating via message passing. Processes that interface with hardware will typically run on Tier 0 while processes that run high-latency tasks like computer vision or data management run on Tier 2 where they can take advantage of the full .NET framework runtime libraries and package support. 
+Neither collector is bounded enough for hard realtime work, which is why QCLR splits work across tiers. Tier 2 handles vision, inference and data, and talks over message passing to Tier 0 or Tier 1 processes that hold the deadlines.
 
+
+Mono's GC pauses can be traced from VS Code: Add `"trace": true` in launch.json, or pass `-p:QClrTrace=true` to `dotnet run`. The trace records every stop-the-world pause and the VS Code extension shows them in a GC pauses panel.
+
+QCLR tiers are design to support hybrid architectures with multiple processes running with different priority threads communicating via message passing. Processes that interface with hardware will typically run on Tier 0 while processes that run high-latency tasks like computer vision or data management run on Tier 2 where they can take advantage of the full .NET framework runtime libraries and package support. All QCLR runtimes support QNX message passing from C#: `Channel`, `Connection.Send`/`SendPulse`, and reply/error. Implemented with `name_attach`, `MsgReceive`, `MsgReply`, `MsgSend` and `MsgSendPulse`.
+
+All QCLR packages are [published](https://www.nuget.org/packages?q=qclr) on NuGet and can be installed and used using standard .NET package management and development tools.
+
+```
+# Install the template package
+dotnet new install QClr.Templates::0.2.2-preview
+
+# Create a new Tier 2 projeect
+dotnet new qclr-net10 -n hello`
+cd hello
+
+### Add a qclr.targets.json file to your project dir with your remote QNX targets
+...
+
+# Deploy and run the project on QNX
+dotnet run
+```
 ### .NET Development Environment
 
 #### .NET Project SDK
@@ -79,7 +117,7 @@ QCLR tiers are design to support hybrid architectures with multiple processes ru
 ```xml
 <Project Sdk="QClr.Sdk">
 ```
-MSBuild automatically downloads all the required packages and tools without any further steps required by the developer. Building the project will automatically use the [QCLR runtime](https://www.nuget.org/packages/QClr.Runtime.NanoClr.Qnx/) library packages, and for Tier 0 `netrt1.0` projects the [AOT compiler](https://www.nuget.org/packages/Microsoft.DotNet.ILCompiler) library packages and the QNX SDP tools from the `QNX_HOST` env var location. If the developer add a `qclr.targets.json` file to their project directory then they can also invoke the MSBuild deploy and run tasks from their IDE or command-line to deploy their code over SSH, run it and view the console output from their IDE or command-line without requiring an extension to be installed.
+MSBuild automatically downloads all the required packages and tools without any further steps required by the developer. Building the project will automatically use the [QCLR runtime](https://www.nuget.org/packages/QClr.Runtime.NanoClr.Qnx/) library packages, and for Tier 0 `netrt1.0` projects the [AOT compiler](https://www.nuget.org/packages/Microsoft.DotNet.ILCompiler) library packages and the QNX SDP tools from the `QNX_HOST` env var location. If the developer adds a `qclr.targets.json` file to their project directory then they can also invoke the MSBuild deploy and run tasks from their IDE or command-line to deploy their code over SSH, run it and view the console output from their IDE or command-line without requiring an extension to be installed.
 ![](https://imgur.com/ZcPCmR2.png)
 
 #### .NET Debugging
@@ -158,7 +196,7 @@ alone, so results are local, fast enough for the editor, and stable when unrelat
 
 #### Unchecked code needs a justification 
 
-The C# compiler and QCLR analyzer doesn't check `unsafe` code (pointers, `fixed`, `stackalloc` into a pointer), what a native function
+The C# compiler and QCLR analyzer do not check `unsafe` code (pointers, `fixed`, `stackalloc` into a pointer), what a native function
 does, or calls into the APIs that bypass checks without needing an `unsafe` context. QCLR2011 makes each of these
 carry a reviewer's reasoning beside it, as Rust's `// SAFETY:` comments do.
 
@@ -172,10 +210,10 @@ carry a reviewer's reasoning beside it, as Rust's `// SAFETY:` comments do.
   QCLR's own trusted libraries set this property.
 
 ### Automated review for memory safety
-Static analysis alone cannot remedy memory safety issues. QCLR uses automated review by a agent of code the static analyzer cannot check.
+Static analysis alone cannot remedy memory safety issues. QCLR uses automated review by a agent of code the static analyzer cannot check. QCLR's handling of unsafe code is modelled on Ferrocene's Safety Manual section 9, with automated review in place of the second senior engineer.
 #### Ferrocene's Safety Manual, section 9
 
-[Ferrocene](https://ferrocene.dev/) is the qualified Rust toolchain (ISO 26262, IEC 61508, IEC 62304). Its rules for unsafe code are in its Safety Manual, section 9,
+[Ferrocene](https://ferrocene.dev/) is a qualified Rust toolchain (ISO 26262, IEC 61508, IEC 62304) and its rules for unsafe code are in its Safety Manual, section 9,
 ["Handling Unsafety"](https://public-docs.ferrocene.dev/main/safety-manual/rustc/unsafety.html). Constraint
 `RUSTC_CSTR_0100_UNSAFETY` makes section 9 mandatory for its users. 
 
@@ -183,7 +221,7 @@ C# has the same split as Rust: the compiler checks safe code, but not `unsafe` c
 trusted libraries, QClr.Rt (Tier 0's core library), QClr.Qnx.Mono (the Mono tier's QNX natives) and
 QClr.PiHw.Framebuffer.Mono, follow section 9
 as the rules below). The build enforces the parts a tool
-can check and an agent follows the manual's rules when reviewing the unchecked code.
+can check and an agent follows the manual's rules and provided tools when reviewing the unchecked code.
 
 | Section 9 asks | QCLR's rule | Enforced by |
 |---|---|---|
@@ -205,7 +243,7 @@ The module header looks like this:
 // Mitigations: <what limits the damage if a precondition fails>
 ```
 #### C# undefined-behaviour checklist
-Item 1 is the C# undefined-behaviour checklist which an agent uses to review unsafe code:
+Item 1 is the C# undefined-behaviour checklist which an agent uses to flag unsafe code:
 - a pointer or reference outside its object, or past a span's length;
 - a span or pointer that outlives its stack frame or mapping;
 - misaligned access, especially to device registers or shared memory;
@@ -223,9 +261,6 @@ Item 1 is the C# undefined-behaviour checklist which an agent uses to review uns
 
 
 
-#### The claim we make 
-QCLR's handling of unsafe code is modelled on Ferrocene's Safety Manual section 9, with automated review in place of the second senior engineer. QCLR is not a qualified or
-certified toolchain.
 
 ## What's next for QCLR
 Profiling loop lateness and visualization in Visual Studio Code
