@@ -1,7 +1,7 @@
 {
   "$schema": "http://json.schemastore.org/template",
   "author": "Allister Beharry",
-  "classifications": [ "QCLR", "QNX", "Console", "Tier 0" ],
+  "classifications": [ "QCLR", "QNX", "Console"],
   "groupIdentity": "QClr.Templates.Rt",
   "identity": "QClr.Templates.Rt.CSharp",
   "name": "QCLR Tier 0 program (netrt1.0)",
