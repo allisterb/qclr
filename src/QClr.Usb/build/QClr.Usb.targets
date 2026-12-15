@@ -1,7 +1,7 @@
 <Project>
   <!-- The QClr.Usb package's build file (src/QClr.Usb.Package): a Tier 0 program referencing the package gets the
-       library and its shim, which QClr.Sdk compiles with the SDP and links into the program, as a program in this
-       repository declares them itself (ext/qclr-examples/usb/Webcam). Tier 0 takes no package assets (QClr.Sdk's
+       library and its shim, which QClr.Sdk compiles with the SDP and links into the program (ext/qclr-examples/usb/Webcam
+       is such a program; QCLR1066 there is suppressed). Tier 0 takes no package assets (QClr.Sdk's
        QCLR1066, which therefore still names the package), so the package keeps them in tier0/ and adds them here.
        NuGet imports it for every framework: only netrt1.0 uses it. Packed as buildTransitive/ (which NuGet imports for
        direct references and for a program that gets the package through a Tier 0 library) and build/ (older NuGet

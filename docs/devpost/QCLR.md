@@ -1,10 +1,7 @@
-# QCLR
-A complete .NET runtime and development environment for QNX designed for memory-safe time-critical applications.
-
 ## Inspiration
  Garbage-collected memory managed language runtimes like the JVM and .NET have several desirable safety properties, but have typically been excluded from embedded realtime development due to the unpredictability and latency of their automatic garbage collection and threading schemes. However ongoing work on standards like the [Real Time Specification for Java](https://www.aicas.com/rtsj-2/) and the development of vendor runtimes like [JamaicaVM](https://www.aicas.com/products/jamaicavm/) and [PTC Perc](https://www.ptc.com/en/products/developer-tools/perc) have shown that using high-level memory-managed languages like Java for realtime application development is a reality today, with all the safety and productivity benefits these languages bring. 
  
- Both Google and Microsoft [reported](https://www.zdnet.com/article/microsoft-70-percent-of-all-security-bugs-are-memory-safety-issues/2) in 2019 that 70% of security issues are memory-safety issues. With the prevalence of AI-driven exploits, the need to integrate AI into embedded systems, and the worldwide popularity of .NET, a managed language runtime with a massive developer base that supports industry standard AI inference libraries like Google's TensorFlow Lite and Microsoft's ONNX Runtime and can also support the performance and reliability and determinism needed for realtime application requirements and deadlines is an attractive proposition for increasing the reach of QNX.
+ Both Google and Microsoft [reported](https://www.zdnet.com/article/microsoft-70-percent-of-all-security-bugs-are-memory-safety-issues/2) in 2019 that 70% of security issues are memory-safety issues. With the ubiquity and threat of AI-driven exploits of C/C++ code, the need to integrate AI into embedded systems, and the worldwide popularity of .NET, a managed language runtime with a massive developer base that supports industry standard AI inference libraries like Google's TensorFlow Lite and Microsoft's ONNX Runtime, and can also support the performance and reliability and [determinism](https://github.com/allisterb/qclr/blob/master/docs/Determinism.md) needed for realtime application requirements and deadlines is an attractive proposition for increasing the reach of QNX.
  
 ## What it does
 QCLR is a complete open-source .NET runtime and development environment for QNX 8.0 designed for memory-safe time-critical applications. QCLR's goal is to bring all the advantages of memory safety and static typing and portability and access to one of the world's top enterprise development ecosystems to QNX, while retaining the reliability and latency-sensitivity and determinism necessary for realtime applications.
@@ -19,8 +16,8 @@ The QCLR runtimes provide multiple tiers of .NET support with different garbage 
 
 **QCLR Tier 2** supports managed code and NuGet packages that target the full .NET 10 framework on QNX. Tier 2 support is based on a port of the [Mono .NET runtime](https://github.com/allisterb/runtime/tree/qclr/src/mono) and the standalone [Boehm garbage collector](https://github.com/allisterb/bdwgc) to QNX. 
 
-This tiered support allows .NET developers to write and port code that takes optimal advantage of QNX's unique architecture and features, and supports hybrid architectures for embedded solutions where standard priority .NET programs can run tasks like computer vision or voice recognition or data management, and communicate with higher-priority realtime processes written in C# or C/C++ that interfaces with hardware. Development teams can reuse their existing .NET knowledge and skills and code and reduce the time and engineering effort required for developing realtime QNX solutions. 
-
+This tiered support allows .NET developers to write and port code that takes optimal advantage of QNX's unique architecture and features, and supports hybrid architectures for embedded solutions where standard priority .NET programs can run tasks like computer vision or voice recognition or data management, and communicate with higher-priority realtime processes written in C# or C/C++ that interface with hardware. Development teams can reuse their existing .NET knowledge and skills and code and reduce the time and engineering effort required for developing realtime QNX solutions. 
+![](https://imgur.com/IxUwY4Z.png)
 The QCLR development tools allow developers to easily target QNX from their existing IDEs like Visual Studio and Visual Studio Code and JetBrains Rider, while re-using their existing .NET IDE knowledge and projects and code and package dependencies. Developers work with standard .csproj projects using a [custom QCLR MSBuild SDK](https://www.nuget.org/packages/QClr.Sdk/0.1.0-preview) with all usual IDE features and conveniences, and can build for QNX targets and deploy and run over a network right from their IDE without installing any custom extensions. 
 ![](https://imgur.com/kzYBXop.png)
 The dedicated [QCLR extension](https://marketplace.visualstudio.com/items?itemName=AllisterBeharry.qclr-toolkit) also allow developers to debug .NET applications on a QNX device from Visual Studio Code on its supported platforms. 
@@ -33,7 +30,7 @@ For Tier 0 code the SDK also includes a dedicated Roslyn Analyzer that only allo
 
 Using QCLR teams can:
 
-* **Rely on a high-level language that also supports performance-intensive and realtime tasks** Unlike Python, QCLR C# code is statically-typed and supports high-performance features like multithreading, async execution, and JIT compilation using its standard runtime, and can also run on a specially tuned lightweight runtime and garbage collector for better latency sensitivity, and also using AOT compilation to native code with a minimal runtime for realtime application requirements. C# code also supports advanced static analysis allowing additional safety guidelines to be enforced in the IDE at design-time.
+* **Rely on a high-level language that also supports performance-intensive and realtime tasks** Unlike Python, QCLR C# code is statically-typed and supports high-performance features like multithreading, async execution, and JIT compilation using its standard runtime, and also using AOT compilation to native code with a minimal runtime for realtime application requirements. C# code also supports advanced [static analysis](https://github.com/allisterb/qclr/blob/master/docs/StaticAnalysis.md) allowing additional safety guidelines to be enforced in the IDE at design-time.
 
 (Rewrite, from: https://www.aicas.com/products/jamaicavm/#)
 * **Reuse existing .NET skills and knowledge for QNX embedded development**. Develop QNX apps on one of the world's top ecosystems of developers, libraries, tools, and APIs. Reduce training and hiring effort for embedded development and increase the value of existing knowledge and code and libraries.
@@ -93,4 +90,5 @@ Tiers 1 and 2 rely on a DAP adapter connecting to the nanoCLR and Mono runtimes 
 ![](https://imgur.com/6HmOhbO.png)
 
 
-
+## What's next for QCLR
+Profiling loop lateness and visualization in Visual Studio Code
