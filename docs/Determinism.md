@@ -10,13 +10,11 @@ It covers three questions:
 3. **What that consistency depends on,** and how QCLR's static analysis could guarantee it for Mono code in future.
 
 The benchmark is [`ext/qclr-examples/vision/TfliteBench`](../ext/qclr-examples/vision/TfliteBench): `bench.py` is the
-Python half, written the codelab's way, and the C# project is the other half. The raw results are in
-`D:\qclr-tflite\` (JSON per run, and `results-2026-12-14.md`).
+Python half, written the codelab's way, and the C# project is the other half.
 
 ## Why consistency matters
 
-QNX and Hailo's white paper, *QNX for Deterministic Physical AI Workloads* (our copy:
-`reference/papers/qnx-hailo-physical-ai-whitepaper.pdf`; TODO: add its public URL and date), compared QNX with
+QNX and Hailo's white paper, *QNX for Deterministic Physical AI Workloads* compared QNX with
 real-time Linux running the same vision model. Its main finding wasn't the small difference in average speed. It was the spread:
 
 - **Method:** 100 runs of 10,000 frames each; synchronous, single-threaded inference; `SCHED_FIFO`, pinned to a core,
@@ -143,59 +141,6 @@ language.
 languages, yet its time varies twice as much under Python. The other stages differ as expected: they run different
 code.
 
-### Is it allocation?
-
-The obvious suspect was memory allocation. The codelab's Python allocates roughly 3 MB on every frame: Pillow copies
-the frame into an image at 4 bytes per pixel (about 1.2 MB), the resize makes its own buffers, and numpy makes two
-602 KB float arrays for the input. The C# loop allocates nothing. Allocations that large may go straight to `mmap` and
-`munmap` (QNX's malloc threshold wasn't checked), which could disturb the cache or the memory system during inference.
-
-Both benchmarks gained a switch to test it from both sides:
-- `bench.py --prealloc` shares the frame instead of copying it and reuses one input array, so most of Python's
-  per-frame allocation goes. Pillow's resize output remains, because Pillow can't resize into an existing image;
-- `TfliteBench --alloc 1` makes C# allocate in the codelab's way: a new copy of the frame and a new input array every
-  frame, about 1.5 MB.
-
-Same setup, 6 runs of 300 frames for each configuration, the four interleaved:
-
-| Configuration | invoke σ | frame σ | frame p99 − p50 | GCs per run |
-|---|---|---|---|---|
-| Python, as the codelab writes it | 174 µs | 197 µs | 0.46 ms | – |
-| Python, `--prealloc` | 150 µs | 162 µs | 0.38 ms | – |
-| C#, allocation-free loop | 71 µs | 76 µs | 0.22 ms | 0 |
-| C#, `--alloc 1` | **64 µs** | **916 µs** | **3.46 ms** | 26 |
-
-- **Allocation isn't what disturbs invoke in Python.** Preallocating barely changes it. Python's per-run invoke σ
-  ranged from 58 to 314 µs in both modes, so the difference between 174 and 150 µs is within that noise.
-- **It doesn't disturb invoke in C# either.** With Python's allocation pattern, C#'s invoke σ stays at 64 µs.
-- **But allocation makes C#'s own code much less consistent.** Frame jitter rises 12×, from 76 to 916 µs, and the
-  p99 − p50 gap from 0.22 to 3.46 ms.
-- **Why invoke varies more under Python is still open.** What's measured is that it does, run after run, under
-  identical OS settings.
-
-### Why allocation hurts C#'s frame time but not its inference
-
-- **Collections start where the allocation happens.** Mono's garbage collector runs when enough new memory has been
-  allocated, and the allocating thread starts it. Here the allocations are the frame copy and the new input array,
-  both in the pre stage. That's where the pauses land: the pre stage's σ rose to 917 µs, matching the frame's.
-- **Inference never allocates managed memory**, so it never starts a collection.
-- **A collection doesn't stop native code.** QCLR's Mono build for QNX uses cooperative thread suspension, so its
-  stop-the-world collection only has to stop threads running managed code. A thread inside a P/Invoke call keeps
-  running, and so would TFLite's worker threads, which Mono doesn't manage (the consistency runs used one TFLite
-  thread, so there were none). So inference is never paused partway through.
-- **So with `--alloc 1`, inference takes the same time every frame,** but about one frame in 12 has a collection pause
-  of a few milliseconds added before it reaches inference.
-
-A control loop cares about when the answer arrives, which means the whole frame. Steady inference doesn't help if the
-code around it occasionally stalls for 3 ms.
-
-### Why Python doesn't show the same spikes
-
-CPython frees most memory by reference counting. When the last reference to a numpy array goes, the array is freed
-straight away, at a predictable point, in one piece. Python also has a cycle collector, which runs every so many new
-container objects (each frame makes a few Pillow `Image` objects), but it only frees objects that refer to each other in
-a loop, and its scans of a small young generation are short. So allocating every frame costs Python mostly steady
-work, with only small occasional scans, which is also consistent with preallocating barely changing its numbers.
 
 ## What the numbers show
 
@@ -325,67 +270,6 @@ On Mono, the situation is different:
 
 So Mono needs the reverse rule: instead of "allocation must be declared", "**this code must not allocate**".
 
-### A proposed design
-
-**1. Mark the hot path.** A new attribute, for example `[NoAllocation]`, goes on the methods that make up a real-time
-loop: in TfliteBench, the frame loop and the resize.
-
-**2. Inside a marked method, flag anything that allocates in the source.** Most of the detectors already exist, as
-Tier 0's subset rules. They would run in a scoped mode, on marked methods only, instead of the whole program:
-
-| Allocation | Detected today by |
-|---|---|
-| `new` of a class, anonymous types, `new T()` | QCLR2001 |
-| arrays, collection expressions, `params` arrays | QCLR2002 |
-| boxing | QCLR2003 |
-| lambdas and method groups converted to delegates; closures | QCLR2004 |
-| `throw` (an exception object) | QCLR2005 |
-| string concatenation and interpolation | QCLR2007 |
-| `async` methods and iterators (state machines on the heap) | QCLR2008 for `async`; iterators would be new |
-| `foreach` over an interface (a boxed enumerator) | new |
-
-**3. Calls to the program's own code.** A call from a `[NoAllocation]` method is allowed if the callee is
-`[NoAllocation]` too. So the guarantee holds through the whole call chain, one function at a time, the same way
-QCLR2010 works. Libraries can keep using `[Allocates]` to mark what does allocate. QClr.Usb's marks already
-compile in its `net10.0` build, which today exists for its unit tests.
-
-**4. Calls into the .NET class library.** The analyzer can't see inside them, so it needs a short known list:
-- **allowed:** span and `MemoryMarshal` operations, `Math`, `Vector128`/`Vector256`, `Stopwatch`, and P/Invokes that
-  pass only blittable types (marshalling strings or non-blittable arrays can allocate);
-- **allocating:** `Clone`, `ToArray`, `ToString`, `string.Format`, LINQ, collection growth (`List<T>.Add` past its
-  capacity);
-- **anything unknown:** a warning, not silence. A project can then add a reviewed entry to its own list, with a
-  justification, in the spirit of QCLR2011's `SAFETY:` comments.
-
-**5. SDK wiring.** An opt-in property for `net10.0` projects, for example `QClrAllocationAnalysis=true`, would add the
-analyzer in this mode. The rules would be `NotConfigurable` as on Tier 0, with the same SARIF check against
-`[SuppressMessage]`.
-
-In TfliteBench, `frame.Clone()` and `new float[...]` in the `--alloc 1` path would both be flagged at compile time. They
-are exactly the two lines that caused the 26 collections per run.
-
-### What static analysis can't prove on Mono, and the run-time backstop
-
-- **Allocations inside unknown library calls and native code.** The known list is only as good as its entries.
-- **Allocation on other threads.** On Mono, a collection started by any managed thread stops every managed thread,
-  including the real-time loop. So checking the loop is necessary but not sufficient: everything else in the process
-  must also keep allocation down, or run in another process. On QNX that's natural: a separate process, talking to
-  the loop over QNX message passing, has its own heap and its own collector.
-- **The runtime's own allocations.** Mono's JIT compiles a method on its first call, and allocates while doing so. The
-  warm-up frames cover that, but it's a reason to keep warming up before the timed loop starts.
-
-The backstop is measurement:
-- the benchmark already reports the number of collections during the timed loop (`gc_gen0` in its `RESULT` line), and
-  a test can assert that it's 0;
-- `GC.GetAllocatedBytesForCurrentThread()` could check allocation directly, if Mono implements it on QNX (not yet
-  verified);
-- on QCLR's nanoCLR tier, `GcPolicy`'s no-GC regions already enforce "no collection here" at run time.
-
-### Effort
-
-A minimal version is roughly estimated at a day of work with tests and review, since most detectors exist: the attribute, the subset rules reused in scoped mode,
-call checking for marked methods, and a small known list. Changing the SDK so close to the hackathon deadline was
-judged too risky, so this is described here as future work.
 
 ## Reproducing the results
 

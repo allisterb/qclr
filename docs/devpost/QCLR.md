@@ -49,7 +49,7 @@ QCLR provides both a .NET runtime environment and a .NET development environment
 ### Tier 0
 Framework moniker: `netrt1.0`
 
-`netrt1.0` is designed for realtime deterministic QNX processes. C# code is compiled to native `aarch64` or `x86_64` code by Microsoft's [ILCompiler](https://www.nuget.org/packages/Microsoft.DotNet.ILCompiler/10.0.15#readme-body-tab). No dynamic memory allocation and only a minimal runtime is supported for `netrt10` applications consisting of C# language support and bindings to QNX native libraries for operations like message passing. A Roslyn static analyzer enforces rules on allowed C# code and memory safety.
+`netrt1.0` is designed for realtime deterministic QNX processes. C# code is compiled to native `aarch64` or `x86_64` code by Microsoft's [ILCompiler](https://www.nuget.org/packages/Microsoft.DotNet.ILCompiler/10.0.15#readme-body-tab). No dynamic memory allocation and only a minimal runtime is supported for `netrt1.0` applications consisting of C# language support and bindings to QNX native libraries for operations like message passing. A Roslyn static analyzer enforces rules on allowed C# code and memory safety.
 
 
 #### Tier 1
@@ -89,10 +89,23 @@ Tier 2 uses Mono's standard garbage collector which is generational and stops th
 
 Neither collector is bounded enough for hard realtime work, which is why QCLR splits work across tiers. Tier 2 handles vision, inference and data, and talks over message passing to Tier 0 or Tier 1 processes that hold the deadlines.
 
-
 Mono's GC pauses can be traced from VS Code: Add `"trace": true` in launch.json, or pass `-p:QClrTrace=true` to `dotnet run`. The trace records every stop-the-world pause and the VS Code extension shows them in a GC pauses panel.
 
+You can read a full writeup of the QCLR Tier 2 implementation [here](https://github.com/allisterb/qclr/blob/master/docs/Tier2.md).
+
 QCLR tiers are design to support hybrid architectures with multiple processes running with different priority threads communicating via message passing. Processes that interface with hardware will typically run on Tier 0 while processes that run high-latency tasks like computer vision or data management run on Tier 2 where they can take advantage of the full .NET framework runtime libraries and package support. All QCLR runtimes support QNX message passing from C#: `Channel`, `Connection.Send`/`SendPulse`, and reply/error. Implemented with `name_attach`, `MsgReceive`, `MsgReply`, `MsgSend` and `MsgSendPulse`.
+
+The following rules for messaging between QCLR tiers are enforced by API defaults:
+ - Tier 0 never blocks on a lower tier. It sends pulses, or writes shared memory and pulses. Both managed tiers
+  create channels that hold a sender until the reply, so a `MsgSend` from Tier 0 to Tier 2 could wait out a GC. Tier 0 doesn't do that.
+- Pulses go out at the receiver's priority, not Tier 0's. Otherwise the receiving runtime and its GC would run at
+  Tier 0's priority. `Pulses.Send` takes the priority explicitly.
+- Channels are fixed-priority by default, so a low-priority client can't drag a Tier 0 thread down through QNX's
+  priority inheritance.
+- `name_open` waits for the server, so it's for start-up only.
+- Shared memory from another process is untrusted: Tier 0 validates what it reads, and seals what it publishes.
+- A crashed or stalled lower tier can't affect Tier 0: they're separate processes.
+
 
 All QCLR packages are [published](https://www.nuget.org/packages?q=qclr) on NuGet and can be installed and used using standard .NET package management and development tools.
 
@@ -263,4 +276,12 @@ Item 1 is the C# undefined-behaviour checklist which an agent uses to flag unsaf
 
 
 ## What's next for QCLR
-Profiling loop lateness and visualization in Visual Studio Code
+* Publish Tier 2 work
+* Use the [Allocates] attribute for Tier 2 as well and an analyzer for flagging allocations that will trigger garbage collection
+**1. Mark the hot path.** A new attribute, for example `[NoAllocation]`, goes on the methods that make up a real-time
+loop: in TfliteBench, the frame loop and the resize.
+
+**2. Inside a marked method, flag anything that allocates in the source.** Most of the detectors already exist, as
+Tier 0's subset rules. They would run in a scoped mode, on marked methods only, instead of the whole program:
+
+* Profiling loop lateness and visualization in Visual Studio Code
