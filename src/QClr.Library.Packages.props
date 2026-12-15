@@ -1,6 +1,7 @@
 <Project>
   <!-- NuGet metadata for QCLR's libraries, packed by tools/qclr_lib_pack.py at QClr.Sdk's version: QClr.Qnx,
-       QClr.PiHw.Framebuffer, QClr.PiHw.RobotHat and QClr.TFLite (Mono, net10.0) and QClr.Usb (Tier 0, src/QClr.Usb.Package).
+       QClr.PiHw.Framebuffer, QClr.PiHw.RobotHat and QClr.TFLite (Mono, net10.0), QClr.Usb (Tier 0, src/QClr.Usb.Package)
+       and QClr.Templates (dotnet new templates).
        Each project sets PackageId, Description and PackageTags, and has a README.md of its own. -->
   <PropertyGroup>
     <IsPackable>true</IsPackable>

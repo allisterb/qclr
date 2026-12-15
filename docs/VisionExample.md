@@ -372,8 +372,7 @@ Classifier; inference median 60 ms; **camera to result median 66.5 ms, p99 80 ms
 **Prerequisites:**
 - a Raspberry Pi 4 on QNX 8 with a UVC webcam (tested with a Logitech C270), reachable over SSH as root;
 - the QNX SDP on the PC (Tier 0 compiles with its toolchain), and the target in your QCLR targets file;
-- for Classifier: the examples folder inside a QCLR checkout (QClr.Qnx and the Framebuffer library are project
-  references); QNX's ONNX Runtime libraries unpacked on the PC (`QClrOrtStage`) and the SDP for `libcatalog.so.1`
+- for Classifier: QNX's ONNX Runtime libraries unpacked on the PC (`QClrOrtStage`) and the SDP for `libcatalog.so.1`
   (`QClrQnxSdp`); the MobileNet v2 model on the target (`--model`, default `/data/qclr-ort/model/mobilenetv2-12`);
 - for `--track`: a PiCar-X Robot HAT and QNX's I2C driver running (`i2c-bcm2711`, started by hand after each boot);
 - for `--display`: a boot without QNX Screen's `drm-rpi5`.

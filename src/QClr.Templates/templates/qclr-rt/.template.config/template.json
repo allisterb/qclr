@@ -1,0 +1,18 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "Allister Beharry",
+  "classifications": [ "QCLR", "QNX", "Console", "Tier 0" ],
+  "groupIdentity": "QClr.Templates.Rt",
+  "identity": "QClr.Templates.Rt.CSharp",
+  "name": "QCLR Tier 0 program (netrt1.0)",
+  "description": "A C# program for QNX 8 compiled ahead of time into a native executable, with no GC and no managed runtime (QCLR Tier 0). Needs the QNX SDP 8.0 to build.",
+  "shortName": "qclr-rt",
+  "tags": {
+    "language": "C#",
+    "type": "project"
+  },
+  "sourceName": "QClrApp",
+  "defaultName": "QClrApp",
+  "preferNameDirectory": true,
+  "primaryOutputs": [ { "path": "QClrApp.csproj" } ]
+}

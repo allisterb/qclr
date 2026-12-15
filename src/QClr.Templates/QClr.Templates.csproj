@@ -1,0 +1,66 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Packs QCLR's dotnet new templates (task 0032): qclr-rt (Tier 0, netrt1.0), qclr-nano (Tier 1, netnano1.0) and
+       qclr-net10 (Tier 2, net10.0), one folder each under templates/, packed as content/<folder>/. Each template's
+       project is a real QClr.Sdk project; packing rewrites its Sdk="QClr.Sdk/..." to this package's version, so a
+       QClr.Templates release creates projects on the QClr.Sdk of the same release. No build output: install with
+       dotnet new install QClr.Templates::<version>. tools/qclr_lib_pack.py packs it with the other libraries. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <PackageId>QClr.Templates</PackageId>
+    <PackageType>Template</PackageType>
+    <Description>dotnet new templates for QCLR, C# on QNX 8: qclr-rt (Tier 0, netrt1.0: ahead-of-time compiled, no GC), qclr-nano (Tier 1, netnano1.0: nanoCLR) and qclr-net10 (Tier 2, net10.0: Mono). Install with dotnet new install QClr.Templates::$(Version), then dotnet new qclr-rt -n MyApp. The projects use QClr.Sdk of the same version.</Description>
+    <PackageTags>QCLR;QNX;templates;dotnet-new;Tier0;nanoCLR;Mono</PackageTags>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <!-- .template.config starts with a dot, which NuGet leaves out by default -->
+    <NoDefaultExcludes>true</NoDefaultExcludes>
+    <!-- no lib/ (NU5128) -->
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" />
+    <_QClrTemplateFile Include="templates\**\*" Exclude="templates\**\bin\**;templates\**\obj\**" />
+  </ItemGroup>
+
+  <!-- Before pack collects its files: copies every template file except the projects, and writes each project with its
+       Sdk attribute set to $(Version). -->
+  <Target Name="_QClrStampTemplates" BeforeTargets="_GetPackageFiles">
+    <!-- here, not in the project's properties: IntermediateOutputPath is set after the project body is evaluated -->
+    <PropertyGroup>
+      <_QClrStamped>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'stamped-templates'))</_QClrStamped>
+      <_QClrObj>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', 'obj'))</_QClrObj>
+    </PropertyGroup>
+    <Error Condition="'$(IntermediateOutputPath)' == '' or !$(_QClrStamped.StartsWith('$(_QClrObj)'))"
+           Text="The stamped templates' folder '$(_QClrStamped)' isn't under '$(_QClrObj)'." />
+    <!-- every QCLR version is X.Y.Z-preview; a plain pack would stamp the repository's default version instead -->
+    <Error Condition="!$(Version.Contains('-'))"
+           Text="Pack with -p:Version=&lt;QClr.Sdk's version&gt; (tools/qclr_lib_pack.py does): '$(Version)' would go into every template's Sdk attribute." />
+    <ItemGroup>
+      <_QClrTemplateProject Include="@(_QClrTemplateFile)" Condition="'%(Extension)' == '.csproj'">
+        <Stampable>$([System.Text.RegularExpressions.Regex]::IsMatch($([System.IO.File]::ReadAllText('%(FullPath)')), 'Sdk="QClr\.Sdk/[^"]+"'))</Stampable>
+        <Stamped>$([MSBuild]::Escape($([System.Text.RegularExpressions.Regex]::Replace($([System.IO.File]::ReadAllText('%(FullPath)')), 'Sdk="QClr\.Sdk/[^"]*"', 'Sdk="QClr.Sdk/$(Version)"').TrimEnd())))</Stamped>
+      </_QClrTemplateProject>
+      <_QClrTemplateOther Include="@(_QClrTemplateFile)" Exclude="@(_QClrTemplateProject)" />
+    </ItemGroup>
+    <Error Condition="'@(_QClrTemplateProject)' == ''" Text="No template projects under templates\." />
+    <Error Condition="'%(_QClrTemplateProject.Stampable)' != 'True'"
+           Text="%(_QClrTemplateProject.Identity) has no Sdk=&quot;QClr.Sdk/...&quot; to stamp." />
+    <!-- nothing left over from a template file since removed -->
+    <RemoveDir Directories="$(_QClrStamped)" />
+    <Copy SourceFiles="@(_QClrTemplateOther)" DestinationFiles="@(_QClrTemplateOther->'$(_QClrStamped)%(RecursiveDir)%(Filename)%(Extension)')" />
+    <WriteLinesToFile File="$(_QClrStamped)%(_QClrTemplateProject.RecursiveDir)%(_QClrTemplateProject.Filename)%(_QClrTemplateProject.Extension)"
+                      Lines="%(_QClrTemplateProject.Stamped)" Overwrite="true" />
+    <ItemGroup>
+      <_QClrStampedFile Include="$(_QClrStamped)**\*" />
+      <!-- pack keeps each file's RecursiveDir under PackagePath -->
+      <None Include="@(_QClrStampedFile)" Pack="true" PackagePath="content\" />
+    </ItemGroup>
+  </Target>
+
+  <Import Project="..\QClr.Library.Packages.props" />
+
+</Project>

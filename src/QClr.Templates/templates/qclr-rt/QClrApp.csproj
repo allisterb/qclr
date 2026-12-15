@@ -1,0 +1,8 @@
+<Project Sdk="QClr.Sdk/0.2.2-preview">
+  <!-- A QCLR Tier 0 program: C# compiled ahead of time into a native QNX executable, with no GC and no managed runtime.
+       Building needs the QNX SDP 8.0: set QClrQnxSdp to its folder, or QNX_HOST and QNX_TARGET (its qnxsdp-env script). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>netrt1.0</TargetFramework>
+  </PropertyGroup>
+</Project>

@@ -1,10 +1,12 @@
 """Packs QCLR's libraries for nuget.org: QClr.Qnx, QClr.PiHw.Framebuffer, QClr.PiHw.RobotHat and QClr.TFLite (Mono,
-net10.0) and QClr.Usb (Tier 0, netrt1.0), at QClr.Sdk's version, from committed sources, then checks each .nupkg.
+net10.0), QClr.Usb (Tier 0, netrt1.0) and QClr.Templates (dotnet new templates), at QClr.Sdk's version, from committed
+sources, then checks each .nupkg.
 
-Usage: python -I tools/qclr_lib_pack.py --version 0.2.2-preview --out DIR [--allow-dirty]
+Usage: python -I tools/qclr_lib_pack.py --version 0.2.2-preview --out DIR [--only ID ...] [--allow-dirty]
 
   --version      the packages' version (QClr.Sdk's); it must have a prerelease label
   --out          folder for the .nupkg files, outside the repository
+  --only         pack only these package IDs (a package added to a release already published)
   --allow-dirty  a trial pack: skips the uncommitted-changes check (never for the packages that are uploaded)
 
 Steps:
@@ -17,9 +19,10 @@ Steps:
   3. checks each .nupkg as tools/qclr_sdk_pack.py does (nuspec metadata, repository commit = HEAD, no local paths in
      any file, tools/scan_codepoints.py), that its files besides NuGet's own are exactly the expected ones
      (lib/net10.0/<assembly>.dll; QClr.Usb: tier0/QClr.Usb.dll, tier0/native/qclr_usbdi.c, and
-     QClr.Usb.targets in build/ and buildTransitive/),
+     QClr.Usb.targets in build/ and buildTransitive/; QClr.Templates: content/<template>/ with its template.json,
+     Program.cs and QClrApp.csproj),
      and that its dependencies are the expected QCLR packages at --version (QClr.PiHw.RobotHat: QClr.Qnx) and nothing
-     else.
+     else; QClr.Templates: its package type is Template and every template project's Sdk is QClr.Sdk/--version.
 """
 import argparse, re, sys, zipfile
 import xml.etree.ElementTree as ET
@@ -44,11 +47,16 @@ LIBRARIES = (
     ("QClr.Usb", "src/QClr.Usb/QClr.Usb.csproj", ("-f", "netrt1.0"), "src/QClr.Usb.Package/QClr.Usb.Package.csproj",
      ["build/QClr.Usb.targets", "buildTransitive/QClr.Usb.targets", "tier0/QClr.Usb.dll",
       "tier0/native/qclr_usbdi.c"], ()),
+    # no build output: content/<template>/, each project's Sdk stamped with the version at pack
+    ("QClr.Templates", "src/QClr.Templates/QClr.Templates.csproj", (), "src/QClr.Templates/QClr.Templates.csproj",
+     [f"content/{t}/{f}" for t in ("qclr-rt", "qclr-nano", "qclr-net10")
+      for f in (".template.config/template.json", "Program.cs", "QClrApp.csproj")], ()),
 )
 # compiled or packed by wildcard (the shared sources, *.cs): an ignored file there would ship too; the analyzer checks
 # them, and QClr.Usb compiles against QClr.Rt and QClr.Sdk from source
 TREES = ("src/QClr.Qnx", "src/QClr.Qnx.Mono", "src/QClr.PiHw.Framebuffer", "src/QClr.PiHw.Framebuffer.Mono",
          "src/QClr.RobotHat", "src/QClr.RobotHat.Mono", "src/QClr.TFLite", "src/QClr.Usb", "src/QClr.Usb.Package",
+         "src/QClr.Templates",
          "src/QClr.Rt", "src/QClr.Sdk",
          "src/QClr.Analyzers")
 # what a package may hold besides its code: NuGet's own parts, the README and the icon
@@ -75,7 +83,21 @@ def check_contents(nupkg, package_id, files, depends_on, version):
         if code != sorted(files):
             problems.append(f"files besides NuGet's own: {code}, expected {sorted(files)}")
         root = ET.fromstring(z.read(f"{package_id}.nuspec"))
+        if package_id == "QClr.Templates":
+            for n in names:
+                if n.endswith(".csproj"):
+                    sdks = re.findall(r'Sdk="QClr\.Sdk/([^"]*)"', z.read(n).decode("utf-8-sig"))
+                    if sdks != [version]:
+                        problems.append(f"{n}: QClr.Sdk versions {sdks}, expected [{version!r}]")
+            # the README's install line names this release
+            readme = z.read("README.md").decode("utf-8-sig") if "README.md" in names else ""
+            if (installs := set(re.findall(r"QClr\.Templates::(\S+)", readme))) != {version}:
+                problems.append(f"README.md installs QClr.Templates {sorted(installs)}, expected [{version!r}]")
     ns = root.tag[:root.tag.index("}") + 1] if root.tag.startswith("{") else ""
+    if package_id == "QClr.Templates":
+        types = [t.get("name") for t in root.iter(f"{ns}packageType")]
+        if types != ["Template"]:
+            problems.append(f"package types {types}, expected ['Template']")
     deps = {(d.get("id"), d.get("version")) for d in root.iter(f"{ns}dependency")}
     expected = {(d, version) for d in depends_on}
     if deps != expected:
@@ -88,20 +110,25 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--version", required=True)
     ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--only", nargs="+", metavar="ID")
     ap.add_argument("--allow-dirty", action="store_true")
     a = ap.parse_args()
     if "-" not in a.version:
         fail(f"--version {a.version} has no prerelease label")
+    known = [package_id for package_id, *_ in LIBRARIES]
+    if a.only and (unknown := sorted(set(a.only) - set(known))):
+        fail(f"--only: no such package {unknown} (known: {', '.join(known)})")
+    libraries = [lib for lib in LIBRARIES if not a.only or lib[0] in a.only]
     out = a.out.resolve()
     if out == REPO or REPO in out.parents:
         fail("--out must be outside the repository")
     out.mkdir(parents=True, exist_ok=True)
-    for package_id, *_ in LIBRARIES:
+    for package_id, *_ in libraries:
         if (out / f"{package_id}.{a.version}.nupkg").exists():
             fail(f"{out / f'{package_id}.{a.version}.nupkg'} exists: remove it first")
     if not a.allow_dirty:
         sdkpack.check_clean(trees=TREES, submodules=(), wildcard_submodules=())
-    for package_id, built, build_args, packed, files, depends_on in LIBRARIES:
+    for package_id, built, build_args, packed, files, depends_on in libraries:
         pack(built, build_args, packed, a.version, out)
         nupkg = out / f"{package_id}.{a.version}.nupkg"
         if not nupkg.is_file():

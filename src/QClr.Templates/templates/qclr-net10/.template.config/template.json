@@ -1,0 +1,18 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "Allister Beharry",
+  "classifications": [ "QCLR", "QNX", "Console", "Tier 2" ],
+  "groupIdentity": "QClr.Templates.Net10",
+  "identity": "QClr.Templates.Net10.CSharp",
+  "name": "QCLR Tier 2 program (net10.0 on Mono)",
+  "description": "A .NET 10 program for QNX 8 on Mono, with the full class library and NuGet packages (QCLR Tier 2).",
+  "shortName": "qclr-net10",
+  "tags": {
+    "language": "C#",
+    "type": "project"
+  },
+  "sourceName": "QClrApp",
+  "defaultName": "QClrApp",
+  "preferNameDirectory": true,
+  "primaryOutputs": [ { "path": "QClrApp.csproj" } ]
+}
